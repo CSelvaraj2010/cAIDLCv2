@@ -451,7 +451,8 @@ export function createIntentWorkflow(
             const header = stageHeader(body);
             const lead = header.leadAgent ? await load("agent", header.leadAgent) : undefined;
             const support: { id: string; version: number; body: string }[] = [];
-            for (const id of header.supportAgents) {
+            // The scope's collaborators flag decides whether support agents join; off means lead agent only.
+            for (const id of ceremony.collaborators ? header.supportAgents : []) {
               const agent = await load("agent", id);
               if (agent) support.push(agent);
             }

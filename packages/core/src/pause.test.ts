@@ -83,7 +83,12 @@ test("a scope turns the three process pauses on or off apart from each other", (
     summaryConfirmation: true,
     planApproval: false,
     stageApproval: true,
+    collaborators: false,
   });
+  assert.equal(
+    scopeCeremony("---\nlearnings: off\nsummary_confirmation: off\nplan_approval: on\ncollaborators: on\n---\n").collaborators,
+    true,
+  );
   assert.throws(
     () => scopeCeremony("---\nlearnings: on\nsummary_confirmation: maybe\nplan_approval: on\n---\n"),
     /summary confirmation/,

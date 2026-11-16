@@ -84,26 +84,31 @@ export function answerPause(state: PauseState, gateId: string, answer: string): 
   };
 }
 
-/** Scope frontmatter for the three process pauses. Stage approval stays on when the key is absent. */
+/**
+ * Scope frontmatter for the three process pauses, and whether support agents join a stage.
+ * Stage approval stays on when the key is absent; collaborators stay off, so a stage runs with its lead agent only.
+ */
 export function scopeCeremony(scopeBody: string): {
   learnings: boolean;
   summaryConfirmation: boolean;
   planApproval: boolean;
   stageApproval: boolean;
+  collaborators: boolean;
 } {
   return {
     learnings: scopeFlag(scopeBody, "learnings", "throw"),
     summaryConfirmation: scopeFlag(scopeBody, "summary_confirmation", "throw"),
     planApproval: scopeFlag(scopeBody, "plan_approval", "throw"),
     stageApproval: scopeFlag(scopeBody, "stage_approval", true),
+    collaborators: scopeFlag(scopeBody, "collaborators", false),
   };
 }
 
-function scopeFlag(scopeBody: string, key: string, absent: true | "throw"): boolean {
+function scopeFlag(scopeBody: string, key: string, absent: boolean | "throw"): boolean {
   const value = scalar(frontmatterText(scopeBody), key);
   if (value === "on") return true;
   if (value === "off") return false;
-  if (value === undefined && absent === true) return true;
+  if (value === undefined && absent !== "throw") return absent;
   throw new Error(`Scope ${key.replaceAll("_", " ")} must be on or off`);
 }
 
