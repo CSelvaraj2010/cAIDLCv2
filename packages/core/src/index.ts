@@ -271,7 +271,7 @@ export type {
   StageSensorVerdict,
 } from "./sensor.js";
 export { constructionLaneSchema, constructionLanes, unitDependencies } from "./lane.js";
-export { executionMetricSchema, executionMetrics } from "./metric.js";
+export { executionMetricSchema, executionMetrics, metricNames } from "./metric.js";
 export type { ExecutionMetric, ExecutionMetricInput } from "./metric.js";
 export { integrationWaitSchema, integrationWaits, trackersFromOutput } from "./wait.js";
 export type { IntegrationWait, IntegrationWaitInput } from "./wait.js";
@@ -306,3 +306,15 @@ export type {
   StageState,
   StageStatus,
 } from "./execution.js";
+export {
+  cliEgress,
+  cliProvider,
+  parseStageStream,
+  PROMPT_FILE,
+  STAGE_DIR,
+  stageCliFiles,
+  stageCommand,
+} from "./stage-cli.js";
+export type { RunnableCli, StageResult, StageUsage } from "./stage-cli.js";
+export { assembleStagePrompt, stageHeader, stageRuleRefs } from "./stage-prompt.js";
+export type { PromptBlock, StageHeader, StagePromptInput } from "./stage-prompt.js";

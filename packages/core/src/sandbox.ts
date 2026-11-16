@@ -38,6 +38,12 @@ export interface Sandbox {
    * Run a command. env exists only for this command.
    * Callers must not put those values in the returned output.
    */
-  execute(id: string, command: string, env?: Readonly<Record<string, string>>): Promise<string>;
+  execute(
+    id: string,
+    command: string,
+    env?: Readonly<Record<string, string>>,
+    /** Called with each complete stdout line as it arrives. The full stdout is still returned. */
+    onLine?: (line: string) => void,
+  ): Promise<string>;
   destroy(id: string): Promise<void>;
 }

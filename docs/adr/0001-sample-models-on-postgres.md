@@ -1,6 +1,6 @@
 # Sample models on Postgres
 
-Membership and collaboration are no longer out. `docs/adr/0002-collaboration-on-postgres.md` replaces the "Membership stays out" lines below. `docs/adr/0004-editable-composer-and-forks.md` replaces the lines that table block forks. `docs/adr/0005-parallel-construction-lanes.md` replaces the rules that parallelism other than 1 fails the run and that the orchestrator does not schedule from lanes.
+Membership and collaboration are no longer out. `docs/adr/0002-collaboration-on-postgres.md` replaces the "Membership stays out" lines below. `docs/adr/0004-editable-composer-and-forks.md` replaces the lines that table block forks. `docs/adr/0005-parallel-construction-lanes.md` replaces the rules that parallelism other than 1 fails the run and that the orchestrator does not schedule from lanes. Since slice 2a (2026-11-16) the stage command is the real headless CLI, not `harness.mjs`, and the sandbox receives an assembled prompt: the stage body plus its agent personas and rule blocks, as the sample assembles it. Space records still reach the agent only through MCP. `docs/features.md` describes the current runtime.
 
 The collaborative AI-DLC sample stores an intent's process state and its methodology library in DynamoDB, runs each stage in Bedrock AgentCore, and keeps traceability in Neptune. cAIDLCv2 keeps those responsibilities. Postgres holds the two Dynamo models and the knowledge graph. The graph is a projection of artifact Markdown, rebuilt when an artifact is written.
 

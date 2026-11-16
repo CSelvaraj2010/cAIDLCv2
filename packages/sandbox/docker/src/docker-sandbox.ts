@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { sandboxRelativePath, type Sandbox, type SandboxPolicy, type SandboxResources } from "@caidlc/core";
+import { LineSplitter, redact, stderrTail } from "./stream.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -197,14 +198,18 @@ export class DockerSandbox implements Sandbox {
     id: string,
     command: string,
     env?: Readonly<Record<string, string>>,
+    onLine?: (line: string) => void,
   ): Promise<string> {
     assertId(id);
     const args = ["exec"];
+    const secrets: string[] = [];
     for (const [key, value] of Object.entries(env ?? {})) {
       if (!envNamePattern.test(key) || value.includes("\0") || value.includes("\n") || value.includes("\r")) {
         throw new Error(`Refusing environment variable ${key}`);
       }
-      args.push("-e", `${key}=${value}`);
+      // The values reach docker through its environment, not its argv, so they stay out of process listings.
+      args.push("-e", key);
+      secrets.push(value);
     }
     if (await usesEgress(id)) {
       if (!this.proxyUrl) {
@@ -213,8 +218,7 @@ export class DockerSandbox implements Sandbox {
       args.push("-e", "NODE_NO_WARNINGS=1", "-e", `CAIDLC_HTTPS_PROXY=${this.proxyUrl}`);
     }
     args.push(id, "sh", "-c", command);
-    const { stdout } = await docker(args);
-    return stdout;
+    return streamDocker(args, { ...(env ?? {}) }, secrets, onLine);
   }
 
   async destroy(id: string): Promise<void> {
@@ -342,6 +346,68 @@ function assertId(id: string): void {
   if (!idPattern.test(id)) {
     throw new Error(`Refusing docker command for sandbox id ${id}`);
   }
+}
+
+/**
+ * Runs docker with extra environment, streaming stdout lines as they arrive.
+ * A non-zero exit throws with the redacted tail of stderr. Stdout is capped at 64 MiB.
+ */
+function streamDocker(
+  args: string[],
+  extraEnv: Record<string, string>,
+  secrets: readonly string[],
+  onLine?: (line: string) => void,
+): Promise<string> {
+  const maxStdout = 64 * 1024 * 1024;
+  return new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn("docker", args, {
+      env: { ...process.env, ...extraEnv },
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const stdout: string[] = [];
+    let stdoutBytes = 0;
+    let stderr = "";
+    let overflow = false;
+    const splitter = new LineSplitter((line) => {
+      try {
+        onLine?.(line);
+      } catch {
+        // A failing listener must not stop the stage.
+      }
+    });
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdoutBytes += Buffer.byteLength(chunk);
+      if (stdoutBytes > maxStdout) {
+        if (!overflow) {
+          overflow = true;
+          child.kill();
+        }
+        return;
+      }
+      stdout.push(chunk);
+      splitter.push(chunk);
+    });
+    child.stderr.on("data", (chunk: string) => {
+      stderr = (stderr + chunk).slice(-64 * 1024);
+    });
+    child.on("error", (error) => rejectPromise(new Error(redact(error.message, secrets))));
+    child.on("close", (code) => {
+      splitter.flush();
+      if (overflow) {
+        rejectPromise(new Error("Stage output exceeded 64 MiB"));
+        return;
+      }
+      if (code !== 0) {
+        const tail = redact(stderrTail(stderr), secrets);
+        rejectPromise(new Error(`Stage command exited ${String(code)}${tail ? `: ${tail}` : ""}`));
+        return;
+      }
+      resolvePromise(stdout.join(""));
+    });
+  });
 }
 
 async function docker(

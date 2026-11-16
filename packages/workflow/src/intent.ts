@@ -3,8 +3,16 @@ import path from "node:path";
 import {
   artifactEventPayloadSchema,
   artifactWriteSchema,
+  assembleStagePrompt,
   assertHonoredSettings,
+  cliEgress,
   cliIdSchema,
+  cliProvider,
+  parseStageStream,
+  PROMPT_FILE,
+  stageCliFiles,
+  stageHeader,
+  stageRuleRefs,
   diaryHasEntry,
   gateAnswerSchema,
   intentInputSchema,
@@ -75,9 +83,11 @@ export type StageStep = {
   sandbox: Sandbox;
   resources: SandboxResources;
   policy: SandboxPolicy;
-  command: string;
-  /** Present only for the stage command. Not stored on the session or the execution. */
-  modelToken: string;
+  /**
+   * Model credentials by provider. Present only for the stage command.
+   * Not stored on the session, the execution, or a step result.
+   */
+  modelTokens: { anthropic?: string; openai?: string };
   /** Opens the stage MCP endpoint. Its token stays on the command and is not a step result. */
   openMcp: (scope: StageMcpScope) => Promise<StageMcp>;
 };
@@ -220,6 +230,7 @@ export function createIntentWorkflow(
             throw new Error(`Scope ${input.scopeId} executes no stages`);
           }
           return {
+            ruleRefs: composition.ruleRefs,
             stages: stages.map((placement) => {
               if (!placement.blockOwner || placement.blockVersion === undefined) {
                 throw new Error(`Stage ${placement.stageId} has no pinned block version`);
@@ -326,8 +337,26 @@ export function createIntentWorkflow(
           return { seq: event.seq };
         });
 
+        const selected = await step.run(`select-cli:${stageId}`, async () => {
+          try {
+            const current = await execution.get(runId);
+            const chosen = current?.settings;
+            if (!chosen) {
+              throw new Error("Execution has no settings snapshot");
+            }
+            assertHonoredSettings(chosen);
+            const harness = stageHarness(chosen.cli);
+            return { cli: chosen.cli, command: harness.command, model: chosen.model };
+          } catch (error) {
+            await failClosed(stageInstanceId, stageId, error);
+            throw error;
+          }
+        });
+        const cli = cliIdSchema.exclude(["kiro"]).parse(selected.cli);
+
         const provisioned = await step.run(`provision:${stageId}`, async () => {
-          return stage.sandbox.provision(stage.resources, stage.policy);
+          // The sandbox may reach only the model API of the CLI it runs.
+          return stage.sandbox.provision(stage.resources, { ...stage.policy, allowedDomains: [...cliEgress[cli]] });
         });
 
         await step.run(`place-stage:${stageId}`, async () => {
@@ -342,23 +371,46 @@ export function createIntentWorkflow(
               throw new Error(`Stage block ${stageId} version ${planned.blockVersion} is not in the catalog`);
             }
             await stage.sandbox.writeFile(provisioned.id, "stage.md", body);
-            return { bytes: Buffer.byteLength(body) };
-          } catch (error) {
-            await failStage(stageInstanceId, stageId, provisioned.id, error);
-            throw error;
-          }
-        });
-
-        const selected = await step.run(`select-cli:${stageId}`, async () => {
-          try {
-            const current = await execution.get(runId);
-            const chosen = current?.settings;
-            if (!chosen) {
-              throw new Error("Execution has no settings snapshot");
+            // Agents and rules resolve to the latest heads for the stage's owner. With one imported commit
+            // those are the pinned bytes; the versions used are returned so the run records what the prompt held.
+            const heads = await catalog.listBlocks(planned.blockOwner);
+            const load = async (type: "agent" | "rule", id: string) => {
+              const version = heads.find((head) => head.type === type && head.id === id)?.version;
+              if (version === undefined) return undefined;
+              const text = await catalog.getBlock({ owner: planned.blockOwner, type, id, version });
+              return text === undefined ? undefined : { id, version, body: text };
+            };
+            const header = stageHeader(body);
+            const lead = header.leadAgent ? await load("agent", header.leadAgent) : undefined;
+            const support: { id: string; version: number; body: string }[] = [];
+            for (const id of header.supportAgents) {
+              const agent = await load("agent", id);
+              if (agent) support.push(agent);
             }
-            assertHonoredSettings(chosen);
-            const harness = stageHarness(chosen.cli);
-            return { cli: chosen.cli, command: harness.command, model: chosen.model };
+            const rules: { id: string; version: number; body: string; layer: string }[] = [];
+            for (const ref of stageRuleRefs(plan.ruleRefs ?? [], header.phase)) {
+              const rule = await load("rule", ref.ruleId);
+              if (rule) rules.push({ ...rule, layer: ref.layer });
+            }
+            const prompt = assembleStagePrompt({
+              stageId,
+              scopeId: input.scopeId,
+              intentText: input.text,
+              stageBody: body,
+              leadAgent: lead ?? null,
+              supportAgents: support,
+              rules,
+            });
+            await stage.sandbox.writeFile(provisioned.id, PROMPT_FILE, prompt);
+            return {
+              bytes: Buffer.byteLength(body),
+              promptBytes: Buffer.byteLength(prompt),
+              blocks: [
+                ...(lead ? [{ type: "agent", id: lead.id, version: lead.version }] : []),
+                ...support.map((agent) => ({ type: "agent", id: agent.id, version: agent.version })),
+                ...rules.map((rule) => ({ type: "rule", id: rule.id, version: rule.version })),
+              ],
+            };
           } catch (error) {
             await failStage(stageInstanceId, stageId, provisioned.id, error);
             throw error;
@@ -375,10 +427,14 @@ export function createIntentWorkflow(
           return { seq: event.seq };
         });
 
-        const output = await step.run(`execute:${stageId}`, async () => {
+        const executed = await step.run(`execute:${stageId}`, async () => {
           let mcp: StageMcp | undefined;
           try {
-            const cli = cliIdSchema.parse(selected.cli);
+            const provider = cliProvider[cli];
+            const modelToken = stage.modelTokens[provider];
+            if (!modelToken) {
+              throw new Error(`No ${provider} model credential is configured for the ${cli} CLI`);
+            }
             mcp = await stage.openMcp({
               intentId: input.sessionId,
               executionId: runId,
@@ -387,13 +443,31 @@ export function createIntentWorkflow(
               spaceId: input.spaceId,
               learnings: ceremony.learnings && !ceremony.initialization.includes(stageId),
             });
+            for (const file of stageCliFiles(cli, mcp.url)) {
+              await stage.sandbox.writeFile(provisioned.id, file.path, file.body);
+            }
             const prepared = stageEnv(cli, {
-              modelToken: stage.modelToken,
+              modelToken,
               model: selected.model,
               mcpUrl: mcp.url,
               mcpToken: mcp.token,
             });
-            return await stage.sandbox.execute(provisioned.id, prepared.command, prepared.env);
+            // Each JSON event is recorded as it arrives, in order. A failed write does not stop the stage.
+            let written: Promise<unknown> = Promise.resolve();
+            const stdout = await stage.sandbox.execute(provisioned.id, prepared.command, prepared.env, (line) => {
+              written = written
+                .then(() => execution.appendOutput({ executionId: runId, stageInstanceId, body: line }))
+                .catch(() => undefined);
+            });
+            await written;
+            const result = parseStageStream(cli, stdout);
+            if (result.error) {
+              throw new Error(result.error);
+            }
+            if (result.summary.trim().length === 0) {
+              throw new Error(`The ${cli} CLI returned no stage summary`);
+            }
+            return { output: result.summary, usage: result.usage };
           } catch (error) {
             await failStage(stageInstanceId, stageId, provisioned.id, error);
             throw error;
@@ -407,6 +481,18 @@ export function createIntentWorkflow(
               }
             }
           }
+        });
+        const output = executed.output;
+
+        await step.run(`record-usage:${stageId}`, async () => {
+          const event = await execution.appendEvent(runId, "stage-usage", {
+            stageInstanceId,
+            stageId,
+            cli,
+            model: selected.model,
+            usage: executed.usage,
+          });
+          return { seq: event.seq };
         });
 
         await step.run(`record-tool-result:${stageId}`, async () => {

@@ -1,0 +1,110 @@
+import type { RuleRef } from "./catalog.js";
+
+/** The fields of a stage block's front matter that prompt assembly reads. */
+export type StageHeader = {
+  phase: string | null;
+  leadAgent: string | null;
+  supportAgents: string[];
+  produces: string[];
+};
+
+/**
+ * Reads lead_agent, support_agents, phase, and produces from a stage block's YAML front matter.
+ * Only the scalar and plain-list shapes the vendored stages use are read.
+ */
+export function stageHeader(body: string): StageHeader {
+  const header: StageHeader = { phase: null, leadAgent: null, supportAgents: [], produces: [] };
+  const lines = body.split(/\r?\n/);
+  if (lines[0]?.trim() !== "---") return header;
+  let listKey: "supportAgents" | "produces" | null = null;
+  for (let index = 1; index < lines.length; index += 1) {
+    const line = lines[index] ?? "";
+    if (line.trim() === "---") break;
+    const item = /^\s+-\s+([A-Za-z0-9._-]+)\s*$/.exec(line);
+    if (item?.[1] && listKey) {
+      header[listKey].push(item[1]);
+      continue;
+    }
+    const pair = /^([a-z_]+):\s*(.*)$/.exec(line);
+    if (!pair?.[1]) continue;
+    listKey = null;
+    const key = pair[1];
+    const value = (pair[2] ?? "").trim();
+    if (key === "phase" && value) header.phase = value;
+    if (key === "lead_agent" && value) header.leadAgent = value;
+    if (key === "support_agents" || key === "produces") {
+      const target = key === "support_agents" ? "supportAgents" : "produces";
+      const inline = /^\[(.*)\]$/.exec(value);
+      if (inline) {
+        header[target].push(
+          ...(inline[1] ?? "")
+            .split(",")
+            .map((part) => part.trim())
+            .filter((part) => part.length > 0),
+        );
+      } else if (value.length === 0) {
+        listKey = target;
+      }
+    }
+  }
+  return header;
+}
+
+/** Rule refs that apply to one stage: org, team, and project, then that stage's phase rule only. */
+export function stageRuleRefs(ruleRefs: readonly RuleRef[], phase: string | null): RuleRef[] {
+  return ruleRefs.filter(
+    (ref) => ref.layer !== "phase" || (phase !== null && ref.ruleId === `aidlc-phase-${phase}`),
+  );
+}
+
+export type PromptBlock = { id: string; body: string };
+
+export type StagePromptInput = {
+  stageId: string;
+  scopeId: string;
+  intentText: string;
+  stageBody: string;
+  leadAgent: PromptBlock | null;
+  supportAgents: PromptBlock[];
+  rules: (PromptBlock & { layer: string })[];
+};
+
+/**
+ * One stage prompt from catalog blocks, as the sample assembles it: the intent, how to work,
+ * the agent personas, the rule layers, then the stage definition. Space records (memory files,
+ * the stage diary, code knowledge, domain knowledge) are not copied in; the agent reads them through MCP.
+ */
+export function assembleStagePrompt(input: StagePromptInput): string {
+  const sections: string[] = [
+    `# AI-DLC stage: ${input.stageId}`,
+    `You are performing one stage of an AI-DLC intent. Scope: ${input.scopeId}.`,
+    "## Intent",
+    input.intentText.trim(),
+    "## How to work",
+    [
+      "- The caidlc MCP server holds this intent's documents. Read earlier artifacts, the knowledge graph, memory, and knowledge through its tools before you write.",
+      "- Write every artifact this stage produces through the caidlc MCP tools. A file you leave in the working directory is not recorded.",
+      "- Do not ask the person questions in your reply; a gate after the stage collects their answer.",
+      "- When the stage is done, reply with a short stage summary.",
+      "- If the stage defines units of work, list each as a line `unit: <id> <title>`, and each dependency as `depends: <unit> <other>`.",
+      "- For each source file a unit needs, add a block: a line `file: <unitId> <relative/path>`, the file body, then a line containing only `<<<`.",
+      "- Name a deployment environment with a line `environment: <name>`, and a tracker issue with `tracker: <KEY-123>`.",
+    ].join("\n"),
+  ];
+  if (input.leadAgent) {
+    sections.push(`## Lead agent: ${input.leadAgent.id}`, withoutFrontMatter(input.leadAgent.body));
+  }
+  for (const agent of input.supportAgents) {
+    sections.push(`## Support agent: ${agent.id}`, withoutFrontMatter(agent.body));
+  }
+  for (const rule of input.rules) {
+    sections.push(`## Rules (${rule.layer}): ${rule.id}`, withoutFrontMatter(rule.body));
+  }
+  sections.push(`## Stage definition: ${input.stageId}`, input.stageBody.trim());
+  return `${sections.join("\n\n")}\n`;
+}
+
+function withoutFrontMatter(body: string): string {
+  const match = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/.exec(body);
+  return (match ? body.slice(match[0].length) : body).trim();
+}

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { stageCommand } from "./stage-cli.js";
 
 /** Headless CLIs the sample offers. This loop runs claude, codex, and opencode. kiro fails the run. */
 export const cliIds = ["claude", "kiro", "opencode", "codex"] as const;
@@ -40,7 +41,7 @@ export const defaultRuntimeSettings = {
 /** A model id safe to pass into the stage command. The harness accepts the same pattern. */
 export const modelIdPattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
-const harnessEnv = ["CAIDLC_MODEL_TOKEN", "CAIDLC_MODEL", "CAIDLC_MCP_URL", "CAIDLC_MCP_TOKEN"] as const;
+const harnessEnv = ["CAIDLC_MODEL_TOKEN", "CAIDLC_MODEL", "CAIDLC_MCP_URL", "CAIDLC_MCP_TOKEN", "CAIDLC_MCP_HOST"] as const;
 
 /**
  * What this loop can run from a stored snapshot.
@@ -64,13 +65,10 @@ export function assertHonoredSettings(settings: RuntimeSettings): void {
 /** The stage command for a snapshot CLI, and the env names that command may receive. */
 export function stageHarness(cli: CliId): { command: string; env: readonly string[] } {
   assertHonoredSettings({ ...defaultRuntimeSettings, cli });
-  if (cli === "claude") {
-    return { command: "node /opt/stage/harness.mjs", env: harnessEnv };
+  if (cli === "kiro") {
+    throw new Error("CLI kiro is not runnable in this loop");
   }
-  if (cli === "codex") {
-    return { command: "codex exec", env: harnessEnv };
-  }
-  return { command: "opencode run", env: harnessEnv };
+  return { command: stageCommand(cli), env: harnessEnv };
 }
 
 /**
@@ -86,6 +84,7 @@ export function stageEnv(
     CAIDLC_MODEL: values.model,
     CAIDLC_MCP_URL: values.mcpUrl,
     CAIDLC_MCP_TOKEN: values.mcpToken,
+    CAIDLC_MCP_HOST: new URL(values.mcpUrl).hostname,
   };
   const allowed = new Set<string>(harness.env);
   for (const key of Object.keys(env)) {
