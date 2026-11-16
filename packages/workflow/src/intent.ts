@@ -404,11 +404,16 @@ export function createIntentWorkflow(
             throw error;
           }
         });
-        const cli = cliIdSchema.exclude(["kiro"]).parse(selected.cli);
+        // Read inside steps only: while a run is parked, pg-workflows replays this function and a step
+        // after the pause returns undefined, so code outside a step must not read step results.
+        const runnableCli = () => cliIdSchema.exclude(["kiro"]).parse(selected.cli);
 
         const provisioned = await step.run(`provision:${stageId}`, async () => {
           // The sandbox may reach only the model API of the CLI it runs.
-          return stage.sandbox.provision(stage.resources, { ...stage.policy, allowedDomains: [...cliEgress[cli]] });
+          return stage.sandbox.provision(stage.resources, {
+            ...stage.policy,
+            allowedDomains: [...cliEgress[runnableCli()]],
+          });
         });
 
         await step.run(`checkout:${stageId}`, async () => {
@@ -500,6 +505,7 @@ export function createIntentWorkflow(
         const executed = await step.run(`execute:${stageId}`, async () => {
           let mcp: StageMcp | undefined;
           try {
+            const cli = runnableCli();
             const provider = cliProvider[cli];
             const modelToken = stage.modelTokens[provider];
             if (!modelToken) {
@@ -552,7 +558,7 @@ export function createIntentWorkflow(
             }
           }
         });
-        const output = executed.output;
+        const output = (executed as typeof executed | undefined)?.output ?? "";
 
         await step.run(`commit:${stageId}`, async () => {
           if (!branch) return null;
@@ -569,7 +575,7 @@ export function createIntentWorkflow(
           const event = await execution.appendEvent(runId, "stage-usage", {
             stageInstanceId,
             stageId,
-            cli,
+            cli: runnableCli(),
             model: selected.model,
             usage: executed.usage,
           });
