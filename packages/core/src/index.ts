@@ -311,6 +311,7 @@ export {
   cliProvider,
   parseStageStream,
   PROMPT_FILE,
+  REPO_DIR,
   STAGE_DIR,
   stageCliFiles,
   stageCommand,
@@ -318,3 +319,12 @@ export {
 export type { RunnableCli, StageResult, StageUsage } from "./stage-cli.js";
 export { assembleStagePrompt, stageHeader, stageRuleRefs } from "./stage-prompt.js";
 export type { PromptBlock, StageHeader, StagePromptInput } from "./stage-prompt.js";
+export {
+  branchRecordSchema,
+  checkpointMessage,
+  intentBranch,
+  repositoryBindingSchema,
+} from "./repository.js";
+export type { BranchRecord, CheckpointOutcome, RepositoryBinding } from "./repository.js";
+export { branchChanges, checkpoint, prepareCheckout, remoteBranchHead, remoteHasBranch } from "./engine-git.js";
+export type { Checkpoint } from "./engine-git.js";

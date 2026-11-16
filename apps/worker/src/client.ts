@@ -15,6 +15,10 @@ export class ControlClient {
     return this.call("POST", "intents", { text, ...(scopeId ? { scopeId } : {}) });
   }
 
+  bindRepository(url: string, baseBranch?: string, name?: string): Promise<unknown> {
+    return this.call("PUT", "repository", { url, ...(baseBranch ? { baseBranch } : {}), ...(name ? { name } : {}) });
+  }
+
   describe(runId: string): Promise<RunView> {
     return this.call("GET", `intents/${encodeURIComponent(runId)}`);
   }
@@ -46,14 +50,14 @@ export class ControlClient {
     }
   }
 
-  private async call<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+  private async call<T>(method: "GET" | "POST" | "PUT", path: string, body?: unknown): Promise<T> {
     const response = await fetch(new URL(path, this.base), {
       method,
       headers: {
         authorization: `Bearer ${this.token}`,
-        ...(body !== undefined || method === "POST" ? { "content-type": "application/json" } : {}),
+        ...(method !== "GET" ? { "content-type": "application/json" } : {}),
       },
-      ...(method === "POST" ? { body: JSON.stringify(body ?? {}) } : {}),
+      ...(method !== "GET" ? { body: JSON.stringify(body ?? {}) } : {}),
     });
     const text = await response.text();
     let parsed: unknown;

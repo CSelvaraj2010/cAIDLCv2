@@ -3,8 +3,11 @@ import {
   learningAnswerSchema,
   learningEventName,
   learningGateId,
+  remoteHasBranch,
+  repositoryBindingSchema,
   resumeTarget,
   type ExecutionHeader,
+  type RepositoryBinding,
   type GateState,
 } from "@caidlc/core";
 import type { WorkflowRun } from "pg-workflows";
@@ -42,7 +45,11 @@ export type OperationDeps = {
     ): Promise<{ candidateId: string; heading: string; text: string }[]>;
   };
   session: { create(): Promise<string> };
-  space: { ensureDefault(): Promise<{ id: string }> };
+  space: {
+    ensureDefault(): Promise<{ id: string }>;
+    bindRepository(spaceId: string, binding: RepositoryBinding): Promise<RepositoryBinding>;
+    repository(spaceId: string): Promise<RepositoryBinding | undefined>;
+  };
 };
 
 export type PendingPause = { gateId: string; kind: string };
@@ -90,6 +97,36 @@ export async function startIntent(
   }
   const run = await deps.engine.startWorkflow({ workflowId: deps.workflowId, input: parsed.data });
   return { sessionId, runId: run.id };
+}
+
+/**
+ * Binds the default space to a local git repository. The path must hold the base branch.
+ * Intents that already started keep the branch they opened.
+ */
+export async function bindRepository(
+  deps: OperationDeps,
+  request: { url?: unknown; baseBranch?: unknown; name?: unknown },
+  hasBranch: (url: string, branch: string) => Promise<boolean> = remoteHasBranch,
+): Promise<RepositoryBinding> {
+  const url = typeof request.url === "string" ? request.url : "";
+  const baseBranch = typeof request.baseBranch === "string" && request.baseBranch ? request.baseBranch : "main";
+  const fallbackName = url.replace(/[\\/]+$/, "").split(/[\\/]/).pop()?.replace(/\.git$/, "") ?? "";
+  const name = typeof request.name === "string" && request.name ? request.name : fallbackName;
+  const parsed = repositoryBindingSchema.safeParse({ name, url, baseBranch });
+  if (!parsed.success) {
+    throw new OperationError(400, parsed.error.issues.map((issue) => issue.message).join("; "));
+  }
+  let found = false;
+  try {
+    found = await hasBranch(parsed.data.url, parsed.data.baseBranch);
+  } catch {
+    throw new OperationError(400, `${parsed.data.url} is not a git repository the worker can read`);
+  }
+  if (!found) {
+    throw new OperationError(400, `${parsed.data.url} has no branch ${parsed.data.baseBranch}`);
+  }
+  const space = await deps.space.ensureDefault();
+  return deps.space.bindRepository(space.id, parsed.data);
 }
 
 /** The engine run, the execution record, and whichever question is open. */

@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import {
   defaultRuntimeSettings,
+  repositoryBindingSchema,
+  type RepositoryBinding,
   runtimeSettingsSchema,
   spaceCreateSchema,
   spaceSchema,
@@ -82,6 +84,32 @@ export class PostgresSpace implements SpaceStore {
       throw new Error(`Unknown space ${parsedId}`);
     }
     return toSpace(row);
+  }
+
+  async bindRepository(spaceId: string, binding: RepositoryBinding): Promise<RepositoryBinding> {
+    const parsed = repositoryBindingSchema.parse(binding);
+    const space = await this.get(spaceId);
+    if (!space) {
+      throw new Error(`Space ${spaceId} was not found`);
+    }
+    await this.pool.query(
+      `insert into space_repositories (space_id, name, url, base_branch)
+       values ($1, $2, $3, $4)
+       on conflict (space_id) do update
+         set name = excluded.name, url = excluded.url, base_branch = excluded.base_branch, updated_at = now()`,
+      [spaceId, parsed.name, parsed.url, parsed.baseBranch],
+    );
+    return parsed;
+  }
+
+  async repository(spaceId: string): Promise<RepositoryBinding | undefined> {
+    const result = await this.pool.query<{ name: string; url: string; base_branch: string }>(
+      `select name, url, base_branch from space_repositories where space_id = $1`,
+      [spaceId],
+    );
+    const row = result.rows[0];
+    if (!row) return undefined;
+    return repositoryBindingSchema.parse({ name: row.name, url: row.url, baseBranch: row.base_branch });
   }
 
   async ensureDefault(): Promise<Space> {

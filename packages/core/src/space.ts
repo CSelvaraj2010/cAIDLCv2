@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { RepositoryBinding } from "./repository.js";
 import { stageCommand } from "./stage-cli.js";
 
 /** Headless CLIs the sample offers. This loop runs claude, codex, and opencode. kiro fails the run. */
@@ -133,4 +134,7 @@ export interface SpaceStore {
   saveSettings(id: string, settings: RuntimeSettings): Promise<Space>;
   /** The one space a start uses when the operator does not name one. */
   ensureDefault(): Promise<Space>;
+  /** Binds the repository the space's intents work on. A later bind replaces it; running intents keep theirs. */
+  bindRepository(spaceId: string, binding: RepositoryBinding): Promise<RepositoryBinding>;
+  repository(spaceId: string): Promise<RepositoryBinding | undefined>;
 }

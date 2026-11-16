@@ -67,6 +67,8 @@ export type StagePromptInput = {
   leadAgent: PromptBlock | null;
   supportAgents: PromptBlock[];
   rules: (PromptBlock & { layer: string })[];
+  /** The checkout the stage works in, or null when the space has no bound repository. */
+  repository?: { name: string; branch: string } | null;
 };
 
 /**
@@ -83,11 +85,19 @@ export function assembleStagePrompt(input: StagePromptInput): string {
     "## How to work",
     [
       "- The caidlc MCP server holds this intent's documents. Read earlier artifacts, the knowledge graph, memory, and knowledge through its tools before you write.",
-      "- Write every artifact this stage produces through the caidlc MCP tools. A file you leave in the working directory is not recorded.",
+      "- Write every artifact this stage produces through the caidlc MCP tools.",
+      ...(input.repository
+        ? [
+            `- Your working directory is a checkout of the ${input.repository.name} repository on branch ${input.repository.branch}. Read and edit source files there directly.`,
+            "- Do not run git commands. The engine commits and pushes your changes after the stage.",
+          ]
+        : [
+            "- There is no repository checkout. A file you leave in the working directory is not recorded.",
+            "- For each source file a unit needs, add a block: a line `file: <unitId> <relative/path>`, the file body, then a line containing only `<<<`.",
+          ]),
       "- Do not ask the person questions in your reply; a gate after the stage collects their answer.",
       "- When the stage is done, reply with a short stage summary.",
       "- If the stage defines units of work, list each as a line `unit: <id> <title>`, and each dependency as `depends: <unit> <other>`.",
-      "- For each source file a unit needs, add a block: a line `file: <unitId> <relative/path>`, the file body, then a line containing only `<<<`.",
       "- Name a deployment environment with a line `environment: <name>`, and a tracker issue with `tracker: <KEY-123>`.",
     ].join("\n"),
   ];

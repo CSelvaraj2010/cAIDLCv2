@@ -221,6 +221,11 @@ export class DockerSandbox implements Sandbox {
     return streamDocker(args, { ...(env ?? {}) }, secrets, onLine);
   }
 
+  async hostWorkspace(id: string): Promise<string> {
+    assertId(id);
+    return workspaceOf(id);
+  }
+
   async destroy(id: string): Promise<void> {
     assertId(id);
     const workspace = await workspaceOf(id).catch(() => undefined);

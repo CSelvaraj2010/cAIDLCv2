@@ -9,6 +9,9 @@ export const STAGE_DIR = ".caidlc";
 export const PROMPT_FILE = `${STAGE_DIR}/prompt.md`;
 
 const workspace = "/workspace";
+/** Where the host checks out the intent branch. A stage with no bound repository runs in the workspace. */
+export const REPO_DIR = "repo";
+const enterWorkdir = `{ cd ${workspace}/${REPO_DIR} 2>/dev/null || cd ${workspace}; } &&`;
 
 export type RunnableCli = Exclude<CliId, "kiro">;
 
@@ -87,7 +90,7 @@ export function stageCommand(cli: RunnableCli): string {
   const proxy = 'HTTPS_PROXY="$CAIDLC_HTTPS_PROXY" NO_PROXY="$CAIDLC_MCP_HOST" no_proxy="$CAIDLC_MCP_HOST"';
   if (cli === "claude") {
     return [
-      `cd ${workspace} &&`,
+      enterWorkdir,
       'ANTHROPIC_API_KEY="$CAIDLC_MODEL_TOKEN"',
       proxy,
       "claude -p --output-format stream-json --verbose",
@@ -99,7 +102,7 @@ export function stageCommand(cli: RunnableCli): string {
   }
   if (cli === "codex") {
     return [
-      `cd ${workspace} &&`,
+      enterWorkdir,
       `CODEX_HOME=${workspace}/${STAGE_DIR}/codex`,
       'OPENAI_API_KEY="$CAIDLC_MODEL_TOKEN"',
       proxy,
@@ -109,7 +112,7 @@ export function stageCommand(cli: RunnableCli): string {
     ].join(" ");
   }
   return [
-    `cd ${workspace} &&`,
+    enterWorkdir,
     `OPENCODE_CONFIG=${workspace}/${STAGE_DIR}/opencode.json`,
     'ANTHROPIC_API_KEY="$CAIDLC_MODEL_TOKEN"',
     proxy,
