@@ -145,4 +145,32 @@ create table if not exists execution_waits (
 alter table execution_stages drop constraint if exists execution_stages_status_check;
 alter table execution_stages add constraint execution_stages_status_check
   check (status in ('PENDING', 'RUNNING', 'AWAITING_APPROVAL', 'REVISING', 'SUCCEEDED', 'SKIPPED', 'FAILED'));
+
+-- Live intent channel (slice 5). Each change to a run's records sends a small notice on caidlc_intent;
+-- the realtime server loads the row and pushes it to that intent's subscribers. NOTIFY payloads are
+-- capped at 8000 bytes, so rows are never sent whole here.
+create or replace function caidlc_notify_intent() returns trigger language plpgsql as $notify$
+declare
+  changed jsonb := to_jsonb(NEW);
+begin
+  perform pg_notify('caidlc_intent', json_build_object(
+    'table', TG_TABLE_NAME,
+    'op', TG_OP,
+    'executionId', coalesce(changed->>'execution_id', changed->>'id'),
+    'key', coalesce(changed->>'seq', changed->>'gate_id', changed->>'stage_instance_id')
+  )::text);
+  return NEW;
+end
+$notify$;
+
+create or replace trigger caidlc_notify_executions after update on executions
+  for each row execute function caidlc_notify_intent();
+create or replace trigger caidlc_notify_events after insert on execution_events
+  for each row execute function caidlc_notify_intent();
+create or replace trigger caidlc_notify_outputs after insert on execution_outputs
+  for each row execute function caidlc_notify_intent();
+create or replace trigger caidlc_notify_gates after insert or update on execution_gates
+  for each row execute function caidlc_notify_intent();
+create or replace trigger caidlc_notify_stages after insert or update on execution_stages
+  for each row execute function caidlc_notify_intent();
 `;

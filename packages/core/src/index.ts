@@ -331,3 +331,5 @@ export { branchChanges, checkpoint, prepareCheckout, remoteBranchHead, remoteHas
 export type { Checkpoint } from "./engine-git.js";
 export { ENGINE_VERSION, upstreamEvent, upstreamEvents } from "./audit.js";
 export type { UpstreamCategory, UpstreamEvent, UpstreamEventName } from "./audit.js";
+export { channelSchema, SCOPE_TOKEN_SECONDS, scopeClaimsSchema, signScopeToken, verifyScopeToken } from "./scope-token.js";
+export type { ScopeClaims } from "./scope-token.js";
