@@ -1,0 +1,55 @@
+import { z } from "zod";
+
+const trackerKeySchema = z.string().regex(/^[A-Z][A-Z0-9]+-[1-9][0-9]*$/);
+const pullRequestIdSchema = z.string().regex(/^[1-9][0-9]*$/);
+
+export const integrationWaitSchema = z.object({
+  executionId: z.string().min(1),
+  waitId: z.string().regex(/^pr:[1-9][0-9]*$|^tracker:[A-Z][A-Z0-9]+-[1-9][0-9]*$/),
+  kind: z.enum(["PR", "TRACKER"]),
+  status: z.literal("OPEN"),
+  nextCheckAt: z.string().datetime().nullable(),
+});
+
+export type IntegrationWait = z.infer<typeof integrationWaitSchema>;
+
+export type IntegrationWaitInput = Omit<IntegrationWait, "executionId">;
+
+/**
+ * One open pull-request wait for each opened ref, then one open tracker wait
+ * for each tracker key. Nothing here schedules a check.
+ */
+export function integrationWaits(input: {
+  pullRequests: readonly { id: string }[];
+  trackers: readonly string[];
+}): IntegrationWaitInput[] {
+  const waits: IntegrationWaitInput[] = [];
+  for (const request of input.pullRequests) {
+    const id = pullRequestIdSchema.parse(request.id);
+    const waitId = `pr:${id}`;
+    if (waits.some((wait) => wait.waitId === waitId)) {
+      throw new Error(`Pull request ${id} is named twice`);
+    }
+    waits.push({ waitId, kind: "PR", status: "OPEN", nextCheckAt: null });
+  }
+  for (const tracker of input.trackers) {
+    const key = trackerKeySchema.parse(tracker);
+    const waitId = `tracker:${key}`;
+    if (waits.some((wait) => wait.waitId === waitId)) continue;
+    waits.push({ waitId, kind: "TRACKER", status: "OPEN", nextCheckAt: null });
+  }
+  return waits;
+}
+
+/** `tracker: KEY` lines. A repeated key is one tracker. */
+export function trackersFromOutput(body: string): string[] {
+  const keys: string[] = [];
+  for (const line of body.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("tracker:")) continue;
+    const match = /^tracker:\s+([A-Z][A-Z0-9]+-[1-9][0-9]*)\s*$/.exec(trimmed);
+    if (!match?.[1]) throw new Error("Tracker line is not readable");
+    if (!keys.includes(match[1])) keys.push(match[1]);
+  }
+  return keys;
+}

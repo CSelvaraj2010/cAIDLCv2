@@ -1,0 +1,129 @@
+import { z } from "zod";
+
+const stageIdSchema = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
+const startedSchema = z.object({
+  stageInstanceId: z.string().min(1),
+  stageId: stageIdSchema,
+});
+const finishedSchema = z.object({
+  stageInstanceId: z.string().min(1),
+});
+
+const executionMetricObject = z.object({
+  executionId: z.string().min(1),
+  metricId: z.string().regex(/^duration(?::[a-z0-9]+(?:-[a-z0-9]+)*)?$/),
+  name: z.literal("duration_ms"),
+  value: z.number().int().nonnegative(),
+  at: z.string().datetime(),
+  stageInstanceId: z.string().min(1).nullable(),
+});
+
+export const executionMetricSchema = executionMetricObject.superRefine((value, ctx) => {
+  const namesStage = value.metricId.includes(":");
+  if (namesStage === (value.stageInstanceId === null)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "A stage duration names its stage",
+    });
+  }
+});
+
+export type ExecutionMetric = z.infer<typeof executionMetricSchema>;
+
+export type ExecutionMetricInput = Omit<ExecutionMetric, "executionId">;
+
+type CollectedEvent = { type: string; at: string; payload?: unknown };
+
+/**
+ * One duration for each finished stage, then the total of those durations.
+ * A start or finish that does not pair is refused. Nothing here prices a model call.
+ */
+export function executionMetrics(events: readonly CollectedEvent[]): ExecutionMetricInput[] {
+  const open = new Map<string, { stageId: string; at: string }>();
+  const finished = new Map<string, string>();
+  const metrics: ExecutionMetricInput[] = [];
+  for (const event of events) {
+    if (event.type === "stage-started") {
+      const started = readStarted(event.payload);
+      if (open.has(started.stageInstanceId) || finished.has(started.stageInstanceId)) {
+        throw new Error(`Stage ${started.stageId} started twice`);
+      }
+      open.set(started.stageInstanceId, { stageId: started.stageId, at: readAt(event.at, started.stageId) });
+      continue;
+    }
+    if (event.type !== "stage-finished") continue;
+    const instanceId = readFinished(event.payload);
+    const start = open.get(instanceId);
+    if (!start) {
+      const stageId = finished.get(instanceId);
+      if (stageId) throw new Error(`Stage ${stageId} finished twice`);
+      throw new Error("Stage finish has no start");
+    }
+    const at = readAt(event.at, start.stageId);
+    const value = elapsed(start.at, at, start.stageId);
+    const metricId = `duration:${start.stageId}`;
+    if (metrics.some((metric) => metric.metricId === metricId)) {
+      throw new Error(`Stage ${start.stageId} has two durations`);
+    }
+    metrics.push({
+      metricId,
+      name: "duration_ms",
+      value,
+      at,
+      stageInstanceId: instanceId,
+    });
+    open.delete(instanceId);
+    finished.set(instanceId, start.stageId);
+  }
+  for (const start of open.values()) {
+    throw new Error(`Stage ${start.stageId} has no finish`);
+  }
+  if (metrics.length === 0) return [];
+  const last = metrics[metrics.length - 1];
+  if (!last) return [];
+  metrics.push({
+    metricId: "duration",
+    name: "duration_ms",
+    value: metrics.reduce((sum, metric) => sum + metric.value, 0),
+    at: last.at,
+    stageInstanceId: null,
+  });
+  return metrics.map((metric) => {
+    const parsed = executionMetricSchema.parse({ ...metric, executionId: "collected" });
+    return {
+      metricId: parsed.metricId,
+      name: parsed.name,
+      value: parsed.value,
+      at: parsed.at,
+      stageInstanceId: parsed.stageInstanceId,
+    };
+  });
+}
+
+function readStarted(payload: unknown): { stageInstanceId: string; stageId: string } {
+  const parsed = startedSchema.safeParse(payload);
+  if (!parsed.success) throw new Error("Stage start is not readable");
+  return parsed.data;
+}
+
+function readFinished(payload: unknown): string {
+  const parsed = finishedSchema.safeParse(payload);
+  if (!parsed.success) throw new Error("Stage finish is not readable");
+  return parsed.data.stageInstanceId;
+}
+
+function readAt(at: string, stageId: string): string {
+  const parsed = z.string().datetime().safeParse(at);
+  if (!parsed.success) throw new Error(`Stage ${stageId} duration is not readable`);
+  return parsed.data;
+}
+
+function elapsed(startAt: string, finishAt: string, stageId: string): number {
+  const start = Date.parse(startAt);
+  const finish = Date.parse(finishAt);
+  if (!Number.isFinite(start) || !Number.isFinite(finish)) {
+    throw new Error(`Stage ${stageId} duration is not readable`);
+  }
+  if (finish < start) throw new Error(`Stage ${stageId} finished before it started`);
+  return finish - start;
+}

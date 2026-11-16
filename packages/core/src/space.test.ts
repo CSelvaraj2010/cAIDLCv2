@@ -1,0 +1,116 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  assertHonoredSettings,
+  defaultRuntimeSettings,
+  executionHeaderSchema,
+  executionOpenSchema,
+  runtimeSettingsSchema,
+  snapshotPark,
+  stageEnv,
+  stageHarness,
+} from "./index.js";
+
+const intentId = "8b1b0a4e-2d3c-4f5a-9b6c-7d8e9f0a1b2c";
+const spaceId = "11111111-1111-4111-8111-111111111111";
+const workflow = { owner: "SYSTEM" as const, workflowId: "aidlc-v2", version: 1 };
+
+test("default runtime settings are a complete snapshot", () => {
+  const settings = runtimeSettingsSchema.parse(defaultRuntimeSettings);
+  assert.equal(settings.cli, "claude");
+  assert.equal(settings.model, "claude-opus-5-5");
+  assert.equal(settings.parkReleaseSeconds, 300);
+  assert.equal(settings.parallelism, 1);
+  assert.equal(settings.prStrategy, "intent-pr");
+});
+
+test("a snapshot rejects a partial settings object", () => {
+  assert.equal(runtimeSettingsSchema.safeParse({ cli: "claude" }).success, false);
+  assert.equal(runtimeSettingsSchema.safeParse({ ...defaultRuntimeSettings, parallelism: 0 }).success, false);
+  assert.equal(runtimeSettingsSchema.safeParse({ ...defaultRuntimeSettings, parallelism: 33 }).success, false);
+  assert.equal(runtimeSettingsSchema.safeParse({ ...defaultRuntimeSettings, prStrategy: "intent" }).success, false);
+  assert.equal(runtimeSettingsSchema.safeParse({ ...defaultRuntimeSettings, model: "" }).success, false);
+});
+
+test("opening a run requires the space snapshot", () => {
+  const open = {
+    executionId: "run_1",
+    intentId,
+    workflow,
+    scopeId: "bugfix",
+    spaceId,
+    settings: defaultRuntimeSettings,
+  };
+  assert.equal(executionOpenSchema.safeParse(open).success, true);
+  const { settings: _settings, ...withoutSettings } = open;
+  assert.equal(executionOpenSchema.safeParse(withoutSettings).success, false);
+});
+
+test("this loop honors claude, codex, and opencode, and both pull request strategies", () => {
+  assert.doesNotThrow(() => assertHonoredSettings(defaultRuntimeSettings));
+  assert.doesNotThrow(() =>
+    assertHonoredSettings({ ...defaultRuntimeSettings, model: "claude-sonnet-4-5" }),
+  );
+  assert.doesNotThrow(() =>
+    assertHonoredSettings({ ...defaultRuntimeSettings, cli: "codex", prStrategy: "pr-per-unit" }),
+  );
+  assert.doesNotThrow(() => assertHonoredSettings({ ...defaultRuntimeSettings, cli: "opencode" }));
+  assert.throws(() => assertHonoredSettings({ ...defaultRuntimeSettings, cli: "kiro" }), /kiro/);
+  assert.throws(() => stageHarness("kiro"), /kiro/);
+  assert.throws(() => assertHonoredSettings({ ...defaultRuntimeSettings, parallelism: 2 }), /2/);
+  assert.throws(
+    () => assertHonoredSettings({ ...defaultRuntimeSettings, model: "claude opus" }),
+    /Model id/,
+  );
+  const commands = {
+    claude: "node /opt/stage/harness.mjs",
+    codex: "codex exec",
+    opencode: "opencode run",
+  } as const;
+  for (const cli of ["claude", "codex", "opencode"] as const) {
+    const prepared = stageEnv(cli, {
+      modelToken: "stage-token",
+      model: "claude-opus-5-5",
+      mcpUrl: "http://127.0.0.1:9/mcp",
+      mcpToken: "mcp-token-value",
+    });
+    assert.equal(prepared.command, commands[cli]);
+    assert.equal(stageHarness(cli).command, commands[cli]);
+    assert.equal(Object.hasOwn(prepared.env, "DATABASE_URL"), false);
+    assert.deepEqual(Object.keys(prepared.env).sort(), [
+      "CAIDLC_MCP_TOKEN",
+      "CAIDLC_MCP_URL",
+      "CAIDLC_MODEL",
+      "CAIDLC_MODEL_TOKEN",
+    ]);
+  }
+});
+
+test("park release is immediate at zero and a wait after that", () => {
+  assert.deepEqual(snapshotPark(null), { when: "unspecified" });
+  assert.deepEqual(snapshotPark({ ...defaultRuntimeSettings, parkReleaseSeconds: 0 }), {
+    when: "immediate",
+  });
+  assert.deepEqual(snapshotPark(defaultRuntimeSettings), { when: "after", seconds: 300 });
+});
+
+test("a header opened before the snapshot has no space", () => {
+  const header = executionHeaderSchema.parse({
+    executionId: "run_1",
+    intentId,
+    status: "SUCCEEDED",
+    workflow,
+    scopeId: "bugfix",
+    spaceId: null,
+    settings: null,
+  });
+  assert.equal(header.settings, null);
+  assert.equal(
+    executionHeaderSchema.safeParse({ ...header, spaceId, settings: null }).success,
+    false,
+  );
+  assert.equal(
+    executionHeaderSchema.safeParse({ ...header, spaceId: null, settings: defaultRuntimeSettings }).success,
+    false,
+  );
+});

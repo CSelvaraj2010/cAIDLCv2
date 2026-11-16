@@ -1,0 +1,18 @@
+import type { NextConfig } from "next"
+
+const nextConfig: NextConfig = {
+  transpilePackages: ["@workspace/ui", "@caidlc/catalog", "@caidlc/core"],
+  serverExternalPackages: ["pg"],
+  turbopack: {
+    rules: {
+      "*.ts": {
+        loaders: ["./lib/import-rewrite-loader.cjs"],
+      },
+      "*.tsx": {
+        loaders: ["./lib/import-rewrite-loader.cjs"],
+      },
+    },
+  },
+}
+
+export default nextConfig

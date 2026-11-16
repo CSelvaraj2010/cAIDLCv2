@@ -1,0 +1,35 @@
+{
+  "name": "@caidlc/worker",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check-types": "tsc --noEmit",
+    "dev": "tsx src/main.ts"
+  },
+  "dependencies": {
+    "@caidlc/artifact": "workspace:*",
+    "@caidlc/catalog": "workspace:*",
+    "@caidlc/codekb": "workspace:*",
+    "@caidlc/core": "workspace:*",
+    "@caidlc/execution": "workspace:*",
+    "@caidlc/graph": "workspace:*",
+    "@caidlc/knowledge": "workspace:*",
+    "@caidlc/mcp": "workspace:*",
+    "@caidlc/memory": "workspace:*",
+    "@caidlc/plan": "workspace:*",
+    "@caidlc/sandbox-docker": "workspace:*",
+    "@caidlc/session": "workspace:*",
+    "@caidlc/space": "workspace:*",
+    "@caidlc/workflow": "workspace:*",
+    "pg": "^8.16.3",
+    "pg-workflows": "^0.14.0"
+  },
+  "devDependencies": {
+    "@caidlc/typescript-config": "workspace:*",
+    "@types/node": "^24.10.0",
+    "@types/pg": "^8.15.5",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3"
+  }
+}

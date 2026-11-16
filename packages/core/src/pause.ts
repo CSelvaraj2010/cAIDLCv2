@@ -1,0 +1,134 @@
+import { learningEventName, learningGateId } from "./learning.js";
+
+export const pauseKinds = [
+  "plan-approval",
+  "summary-confirmation",
+  "stage-approval",
+  "learning",
+  "human-gate",
+] as const;
+
+export type PauseKind = (typeof pauseKinds)[number];
+
+export type PauseSpec = {
+  gateId: string;
+  eventName: string;
+  kind: PauseKind;
+};
+
+export type PauseState = {
+  pending: PauseSpec[];
+  answered: { gateId: string; answer: string }[];
+};
+
+const stageIdPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/** Gate id and resume event for one pause. The five kinds do not share an event. */
+export function pauseSpec(kind: PauseKind, stageId?: string): PauseSpec {
+  if (kind === "plan-approval") {
+    return { gateId: "plan-approval", eventName: "plan-approval-answered", kind };
+  }
+  if (kind === "human-gate") {
+    return { gateId: "human-gate", eventName: "gate-answered", kind };
+  }
+  const id = requireStage(stageId, kind);
+  if (kind === "summary-confirmation") {
+    return { gateId: `summary:${id}`, eventName: `summary-answered:${id}`, kind };
+  }
+  if (kind === "stage-approval") {
+    return { gateId: `approve:${id}`, eventName: `approve-answered:${id}`, kind };
+  }
+  return { gateId: learningGateId(id), eventName: learningEventName(id), kind: "learning" };
+}
+
+/** The event that resumes this gate, and no other pause. */
+export function resumeTarget(gateId: string): PauseSpec {
+  if (gateId === "plan-approval") return pauseSpec("plan-approval");
+  if (gateId === "human-gate") return pauseSpec("human-gate");
+  if (gateId.startsWith("summary:")) return pauseSpec("summary-confirmation", gateId.slice("summary:".length));
+  if (gateId.startsWith("approve:")) return pauseSpec("stage-approval", gateId.slice("approve:".length));
+  if (gateId.startsWith("learning:")) return pauseSpec("learning", gateId.slice("learning:".length));
+  throw new Error(`Gate ${gateId} is not a pause`);
+}
+
+/** Opens the process pauses a scope turned on. Each one stays pending until its own answer. */
+export function openPauses(input: {
+  planApproval: boolean;
+  summaryConfirmation: boolean;
+  stageApproval: boolean;
+  stageId: string;
+}): PauseState {
+  const pending: PauseSpec[] = [];
+  if (input.planApproval) pending.push(pauseSpec("plan-approval"));
+  if (input.summaryConfirmation) pending.push(pauseSpec("summary-confirmation", input.stageId));
+  if (input.stageApproval) pending.push(pauseSpec("stage-approval", input.stageId));
+  return { pending, answered: [] };
+}
+
+/** Records the answer for one open pause and leaves every other pause open. */
+export function answerPause(state: PauseState, gateId: string, answer: string): PauseState {
+  const target = resumeTarget(gateId);
+  const open = state.pending.find((pause) => pause.gateId === gateId);
+  if (!open) {
+    throw new Error(`Gate ${gateId} is not open`);
+  }
+  if (open.eventName !== target.eventName || open.kind !== target.kind) {
+    throw new Error(`Gate ${gateId} resumes on ${target.eventName}`);
+  }
+  if (answer.trim().length === 0) {
+    throw new Error(`Gate ${gateId} needs an answer`);
+  }
+  return {
+    pending: state.pending.filter((pause) => pause.gateId !== gateId),
+    answered: [...state.answered, { gateId, answer }],
+  };
+}
+
+/** Scope frontmatter for the three process pauses. Stage approval stays on when the key is absent. */
+export function scopeCeremony(scopeBody: string): {
+  learnings: boolean;
+  summaryConfirmation: boolean;
+  planApproval: boolean;
+  stageApproval: boolean;
+} {
+  return {
+    learnings: scopeFlag(scopeBody, "learnings", "throw"),
+    summaryConfirmation: scopeFlag(scopeBody, "summary_confirmation", "throw"),
+    planApproval: scopeFlag(scopeBody, "plan_approval", "throw"),
+    stageApproval: scopeFlag(scopeBody, "stage_approval", true),
+  };
+}
+
+function scopeFlag(scopeBody: string, key: string, absent: true | "throw"): boolean {
+  const value = scalar(frontmatterText(scopeBody), key);
+  if (value === "on") return true;
+  if (value === "off") return false;
+  if (value === undefined && absent === true) return true;
+  throw new Error(`Scope ${key.replaceAll("_", " ")} must be on or off`);
+}
+
+function requireStage(stageId: string | undefined, kind: PauseKind): string {
+  if (!stageId || !stageIdPattern.test(stageId)) {
+    throw new Error(`Pause ${kind} needs a stage id`);
+  }
+  return stageId;
+}
+
+function frontmatterText(body: string): string {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(body);
+  const text = match?.[1];
+  if (text === undefined) {
+    throw new Error("Missing frontmatter");
+  }
+  return text;
+}
+
+function scalar(text: string, key: string): string | undefined {
+  for (const line of text.split(/\r?\n/)) {
+    const field = new RegExp(`^${key}:\\s*(.*)$`).exec(line);
+    if (!field) continue;
+    const value = (field[1] ?? "").trim();
+    return value.length > 0 ? value : undefined;
+  }
+  return undefined;
+}

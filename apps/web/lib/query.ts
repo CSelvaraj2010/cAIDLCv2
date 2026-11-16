@@ -1,0 +1,33 @@
+export function modelQuery(model: {
+  scopeId: string
+  view: "composition" | "library"
+  blockType: string
+  selection: { owner: string; type: string; id: string; version: number } | null
+}): string {
+  const next = new URLSearchParams()
+  next.set("scope", model.scopeId)
+  if (model.view === "library") {
+    next.set("view", "library")
+    next.set("type", model.blockType)
+  }
+  if (model.selection) {
+    next.set("type", model.selection.type)
+    next.set("id", model.selection.id)
+    next.set("version", String(model.selection.version))
+    next.set("owner", model.selection.owner)
+  }
+  return next.toString()
+}
+
+export function withQuery(query: string, changes: Record<string, string | null>): string {
+  const next = new URLSearchParams(query)
+  for (const [key, value] of Object.entries(changes)) {
+    if (value === null) {
+      next.delete(key)
+    } else {
+      next.set(key, value)
+    }
+  }
+  const text = next.toString()
+  return text.length === 0 ? "/" : `/?${text}`
+}

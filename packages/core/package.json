@@ -1,0 +1,22 @@
+{
+  "name": "@caidlc/core",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "check-types": "tsc --noEmit",
+    "test": "tsx --test src/event.test.ts src/plan.test.ts src/sandbox.test.ts src/space.test.ts src/codekb.test.ts src/knowledge.test.ts src/memory.test.ts src/sensor.test.ts src/learning.test.ts src/delivery.test.ts src/local-pr.test.ts src/pause.test.ts src/catalog-view.test.ts src/lane.test.ts src/wait.test.ts src/metric.test.ts"
+  },
+  "dependencies": {
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@caidlc/typescript-config": "workspace:*",
+    "@types/node": "^24.10.0",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3"
+  }
+}

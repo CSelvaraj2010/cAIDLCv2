@@ -1,0 +1,11 @@
+{
+  "name": "@caidlc/typescript-config",
+  "version": "0.0.0",
+  "private": true,
+  "exports": {
+    "./library.json": "./library.json",
+    "./base.json": "./base.json",
+    "./nextjs.json": "./nextjs.json",
+    "./react-library.json": "./react-library.json"
+  }
+}

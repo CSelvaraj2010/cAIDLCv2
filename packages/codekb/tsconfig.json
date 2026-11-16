@@ -1,0 +1,4 @@
+{
+  "extends": "@caidlc/typescript-config/library.json",
+  "include": ["src"]
+}

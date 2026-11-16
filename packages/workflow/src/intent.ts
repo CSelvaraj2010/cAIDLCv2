@@ -1,0 +1,893 @@
+import { tmpdir } from "node:os";
+import path from "node:path";
+import {
+  artifactEventPayloadSchema,
+  artifactWriteSchema,
+  assertHonoredSettings,
+  cliIdSchema,
+  diaryHasEntry,
+  gateAnswerSchema,
+  intentInputSchema,
+  keepLearnings,
+  learningAnswerSchema,
+  learningEventName,
+  learningGateId,
+  constructionLanes,
+  executionMetrics,
+  integrationWaits,
+  openRecordedDelivery,
+  pauseSpec,
+  runStageSensors,
+  scopeCeremony,
+  scopeRunsSensors,
+  snapshotPark,
+  snapshotStageDelivery,
+  stageEnv,
+  stageHarness,
+  stageProduces,
+  stageSensorIds,
+  stagesForScope,
+  storedTemplates,
+  templateBodyFor,
+  toolCallPayloadSchema,
+  toolResultPayloadSchema,
+  workflowPinSchema,
+  type ArtifactStore,
+  type Catalog,
+  type Codekb,
+  type ExecutionStore,
+  type Graph,
+  type Memory,
+  type Sandbox,
+  type SandboxPolicy,
+  type SandboxResources,
+  type PauseSpec,
+  type Session,
+  type SpaceStore,
+  type WorkflowPin,
+} from "@caidlc/core";
+import { workflow } from "pg-workflows";
+
+export const INTENT_WORKFLOW_ID = "intent";
+export const GATE_EVENT = "gate-answered";
+
+/** Transcript tool name. The stage id is the catalog slug, not this name. */
+const SHELL_TOOL = "shell";
+const GATE_ID = "human-gate";
+
+export type StageMcpScope = {
+  intentId: string;
+  executionId: string;
+  stageInstanceId: string;
+  stageId: string;
+  spaceId: string;
+  /** Scope frontmatter. Off hides the learning tool and skips the question. */
+  learnings: boolean;
+};
+
+export type StageMcp = {
+  url: string;
+  token: string;
+  close: () => Promise<void>;
+};
+
+export type StageStep = {
+  sandbox: Sandbox;
+  resources: SandboxResources;
+  policy: SandboxPolicy;
+  command: string;
+  /** Present only for the stage command. Not stored on the session or the execution. */
+  modelToken: string;
+  /** Opens the stage MCP endpoint. Its token stays on the command and is not a step result. */
+  openMcp: (scope: StageMcpScope) => Promise<StageMcp>;
+};
+
+export function createIntentWorkflow(
+  session: Session,
+  stage: StageStep,
+  artifacts: ArtifactStore,
+  graph: Graph,
+  catalog: Catalog,
+  execution: ExecutionStore,
+  spaces: SpaceStore,
+  codekb: Codekb,
+  memory: Memory,
+  workflowPin: WorkflowPin,
+) {
+  return workflow(
+    INTENT_WORKFLOW_ID,
+    async ({ step, input, runId }) => {
+      const pinned = await step.run("pin-workflow", async () => {
+        const version = await catalog.getWorkflow(workflowPin);
+        if (!version) {
+          throw new Error(
+            `Workflow ${workflowPin.owner} ${workflowPin.workflowId} version ${workflowPin.version} is not in the catalog`,
+          );
+        }
+        const pin = workflowPinSchema.parse({
+          owner: version.owner,
+          workflowId: version.workflowId,
+          version: version.version,
+        });
+        const space = await spaces.get(input.spaceId);
+        if (!space) {
+          throw new Error(`Unknown space ${input.spaceId}`);
+        }
+        const header = await execution.open({
+          executionId: runId,
+          intentId: input.sessionId,
+          workflow: pin,
+          scopeId: input.scopeId,
+          spaceId: space.id,
+          settings: space.settings,
+        });
+        const event = await session.emitEvent(input.sessionId, "plan", pin);
+        await execution.appendEvent(runId, "workflow-pinned", {
+          ...pin,
+          scopeId: header.scopeId,
+          spaceId: header.spaceId,
+          settings: header.settings,
+        });
+        return { ...header.workflow, scopeId: header.scopeId, seq: event.seq };
+      });
+
+      await step.run("honor-settings", async () => {
+        const header = await execution.get(runId);
+        if (!header) {
+          throw new Error(`Execution ${runId} is not open`);
+        }
+        if (!header.settings) {
+          return { legacy: true };
+        }
+        try {
+          assertHonoredSettings(header.settings);
+        } catch (error) {
+          await execution.setStatus(runId, "FAILED");
+          throw error;
+        }
+        return { honored: true };
+      });
+
+      await step.run("record-intent", async () => {
+        const event = await session.emitEvent(input.sessionId, "user", { text: input.text });
+        return { seq: event.seq };
+      });
+
+      const ceremony = await step.run("scope-ceremony", async () => {
+        const pin = workflowPinSchema.parse(pinned);
+        try {
+          const heads = await catalog.listBlocks(pin.owner);
+          const scopeHead = heads.find((block) => block.type === "scope" && block.id === input.scopeId);
+          if (!scopeHead) {
+            throw new Error(`Scope ${input.scopeId} is not in the catalog`);
+          }
+          const scopeBody = await catalog.getBlock({
+            owner: pin.owner,
+            type: "scope",
+            id: scopeHead.id,
+            version: scopeHead.version,
+          });
+          if (scopeBody === undefined) {
+            throw new Error(`Scope ${input.scopeId} is not in the catalog`);
+          }
+          const flags = scopeCeremony(scopeBody);
+          let initialization: string[] = [];
+          if (flags.learnings) {
+            const composition = await catalog.getComposition(pin);
+            if (!composition) {
+              throw new Error(`Workflow ${pin.owner} ${pin.workflowId} version ${pin.version} has no composition`);
+            }
+            initialization = composition.placements
+              .filter((placement) => placement.phaseId === "initialization")
+              .map((placement) => placement.stageId);
+          }
+          return { ...flags, initialization };
+        } catch (error) {
+          await execution.setStatus(runId, "FAILED");
+          throw error;
+        }
+      });
+
+      await step.run("store-templates", async () => {
+        const pin = workflowPinSchema.parse(pinned);
+        const heads = await catalog.listBlocks(pin.owner);
+        const blocks: { type: string; id: string; body: string }[] = [];
+        for (const head of heads) {
+          if (head.type !== "template") continue;
+          const body = await catalog.getBlock({
+            owner: pin.owner,
+            type: "template",
+            id: head.id,
+            version: head.version,
+          });
+          if (body === undefined) continue;
+          blocks.push({ type: "template", id: head.id, body });
+        }
+        const templates = storedTemplates(blocks);
+        await memory.ensureTemplates(input.spaceId, templates);
+        return { count: templates.length };
+      });
+
+      const plan = await step.run("load-composition", async () => {
+        const pin = workflowPinSchema.parse(pinned);
+        const composition = await catalog.getComposition(pin);
+        if (!composition) {
+          throw new Error(`Workflow ${pin.owner} ${pin.workflowId} version ${pin.version} has no composition`);
+        }
+        try {
+          const stages = stagesForScope(composition, input.scopeId);
+          if (stages.length === 0) {
+            throw new Error(`Scope ${input.scopeId} executes no stages`);
+          }
+          return {
+            stages: stages.map((placement) => {
+              if (!placement.blockOwner || placement.blockVersion === undefined) {
+                throw new Error(`Stage ${placement.stageId} has no pinned block version`);
+              }
+              return {
+                stageId: placement.stageId,
+                blockOwner: placement.blockOwner,
+                blockVersion: placement.blockVersion,
+              };
+            }),
+          };
+        } catch (error) {
+          await execution.setStatus(runId, "FAILED");
+          throw error;
+        }
+      });
+
+      const failClosed = async (stageInstanceId: string, stageId: string, error: unknown): Promise<void> => {
+        await execution.putStage({
+          executionId: runId,
+          stageInstanceId,
+          stageId,
+          status: "FAILED",
+          attempt: 1,
+        });
+        await execution.setStatus(runId, "FAILED");
+        const message = error instanceof Error ? error.message : "stage failed";
+        await execution.appendEvent(runId, "stage-failed", { stageInstanceId, message });
+      };
+
+      const failStage = async (
+        stageInstanceId: string,
+        stageId: string,
+        sandboxId: string,
+        error: unknown,
+      ): Promise<void> => {
+        await stage.sandbox.destroy(sandboxId);
+        await failClosed(stageInstanceId, stageId, error);
+      };
+
+      const awaitPause = async (
+        spec: PauseSpec,
+        stageInstanceId: string,
+        names: { open: string; wait: string; resume: string },
+      ): Promise<void> => {
+        await step.run(names.open, async () => {
+          await execution.setStatus(runId, "WAITING");
+          await execution.openGate({
+            executionId: runId,
+            gateId: spec.gateId,
+            stageInstanceId,
+          });
+          await execution.appendEvent(runId, "pause-opened", {
+            gateId: spec.gateId,
+            stageInstanceId,
+            kind: spec.kind,
+          });
+          return { gateId: spec.gateId };
+        });
+        const answered = await step.waitFor(names.wait, {
+          eventName: spec.eventName,
+          schema: gateAnswerSchema,
+        });
+        await step.run(names.resume, async () => {
+          const text = gateAnswerSchema.parse(answered).text;
+          await execution.answerGate(runId, spec.gateId, text);
+          await execution.setStatus(runId, "RUNNING");
+          await execution.appendEvent(runId, "pause-answered", { gateId: spec.gateId });
+          return { gateId: spec.gateId };
+        });
+      };
+
+      if (ceremony.planApproval) {
+        await awaitPause(pauseSpec("plan-approval"), `${runId}:plan`, {
+          open: "open-plan-approval",
+          wait: "plan-approval",
+          resume: "resume-plan-approval",
+        });
+      }
+
+      const noted: {
+        units: { id: string; title: string; files: { path: string; body: string }[]; dependsOn: string[] }[];
+        environments: { stageId: string; name: string }[];
+        trackers: string[];
+      }[] = [];
+      let lastStageId = "";
+      for (const planned of plan.stages) {
+        const stageId = planned.stageId;
+        const stageInstanceId = `${runId}:${stageId}`;
+        lastStageId = stageId;
+        await step.run(`start:${stageId}`, async () => {
+          await execution.putStage({
+            executionId: runId,
+            stageInstanceId,
+            stageId,
+            status: "RUNNING",
+            attempt: 1,
+          });
+          const event = await execution.appendEvent(runId, "stage-started", {
+            stageInstanceId,
+            stageId,
+            attempt: 1,
+          });
+          return { seq: event.seq };
+        });
+
+        const provisioned = await step.run(`provision:${stageId}`, async () => {
+          return stage.sandbox.provision(stage.resources, stage.policy);
+        });
+
+        await step.run(`place-stage:${stageId}`, async () => {
+          try {
+            const body = await catalog.getBlock({
+              owner: planned.blockOwner,
+              type: "stage",
+              id: stageId,
+              version: planned.blockVersion,
+            });
+            if (body === undefined) {
+              throw new Error(`Stage block ${stageId} version ${planned.blockVersion} is not in the catalog`);
+            }
+            await stage.sandbox.writeFile(provisioned.id, "stage.md", body);
+            return { bytes: Buffer.byteLength(body) };
+          } catch (error) {
+            await failStage(stageInstanceId, stageId, provisioned.id, error);
+            throw error;
+          }
+        });
+
+        const selected = await step.run(`select-cli:${stageId}`, async () => {
+          try {
+            const current = await execution.get(runId);
+            const chosen = current?.settings;
+            if (!chosen) {
+              throw new Error("Execution has no settings snapshot");
+            }
+            assertHonoredSettings(chosen);
+            const harness = stageHarness(chosen.cli);
+            return { cli: chosen.cli, command: harness.command, model: chosen.model };
+          } catch (error) {
+            await failStage(stageInstanceId, stageId, provisioned.id, error);
+            throw error;
+          }
+        });
+
+        await step.run(`record-tool-call:${stageId}`, async () => {
+          const payload = toolCallPayloadSchema.parse({
+            name: SHELL_TOOL,
+            sandboxId: provisioned.id,
+            command: selected.command,
+          });
+          const event = await session.emitEvent(input.sessionId, "tool_call", payload);
+          return { seq: event.seq };
+        });
+
+        const output = await step.run(`execute:${stageId}`, async () => {
+          let mcp: StageMcp | undefined;
+          try {
+            const cli = cliIdSchema.parse(selected.cli);
+            mcp = await stage.openMcp({
+              intentId: input.sessionId,
+              executionId: runId,
+              stageInstanceId,
+              stageId,
+              spaceId: input.spaceId,
+              learnings: ceremony.learnings && !ceremony.initialization.includes(stageId),
+            });
+            const prepared = stageEnv(cli, {
+              modelToken: stage.modelToken,
+              model: selected.model,
+              mcpUrl: mcp.url,
+              mcpToken: mcp.token,
+            });
+            return await stage.sandbox.execute(provisioned.id, prepared.command, prepared.env);
+          } catch (error) {
+            await failStage(stageInstanceId, stageId, provisioned.id, error);
+            throw error;
+          } finally {
+            if (mcp) {
+              try {
+                await mcp.close();
+              } catch (error) {
+                await failStage(stageInstanceId, stageId, provisioned.id, error);
+                throw error;
+              }
+            }
+          }
+        });
+
+        await step.run(`record-tool-result:${stageId}`, async () => {
+          const payload = toolResultPayloadSchema.parse({
+            name: SHELL_TOOL,
+            sandboxId: provisioned.id,
+            output,
+          });
+          const event = await session.emitEvent(input.sessionId, "tool_result", payload);
+          return { seq: event.seq };
+        });
+
+        const note = await step.run(`note-delivery:${stageId}`, async () => {
+          try {
+            return snapshotStageDelivery(stageId, output);
+          } catch (error) {
+            await failStage(stageInstanceId, stageId, provisioned.id, error);
+            throw error;
+          }
+        });
+        noted.push(note);
+
+        await step.run(`destroy:${stageId}`, async () => {
+          await stage.sandbox.destroy(provisioned.id);
+          return { destroyed: provisioned.id };
+        });
+
+        if (ceremony.summaryConfirmation) {
+          await awaitPause(pauseSpec("summary-confirmation", stageId), stageInstanceId, {
+            open: `open-summary:${stageId}`,
+            wait: `summary:${stageId}`,
+            resume: `resume-summary:${stageId}`,
+          });
+        }
+
+        await step.run(`record-artifact:${stageId}`, async () => {
+          await execution.putStage({
+            executionId: runId,
+            stageInstanceId,
+            stageId,
+            status: "SUCCEEDED",
+            attempt: 1,
+          });
+          const chunk = await execution.appendOutput({
+            executionId: runId,
+            stageInstanceId,
+            body: output,
+          });
+          const written = await artifacts.write({
+            sessionId: input.sessionId,
+            stage: stageId,
+            body: artifactWriteSchema.shape.body.parse(output),
+            executionId: runId,
+            stageInstanceId,
+          });
+          let projection;
+          try {
+            projection = await graph.project(written);
+          } catch (error) {
+            await failClosed(stageInstanceId, stageId, error);
+            throw error;
+          }
+          const payload = artifactEventPayloadSchema.parse({
+            artifactId: written.id,
+            stage: written.stage,
+            version: written.version,
+          });
+          const event = await session.emitEvent(input.sessionId, "artifact", payload);
+          await execution.appendEvent(runId, "stage-finished", {
+            stageInstanceId,
+            outputSeq: chunk.seq,
+          });
+          return {
+            id: written.id,
+            version: written.version,
+            seq: event.seq,
+            sections: projection.sections,
+            items: projection.items,
+            edges: projection.edges,
+          };
+        });
+
+        if (stageId === "reverse-engineering") {
+          await step.run("publish-codekb", async () => {
+            try {
+              const published = await codekb.publish({
+                spaceId: input.spaceId,
+                intentId: input.sessionId,
+                executionId: runId,
+                stageInstanceId,
+              });
+              if (published.length > 0) {
+                await execution.appendEvent(runId, "codekb-published", {
+                  spaceId: input.spaceId,
+                  stageInstanceId,
+                  repos: published,
+                });
+              }
+              return { repos: published };
+            } catch (error) {
+              await failClosed(stageInstanceId, stageId, error);
+              throw error;
+            }
+          });
+        }
+
+        await step.run(`sense:${stageId}`, async () => {
+          try {
+            const pin = workflowPinSchema.parse(pinned);
+            const heads = await catalog.listBlocks(pin.owner);
+            const scopeHead = heads.find((block) => block.type === "scope" && block.id === input.scopeId);
+            if (!scopeHead) {
+              throw new Error(`Scope ${input.scopeId} is not in the catalog`);
+            }
+            const scopeBody = await catalog.getBlock({
+              owner: pin.owner,
+              type: "scope",
+              id: scopeHead.id,
+              version: scopeHead.version,
+            });
+            if (scopeBody === undefined) {
+              throw new Error(`Scope ${input.scopeId} is not in the catalog`);
+            }
+            if (!scopeRunsSensors(scopeBody)) {
+              return { enabled: false, verdicts: [] };
+            }
+            const stageBody = await catalog.getBlock({
+              owner: planned.blockOwner,
+              type: "stage",
+              id: stageId,
+              version: planned.blockVersion,
+            });
+            if (stageBody === undefined) {
+              throw new Error(`Stage block ${stageId} version ${planned.blockVersion} is not in the catalog`);
+            }
+            const sensorBodies: Record<string, string> = {};
+            for (const sensorId of stageSensorIds(stageBody)) {
+              const head = heads.find((block) => block.type === "sensor" && block.id === sensorId);
+              if (!head) {
+                throw new Error(`Sensor ${sensorId} is not in the catalog`);
+              }
+              const body = await catalog.getBlock({
+                owner: pin.owner,
+                type: "sensor",
+                id: head.id,
+                version: head.version,
+              });
+              if (body === undefined) {
+                throw new Error(`Sensor ${sensorId} is not in the catalog`);
+              }
+              sensorBodies[sensorId] = body;
+            }
+            const stored = await artifacts.listCurrent(input.sessionId);
+            const templates = await memory.templates(input.spaceId);
+            const report = runStageSensors({
+              scopeBody,
+              stageBody,
+              sensorBodies,
+              artifactBody: output,
+              presentArtifacts: stored.flatMap((artifact) =>
+                artifact.artifactType ? [artifact.artifactType] : [],
+              ),
+              templateBody: templateBodyFor(templates, stageProduces(stageBody)),
+            });
+            const verdicts = [];
+            for (const verdict of report.verdicts) {
+              await execution.recordSensor({
+                executionId: runId,
+                stageInstanceId,
+                sensorId: verdict.sensorId,
+                verdict: verdict.verdict,
+                severity: verdict.severity,
+                detail: verdict.detail,
+              });
+              await execution.appendEvent(runId, "sensor-verdict", {
+                stageInstanceId,
+                sensorId: verdict.sensorId,
+                verdict: verdict.verdict,
+                severity: verdict.severity,
+              });
+              verdicts.push({
+                sensorId: verdict.sensorId,
+                verdict: verdict.verdict,
+                severity: verdict.severity,
+              });
+            }
+            const blocking = report.verdicts.find(
+              (verdict) => verdict.verdict === "failed" && verdict.severity === "blocking",
+            );
+            if (blocking) {
+              throw new Error(`Sensor ${blocking.sensorId} failed`);
+            }
+            return { enabled: true, verdicts };
+          } catch (error) {
+            await failClosed(stageInstanceId, stageId, error);
+            throw error;
+          }
+        });
+
+        // A correction the person stated is the only question. Initialization keeps a diary and does not ask.
+        const learned = await step.run(`learn:${stageId}`, async () => {
+          try {
+            if (!ceremony.learnings || ceremony.initialization.includes(stageId)) {
+              return { enabled: ceremony.learnings, pending: false };
+            }
+            const diary = await memory.getDiary(input.sessionId, stageId);
+            if (!diaryHasEntry(diary?.body ?? "")) {
+              await execution.appendEvent(runId, "memory-empty", { stageInstanceId, stageId });
+            }
+            const candidates = await memory.learningCandidates(runId, stageInstanceId);
+            if (candidates.length === 0) {
+              return { enabled: true, pending: false };
+            }
+            const gateId = learningGateId(stageId);
+            await execution.setStatus(runId, "WAITING");
+            await execution.openGate({ executionId: runId, gateId, stageInstanceId });
+            await execution.appendEvent(runId, "learning-opened", {
+              gateId,
+              stageInstanceId,
+              questions: candidates.map((candidate) => ({
+                candidateId: candidate.candidateId,
+                heading: candidate.heading,
+                text: candidate.text,
+              })),
+            });
+            return { enabled: true, pending: true };
+          } catch (error) {
+            await execution.setStatus(runId, "FAILED");
+            throw error;
+          }
+        });
+
+        if (learned.pending) {
+          const answered = await step.waitFor(`learn-wait:${stageId}`, {
+            eventName: learningEventName(stageId),
+            schema: learningAnswerSchema,
+          });
+          await step.run(`keep:${stageId}`, async () => {
+            try {
+              const selections = learningAnswerSchema.parse(answered).selections;
+              const candidates = await memory.learningCandidates(runId, stageInstanceId);
+              const org = await memory.get(input.spaceId, "org.md");
+              if (!org) {
+                throw new Error("org.md is not in the space");
+              }
+              const keeps = keepLearnings(candidates, selections, org.body);
+              const learnedOn = new Date().toISOString().slice(0, 10);
+              const kept = [];
+              for (const item of keeps) {
+                if (item.choice === "no") {
+                  kept.push({ candidateId: item.candidateId, choice: item.choice });
+                  continue;
+                }
+                if ("skipped" in item) {
+                  await execution.appendEvent(runId, "learning-skipped", {
+                    stageInstanceId,
+                    candidateId: item.candidateId,
+                    reason: item.skipped,
+                  });
+                  kept.push({ candidateId: item.candidateId, choice: item.choice, skipped: item.skipped });
+                  continue;
+                }
+                const written = await memory.appendPractice({
+                  spaceId: input.spaceId,
+                  file: item.file,
+                  heading: item.heading,
+                  text: item.text,
+                  intentId: input.sessionId,
+                  executionId: runId,
+                  stageInstanceId,
+                  stageId,
+                  learnedOn,
+                });
+                if (written.appended) {
+                  await execution.appendEvent(runId, "rule-learned", {
+                    stageInstanceId,
+                    candidateId: item.candidateId,
+                    file: item.file,
+                    heading: item.heading,
+                  });
+                }
+                kept.push({ candidateId: item.candidateId, choice: item.choice, file: item.file });
+              }
+              await execution.answerGate(runId, learningGateId(stageId), JSON.stringify({ selections }));
+              await execution.setStatus(runId, "RUNNING");
+              return { enabled: true, asked: true, kept };
+            } catch (error) {
+              await execution.setStatus(runId, "FAILED");
+              throw error;
+            }
+          });
+        }
+        if (ceremony.stageApproval) {
+          await awaitPause(pauseSpec("stage-approval", stageId), stageInstanceId, {
+            open: `open-approve:${stageId}`,
+            wait: `approve:${stageId}`,
+            resume: `resume-approve:${stageId}`,
+          });
+        }
+      }
+
+      await step.run("deliver", async () => {
+        const header = await execution.get(runId);
+        const strategy = header?.settings?.prStrategy ?? "intent-pr";
+        const units: { id: string; title: string; files: { path: string; body: string }[] }[] = [];
+        for (const item of noted) {
+          for (const unit of item.units) {
+            const existing = units.find((candidate) => candidate.id === unit.id);
+            if (!existing) {
+              units.push({
+                id: unit.id,
+                title: unit.title,
+                files: unit.files.map((file) => ({ path: file.path, body: file.body })),
+              });
+              continue;
+            }
+            existing.files.push(...unit.files.map((file) => ({ path: file.path, body: file.body })));
+          }
+        }
+        const environments = noted.flatMap((item) => item.environments);
+        const root = path.join(tmpdir(), "caidlc-delivery", runId);
+        const record = await openRecordedDelivery({
+          work: path.join(root, "work"),
+          remote: path.join(root, "remote"),
+          strategy,
+          units,
+          environments,
+        });
+        await execution.recordDelivery(runId, record);
+        await execution.appendEvent(runId, "delivery-recorded", {
+          units: record.units.length,
+          pullRequests: record.pullRequests.length,
+          files: record.files.length,
+          environments: record.environments.length,
+        });
+        return {
+          units: record.units.length,
+          pullRequests: record.pullRequests.length,
+          environments: record.environments.length,
+        };
+      });
+
+      await step.run("record-lanes", async () => {
+        const units: { id: string; dependsOn: string[] }[] = [];
+        for (const item of noted) {
+          for (const unit of item.units) {
+            const existing = units.find((candidate) => candidate.id === unit.id);
+            if (!existing) {
+              units.push({ id: unit.id, dependsOn: [...unit.dependsOn] });
+              continue;
+            }
+            if (unit.dependsOn.length === 0) continue;
+            if (existing.dependsOn.length === 0) {
+              existing.dependsOn = [...unit.dependsOn];
+              continue;
+            }
+            if (existing.dependsOn.join("\0") !== unit.dependsOn.join("\0")) {
+              throw new Error(`Lane ${unit.id} has two dependency lists`);
+            }
+          }
+        }
+        const lanes = constructionLanes(units);
+        await execution.recordLanes(runId, lanes);
+        await execution.appendEvent(runId, "lanes-recorded", {
+          lanes: lanes.length,
+          ready: lanes.filter((lane) => lane.status === "READY").length,
+          blocked: lanes.filter((lane) => lane.status === "BLOCKED").length,
+        });
+        return { lanes: lanes.length };
+      });
+
+      await step.run("record-waits", async () => {
+        const trackers: string[] = [];
+        for (const item of noted) {
+          for (const key of item.trackers) {
+            if (!trackers.includes(key)) trackers.push(key);
+          }
+        }
+        const stored = await execution.delivery(runId);
+        const waits = integrationWaits({ pullRequests: stored.pullRequests, trackers });
+        await execution.recordWaits(runId, waits);
+        await execution.appendEvent(runId, "waits-recorded", {
+          waits: waits.length,
+          pullRequests: waits.filter((wait) => wait.kind === "PR").length,
+          trackers: waits.filter((wait) => wait.kind === "TRACKER").length,
+        });
+        return { waits: waits.length };
+      });
+
+      await step.run("record-metrics", async () => {
+        const events = await execution.events(runId);
+        const metrics = executionMetrics(events);
+        await execution.recordMetrics(runId, metrics);
+        await execution.appendEvent(runId, "metrics-recorded", {
+          metrics: metrics.length,
+          stages: metrics.filter((metric) => metric.stageInstanceId !== null).length,
+        });
+        return { metrics: metrics.length };
+      });
+
+      await step.run("open-gate", async () => {
+        if (!lastStageId) {
+          throw new Error(`Scope ${input.scopeId} executed no stages`);
+        }
+        const stageInstanceId = `${runId}:${lastStageId}`;
+        await execution.setStatus(runId, "WAITING");
+        await execution.openGate({
+          executionId: runId,
+          gateId: GATE_ID,
+          stageInstanceId,
+        });
+        const event = await execution.appendEvent(runId, "gate-opened", {
+          gateId: GATE_ID,
+          stageInstanceId,
+        });
+        return { seq: event.seq, stageInstanceId };
+      });
+
+      const opened = await execution.get(runId);
+      const release = snapshotPark(opened?.settings ?? null);
+      // A timeout of 0 is not a timeout in pg-workflows, so immediate release is its own step.
+      // The parking execution returns undefined from waitFor and must not read it.
+      // A grace timeout also returns undefined. The release step is skipped while the run is paused.
+      const releasePark = async (seconds: number): Promise<void> => {
+        await step.run("release-park", async () => {
+          await execution.appendEvent(runId, "park-released", {
+            gateId: GATE_ID,
+            parkReleaseSeconds: seconds,
+          });
+          return { released: true };
+        });
+      };
+
+      let answer: unknown;
+      if (release.when === "immediate") {
+        await releasePark(0);
+        answer = await step.waitFor("human-gate", {
+          eventName: GATE_EVENT,
+          schema: gateAnswerSchema,
+        });
+      } else if (release.when === "after") {
+        const withinGrace = await step.waitFor("human-gate", {
+          eventName: GATE_EVENT,
+          timeout: release.seconds * 1000,
+          schema: gateAnswerSchema,
+        });
+        if (withinGrace === undefined) {
+          await releasePark(release.seconds);
+          answer = await step.waitFor("human-gate-hold", {
+            eventName: GATE_EVENT,
+            schema: gateAnswerSchema,
+          });
+        } else {
+          answer = withinGrace;
+        }
+      } else {
+        answer = await step.waitFor("human-gate", {
+          eventName: GATE_EVENT,
+          schema: gateAnswerSchema,
+        });
+      }
+
+      // record-answer is skipped while the run is paused, and runs only after the answer is stored.
+      return step.run("record-answer", async () => {
+        const text = gateAnswerSchema.parse(answer).text;
+        await execution.answerGate(runId, GATE_ID, text);
+        await execution.setStatus(runId, "SUCCEEDED");
+        await execution.appendEvent(runId, "gate-answered", { gateId: GATE_ID });
+        const event = await session.emitEvent(input.sessionId, "user", { text });
+        return {
+          sessionId: input.sessionId,
+          answer: text,
+          seq: event.seq,
+          scopeId: input.scopeId,
+          stageIds: plan.stages.map((planned) => planned.stageId),
+          workflowOwner: pinned.owner,
+          workflowId: pinned.workflowId,
+          workflowVersion: pinned.version,
+        };
+      });
+    },
+    { inputSchema: intentInputSchema },
+  );
+}

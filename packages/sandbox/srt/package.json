@@ -1,0 +1,21 @@
+{
+  "name": "@caidlc/sandbox-srt",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "check-types": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@anthropic-ai/sandbox-runtime": "^0.0.82",
+    "@caidlc/core": "workspace:*"
+  },
+  "devDependencies": {
+    "@caidlc/typescript-config": "workspace:*",
+    "@types/node": "^24.10.0",
+    "typescript": "^5.9.3"
+  }
+}

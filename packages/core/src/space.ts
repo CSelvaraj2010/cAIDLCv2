@@ -1,0 +1,137 @@
+import { z } from "zod";
+
+/** Headless CLIs the sample offers. This loop runs claude, codex, and opencode. kiro fails the run. */
+export const cliIds = ["claude", "kiro", "opencode", "codex"] as const;
+
+export const cliIdSchema = z.enum(cliIds);
+
+export type CliId = z.infer<typeof cliIdSchema>;
+
+/** Intent PR is one pull request for the run. PR per unit is one pull request for each unit. */
+export const prStrategies = ["intent-pr", "pr-per-unit"] as const;
+
+export const prStrategySchema = z.enum(prStrategies);
+
+export type PrStrategy = z.infer<typeof prStrategySchema>;
+
+/** The runtime choices a space holds for runs that open after a change. */
+export const runtimeSettingsSchema = z.object({
+  cli: cliIdSchema,
+  model: z.string().min(1),
+  parkReleaseSeconds: z.number().int().min(0).max(2_147_483_647),
+  parallelism: z.number().int().min(1).max(32),
+  prStrategy: prStrategySchema,
+});
+
+export type RuntimeSettings = z.infer<typeof runtimeSettingsSchema>;
+
+/**
+ * Defaults this loop can run.
+ * A run copies them. The stage command reads the model from that copy.
+ */
+export const defaultRuntimeSettings = {
+  cli: "claude",
+  model: "claude-opus-5-5",
+  parkReleaseSeconds: 300,
+  parallelism: 1,
+  prStrategy: "intent-pr",
+} as const satisfies RuntimeSettings;
+
+/** A model id safe to pass into the stage command. The harness accepts the same pattern. */
+export const modelIdPattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+
+const harnessEnv = ["CAIDLC_MODEL_TOKEN", "CAIDLC_MODEL", "CAIDLC_MCP_URL", "CAIDLC_MCP_TOKEN"] as const;
+
+/**
+ * What this loop can run from a stored snapshot.
+ * kiro and parallelism above 1 stay valid records and fail the run that opens with them.
+ */
+export function assertHonoredSettings(settings: RuntimeSettings): void {
+  if (settings.cli === "kiro") {
+    throw new Error(`CLI ${settings.cli} is not runnable in this loop`);
+  }
+  if (settings.cli !== "claude" && settings.cli !== "codex" && settings.cli !== "opencode") {
+    throw new Error(`CLI ${settings.cli} is not runnable in this loop`);
+  }
+  if (settings.parallelism !== 1) {
+    throw new Error(`Parallelism ${settings.parallelism} is not runnable in this loop`);
+  }
+  if (!modelIdPattern.test(settings.model)) {
+    throw new Error("Model id is not runnable in this loop");
+  }
+}
+
+/** The stage command for a snapshot CLI, and the env names that command may receive. */
+export function stageHarness(cli: CliId): { command: string; env: readonly string[] } {
+  assertHonoredSettings({ ...defaultRuntimeSettings, cli });
+  if (cli === "claude") {
+    return { command: "node /opt/stage/harness.mjs", env: harnessEnv };
+  }
+  if (cli === "codex") {
+    return { command: "codex exec", env: harnessEnv };
+  }
+  return { command: "opencode run", env: harnessEnv };
+}
+
+/**
+ * Env for one stage command. The database url is not a member of the allowlist.
+ */
+export function stageEnv(
+  cli: CliId,
+  values: { modelToken: string; model: string; mcpUrl: string; mcpToken: string },
+): { command: string; env: Record<string, string> } {
+  const harness = stageHarness(cli);
+  const env: Record<string, string> = {
+    CAIDLC_MODEL_TOKEN: values.modelToken,
+    CAIDLC_MODEL: values.model,
+    CAIDLC_MCP_URL: values.mcpUrl,
+    CAIDLC_MCP_TOKEN: values.mcpToken,
+  };
+  const allowed = new Set<string>(harness.env);
+  for (const key of Object.keys(env)) {
+    if (!allowed.has(key) || key === "DATABASE_URL") {
+      throw new Error(`The stage command must not receive ${key}`);
+    }
+  }
+  return { command: harness.command, env };
+}
+
+/** When a parked gate releases the stage session. A null snapshot keeps the original wait. */
+export type SnapshotPark =
+  | { when: "unspecified" }
+  | { when: "immediate" }
+  | { when: "after"; seconds: number };
+
+export function snapshotPark(settings: RuntimeSettings | null): SnapshotPark {
+  if (!settings) return { when: "unspecified" };
+  if (settings.parkReleaseSeconds === 0) return { when: "immediate" };
+  return { when: "after", seconds: settings.parkReleaseSeconds };
+}
+
+export const spaceSchema = z.object({
+  id: z.string().uuid(),
+  name: z.string().min(1),
+  settings: runtimeSettingsSchema,
+});
+
+export type Space = z.infer<typeof spaceSchema>;
+
+export const spaceCreateSchema = z.object({
+  name: z.string().min(1),
+  settings: runtimeSettingsSchema.optional(),
+});
+
+export type SpaceCreate = z.infer<typeof spaceCreateSchema>;
+
+export interface SpaceStore {
+  migrate(): Promise<void>;
+  create(input: SpaceCreate): Promise<Space>;
+  get(id: string): Promise<Space | undefined>;
+  /**
+   * Updates the live space.
+   * Executions keep the snapshot copied when they opened.
+   */
+  saveSettings(id: string, settings: RuntimeSettings): Promise<Space>;
+  /** The one space a start uses when the operator does not name one. */
+  ensureDefault(): Promise<Space>;
+}

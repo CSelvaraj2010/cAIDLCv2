@@ -1,0 +1,79 @@
+# Build order and progress
+
+Resume from this file. `CONTEXT.md` is the glossary. `docs/prd.md` is the requirements. `docs/features.md` is the landed, aimed-at, and out lists. `docs/adr/0001-sample-models-on-postgres.md` is the architecture record. Private agent-memory files are not this handoff.
+
+The eight slices have landed: memory templates, code knowledge base freshness and focused merge, units of work, real pull requests, git file traceability, environments, plan approval with summary confirmation and per-stage approval, and the harness CLIs `claude`, `codex`, and `opencode`. Construction lanes, integration waits, and execution metrics have landed after that list. Aimed at is membership with WorkOS AuthKit, real-time collaboration on Postgres and Docker (`docs/adr/0002-collaboration-on-postgres.md`), and hosted pull requests on GitHub and Azure DevOps (`docs/adr/0003-hosted-pull-requests.md`). It also includes an editable Composer with block forks and saved workflow versions (`docs/adr/0004-editable-composer-and-forks.md`). It also includes parallel construction lanes (`docs/adr/0005-parallel-construction-lanes.md`). Kiro stays out. That is the same split as Landed, Aimed at, and Out in `docs/features.md`.
+
+The host snapshots each unit's paths and bodies, and each `environment: name` line, before that stage's sandbox is destroyed. `deliver` calls `openRecordedDelivery`. That opens the local git refs and the execution stores the returned heads, traced files, and environments. `intent-pr` is one pull request. `pr-per-unit` is one pull request per unit. A declared file with an empty trace fails delivery. A unit with no snapshotted file stays on the run, and `pr-per-unit` does not open a pull request for it. Summary confirmation parks after that single destroy.
+
+## Build sequence
+
+The parity build order is the Build sequence section of the shared assessment doc, https://claude.ai/artifact/39JN7TsvaipWr34ebMaYpR. It is the Plan to bridge the gap section: 35 slices in eight milestones (Jira is slice 27b, after Linear in slice 27; the board toggles are slice 20b), each with an exit line that one paid run checks. Take slices in that order.
+
+Milestone 0 makes a stage do real work: the worker daemon and control API, a real stage runtime, engine-owned git on a local remote, and the upstream stage states and event names. Its exit is paid runs of `bugfix` and `poc` that produce real commits on a test repository. Milestone 1 is the live intent channel, WorkOS identity and members, the shell, and the read-only session view. Milestone 2 is structured gates, the reviewer, questions, cancel, and retry. Issue tracking is Linear first, then Jira (`docs/adr/0006-issue-tracking-linear-then-jira.md`).
+
+The UI is a Mastra Factory-style shell: Overview, Work, Review, Intake, Workflows, and Settings, with a session view per intent. Every Collaborative AI-DLC UI feature keeps its label and has a place in that shell. The UI design section of the same doc holds the feature preservation matrix. Check a screen against that matrix before calling it done.
+
+The reassessment found that a stage cannot yet do real work on a repository. The `claude` command is the loop in `packages/sandbox/docker/image/harness.mjs`: at most 8 turns, 2,048 output tokens a turn, and the first 4,000 characters of the stage body. It is not Claude Code. The workspace holds only `stage.md`, with no repository checkout. The stage image installs the Anthropic SDK, an MCP client, and undici, so `codex exec` and `opencode run` have no binary to run. That was confirmed on 2026-11-16 in a `caidlc-stage:local` container with no network: `codex`, `opencode`, `claude`, and `git` are not found, and both commands exit 127. The Landed lines in `docs/features.md` now say so.
+
+A slice that changes a workflow step ships with a version guard. Do not resume a run that parked before it.
+
+## Already in the tree
+
+The landed list in `docs/features.md` is what this tree already does, through the harness CLI selection and the read-only Composer. The workflow steps live in `packages/workflow/src/intent.ts`. The only caller is `apps/worker/src/compose.ts`. Worker commands live in `apps/worker/src/main.ts`:
+
+```
+pnpm --filter @caidlc/worker dev start "the intent" [scopeId]
+pnpm --filter @caidlc/worker dev answer <runId> "the answer"
+pnpm --filter @caidlc/worker dev learn <runId> <stageId> "<selections json>"
+pnpm --filter @caidlc/worker dev mcp
+```
+
+The sensor, learnings, template, code-knowledge freshness, delivery, pause, and CLI slices were checked with the package tests and typechecks below. The pull-request checks create their own local git remote. Those checks did not migrate a live database, start a paid stage, or open a hosted pull request. `@caidlc/execution` has no test script. `@caidlc/memory` and `@caidlc/workflow` have check-types and no test script. Learning SQL is `create table if not exists` and was not applied to a live database in that check. This documentation pass did not migrate a database, start the worker, or start a paid stage. Do not invent a proof run, and do not resume an already-paused run: a resume would execute workflow steps that were added after that run parked.
+
+## Where the code lives
+
+pnpm `10.33.4`. Node `>=22.12.0`. Workspace globs are `apps/*`, `packages/*`, and `packages/sandbox/*`. Root package name is `caidlc`. `@caidlc/core` holds the Zod interfaces. Implementation packages depend on core. The worker wires them. The Composer depends on `@caidlc/catalog` and `@caidlc/core` and opens Postgres on the server.
+
+| Path | Package | Role |
+| --- | --- | --- |
+| `apps/worker` | `@caidlc/worker` | Orchestrator process. Commands `start`, `answer`, `learn`, `mcp`. |
+| `apps/web` | `web` | Composer. Read-only today; editing is aimed at. |
+| `packages/core` | `@caidlc/core` | Shared interfaces, including sensor, learning, delivery, and pause rules. |
+| `packages/session` | `@caidlc/session` | Session store. |
+| `packages/workflow` | `@caidlc/workflow` | Intent workflow. Depends on `pg-workflows`. |
+| `packages/plan` | `@caidlc/plan` | Loads the vendored methodology and compiles the baseline. |
+| `packages/catalog` | `@caidlc/catalog` | Catalog store. |
+| `packages/execution` | `@caidlc/execution` | Execution store. No test script. |
+| `packages/artifact` | `@caidlc/artifact` | Artifact store. |
+| `packages/graph` | `@caidlc/graph` | Knowledge-graph projection. |
+| `packages/mcp` | `@caidlc/mcp` | MCP server for the Harness. |
+| `packages/space` | `@caidlc/space` | Space and runtime settings. |
+| `packages/codekb` | `@caidlc/codekb` | Code knowledge base. |
+| `packages/knowledge` | `@caidlc/knowledge` | Domain knowledge. |
+| `packages/memory` | `@caidlc/memory` | Practice files, stage diaries, learning candidates, and memory templates. Check-types only. |
+| `packages/sandbox/docker` | `@caidlc/sandbox-docker` | Docker Sandbox. Stage image and `harness.mjs` live under `image/`. |
+| `packages/sandbox/srt` | `@caidlc/sandbox-srt` | Host policy wrapper. |
+| `vendor/aidlc-workflows/pin.json` | | Methodology pin. Repository `https://github.com/awslabs/aidlc-workflows`, commit `1ae04544090b6aff82c784af350a07ad485ccae2`. The workflow id is `aidlc-v2` (`SYSTEM_WORKFLOW_ID` in `@caidlc/core`). |
+
+`packages/ui` is `@workspace/ui`. `packages/typescript-config` is `@caidlc/typescript-config`.
+
+## How to check
+
+From the repo root, the checks that already exist:
+
+```
+pnpm --filter @caidlc/core test
+pnpm --filter @caidlc/core check-types
+pnpm --filter @caidlc/memory check-types
+pnpm --filter @caidlc/workflow check-types
+pnpm --filter @caidlc/mcp test
+pnpm --filter @caidlc/mcp check-types
+pnpm --filter @caidlc/worker check-types
+pnpm --filter @caidlc/plan test
+pnpm --filter @caidlc/graph test
+pnpm --filter @caidlc/sandbox-docker test
+pnpm --filter @caidlc/execution check-types
+```
+
+`pnpm test` and `pnpm check-types` run the Turbo tasks. Turbo `test` depends on `check-types`. There is no workspace `dev` task. The Composer dev script is `pnpm --filter web dev`.

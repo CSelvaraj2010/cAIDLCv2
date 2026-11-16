@@ -1,0 +1,131 @@
+import { randomUUID } from "node:crypto";
+import type { Pool } from "pg";
+import {
+  defaultRuntimeSettings,
+  runtimeSettingsSchema,
+  spaceCreateSchema,
+  spaceSchema,
+  type RuntimeSettings,
+  type Space,
+  type SpaceCreate,
+  type SpaceStore,
+} from "@caidlc/core";
+import { spaceSchemaSql } from "./schema.js";
+
+const DEFAULT_SPACE_NAME = "default";
+
+type SpaceRow = {
+  id: string;
+  name: string;
+  cli: string;
+  model: string;
+  park_release_seconds: number | string;
+  parallelism: number | string;
+  pr_strategy: string;
+};
+
+const SPACE_COLUMNS = `id, name, cli, model, park_release_seconds, parallelism, pr_strategy`;
+
+export class PostgresSpace implements SpaceStore {
+  constructor(private readonly pool: Pool) {}
+
+  async migrate(): Promise<void> {
+    await this.pool.query(spaceSchemaSql);
+  }
+
+  async create(input: SpaceCreate): Promise<Space> {
+    const parsed = spaceCreateSchema.parse(input);
+    const settings = runtimeSettingsSchema.parse(parsed.settings ?? defaultRuntimeSettings);
+    const id = randomUUID();
+    try {
+      await this.pool.query(
+        `insert into spaces (id, name, cli, model, park_release_seconds, parallelism, pr_strategy)
+         values ($1, $2, $3, $4, $5, $6, $7)`,
+        [id, parsed.name, settings.cli, settings.model, settings.parkReleaseSeconds, settings.parallelism, settings.prStrategy],
+      );
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw new Error(`Space ${parsed.name} already exists`);
+      }
+      throw error;
+    }
+    return spaceSchema.parse({ id, name: parsed.name, settings });
+  }
+
+  async get(id: string): Promise<Space | undefined> {
+    const parsedId = spaceSchema.shape.id.parse(id);
+    const result = await this.pool.query<SpaceRow>(
+      `select ${SPACE_COLUMNS} from spaces where id = $1`,
+      [parsedId],
+    );
+    const row = result.rows[0];
+    return row ? toSpace(row) : undefined;
+  }
+
+  async saveSettings(id: string, settings: RuntimeSettings): Promise<Space> {
+    const parsedId = spaceSchema.shape.id.parse(id);
+    const parsed = runtimeSettingsSchema.parse(settings);
+    const updated = await this.pool.query<SpaceRow>(
+      `update spaces
+       set cli = $2,
+           model = $3,
+           park_release_seconds = $4,
+           parallelism = $5,
+           pr_strategy = $6,
+           updated_at = now()
+       where id = $1
+       returning ${SPACE_COLUMNS}`,
+      [parsedId, parsed.cli, parsed.model, parsed.parkReleaseSeconds, parsed.parallelism, parsed.prStrategy],
+    );
+    const row = updated.rows[0];
+    if (!row) {
+      throw new Error(`Unknown space ${parsedId}`);
+    }
+    return toSpace(row);
+  }
+
+  async ensureDefault(): Promise<Space> {
+    const settings = runtimeSettingsSchema.parse(defaultRuntimeSettings);
+    await this.pool.query(
+      `insert into spaces (id, name, cli, model, park_release_seconds, parallelism, pr_strategy)
+       values ($1, $2, $3, $4, $5, $6, $7)
+       on conflict (name) do nothing`,
+      [
+        randomUUID(),
+        DEFAULT_SPACE_NAME,
+        settings.cli,
+        settings.model,
+        settings.parkReleaseSeconds,
+        settings.parallelism,
+        settings.prStrategy,
+      ],
+    );
+    const result = await this.pool.query<SpaceRow>(
+      `select ${SPACE_COLUMNS} from spaces where name = $1`,
+      [DEFAULT_SPACE_NAME],
+    );
+    const row = result.rows[0];
+    if (!row) {
+      throw new Error(`Space ${DEFAULT_SPACE_NAME} was not stored`);
+    }
+    return toSpace(row);
+  }
+}
+
+function toSpace(row: SpaceRow): Space {
+  return spaceSchema.parse({
+    id: row.id,
+    name: row.name,
+    settings: {
+      cli: row.cli,
+      model: row.model,
+      parkReleaseSeconds: Number(row.park_release_seconds),
+      parallelism: Number(row.parallelism),
+      prStrategy: row.pr_strategy,
+    },
+  });
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === "23505";
+}

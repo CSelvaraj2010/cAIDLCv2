@@ -1,0 +1,154 @@
+import { z } from "zod";
+import { workflowPinSchema } from "./catalog.js";
+import type { DeliveryRecord } from "./delivery.js";
+import type { ConstructionLane, ConstructionLaneInput } from "./lane.js";
+import type { ExecutionMetric, ExecutionMetricInput } from "./metric.js";
+import type { IntegrationWait, IntegrationWaitInput } from "./wait.js";
+import { stageSensorVerdictSchema } from "./sensor.js";
+import { runtimeSettingsSchema } from "./space.js";
+
+/** Intent lifecycle from the sample execution model. A start with no draft opens at RUNNING. */
+export const executionStatuses = [
+  "DRAFT",
+  "CREATED",
+  "RUNNING",
+  "WAITING",
+  "SUCCEEDED",
+  "FAILED",
+  "CANCELLED",
+] as const;
+
+export const executionStatusSchema = z.enum(executionStatuses);
+
+export type ExecutionStatus = z.infer<typeof executionStatusSchema>;
+
+export const stageStatuses = ["RUNNING", "SUCCEEDED", "FAILED"] as const;
+
+export const stageStatusSchema = z.enum(stageStatuses);
+
+export type StageStatus = z.infer<typeof stageStatusSchema>;
+
+export const gateStatuses = ["PENDING", "ANSWERED"] as const;
+
+export const gateStatusSchema = z.enum(gateStatuses);
+
+export type GateStatus = z.infer<typeof gateStatusSchema>;
+
+export const laneStatuses = ["READY", "RUNNING", "BLOCKED", "COMPLETE"] as const;
+
+export const waitKinds = ["PR", "TRACKER"] as const;
+
+/** META. The workflow pin lives here, with the run, not on the session transcript. */
+const executionHeaderObject = z.object({
+  executionId: z.string().min(1),
+  intentId: z.string().uuid(),
+  status: executionStatusSchema,
+  workflow: workflowPinSchema,
+  /** Null only for rows opened before a scope was stored. */
+  scopeId: z.string().min(1).nullable(),
+  /** Null only for a run opened before a space snapshot was stored. */
+  spaceId: z.string().uuid().nullable(),
+  /** Null only for a run opened before a space snapshot was stored. */
+  settings: runtimeSettingsSchema.nullable(),
+});
+
+export const executionHeaderSchema = executionHeaderObject.superRefine((value, ctx) => {
+  if ((value.spaceId === null) !== (value.settings === null)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "A snapshot is the space and its settings together",
+    });
+  }
+});
+
+export type ExecutionHeader = z.infer<typeof executionHeaderSchema>;
+
+export const executionOpenSchema = executionHeaderObject
+  .omit({ status: true, scopeId: true, spaceId: true, settings: true })
+  .extend({
+    scopeId: z.string().min(1),
+    spaceId: z.string().uuid(),
+    settings: runtimeSettingsSchema,
+  });
+
+export type ExecutionOpen = z.infer<typeof executionOpenSchema>;
+
+/** STAGE. One concrete stage invocation. */
+export const stageStateSchema = z.object({
+  executionId: z.string().min(1),
+  stageInstanceId: z.string().min(1),
+  stageId: z.string().min(1),
+  status: stageStatusSchema,
+  attempt: z.number().int().positive(),
+});
+
+export type StageState = z.infer<typeof stageStateSchema>;
+
+/** HUMAN. A suspended gate and its answer. */
+export const gateStateSchema = z.object({
+  executionId: z.string().min(1),
+  gateId: z.string().min(1),
+  stageInstanceId: z.string().min(1),
+  status: gateStatusSchema,
+  answer: z.string().min(1).nullable(),
+});
+
+export type GateState = z.infer<typeof gateStateSchema>;
+
+/** OUTPUT. One ordered agent-output chunk. */
+export const executionOutputSchema = z.object({
+  executionId: z.string().min(1),
+  seq: z.number().int().positive(),
+  stageInstanceId: z.string().min(1),
+  body: z.string(),
+});
+
+export type ExecutionOutput = z.infer<typeof executionOutputSchema>;
+
+export const executionEventSchema = z.object({
+  executionId: z.string().min(1),
+  seq: z.number().int().positive(),
+  at: z.string().datetime(),
+  type: z.string().min(1),
+  payload: z.unknown(),
+});
+
+export type ExecutionEvent = z.infer<typeof executionEventSchema>;
+
+/** SENSOR. One deterministic check after a stage. */
+export const sensorRunSchema = stageSensorVerdictSchema.extend({
+  executionId: z.string().min(1),
+  stageInstanceId: z.string().min(1),
+});
+
+export type SensorRun = z.infer<typeof sensorRunSchema>;
+
+export interface ExecutionStore {
+  migrate(): Promise<void>;
+  open(input: ExecutionOpen): Promise<ExecutionHeader>;
+  get(executionId: string): Promise<ExecutionHeader | undefined>;
+  setStatus(executionId: string, status: ExecutionStatus): Promise<void>;
+  putStage(stage: StageState): Promise<void>;
+  openGate(gate: Omit<GateState, "status" | "answer">): Promise<void>;
+  answerGate(executionId: string, gateId: string, answer: string): Promise<void>;
+  appendOutput(input: Omit<ExecutionOutput, "seq">): Promise<ExecutionOutput>;
+  appendEvent(executionId: string, type: string, payload: unknown): Promise<ExecutionEvent>;
+  events(executionId: string): Promise<ExecutionEvent[]>;
+  /** First record wins. A retry with a different verdict is refused. */
+  recordSensor(sensor: SensorRun): Promise<SensorRun>;
+  sensors(executionId: string): Promise<SensorRun[]>;
+  stages(executionId: string): Promise<StageState[]>;
+  gates(executionId: string): Promise<GateState[]>;
+  /** Replaces the delivery record for this execution. */
+  recordDelivery(executionId: string, record: DeliveryRecord): Promise<void>;
+  delivery(executionId: string): Promise<DeliveryRecord>;
+  /** Replaces the construction lanes for this execution. */
+  recordLanes(executionId: string, lanes: readonly ConstructionLaneInput[]): Promise<void>;
+  lanes(executionId: string): Promise<ConstructionLane[]>;
+  /** Replaces the integration waits for this execution. */
+  recordWaits(executionId: string, waits: readonly IntegrationWaitInput[]): Promise<void>;
+  waits(executionId: string): Promise<IntegrationWait[]>;
+  /** Replaces the execution metrics for this execution. */
+  recordMetrics(executionId: string, metrics: readonly ExecutionMetricInput[]): Promise<void>;
+  metrics(executionId: string): Promise<ExecutionMetric[]>;
+}
