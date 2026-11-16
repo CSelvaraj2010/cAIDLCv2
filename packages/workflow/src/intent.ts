@@ -514,6 +514,13 @@ export function createIntentWorkflow(
               supportAgents: support,
               rules,
               repository: branch ? { name: branch.repository, branch: branch.name } : null,
+              gates: {
+                planApproval: ceremony.planApproval
+                  ? { answer: (await execution.gates(runId)).find((gate) => gate.gateId === "plan-approval")?.answer ?? null }
+                  : "off",
+                summaryConfirmation: ceremony.summaryConfirmation,
+                stageApproval: ceremony.stageApproval,
+              },
             });
             await stage.sandbox.writeFile(provisioned.id, PROMPT_FILE, prompt);
             return {
@@ -851,7 +858,7 @@ export function createIntentWorkflow(
           }
         });
 
-        if (learned.pending) {
+        if ((learned as typeof learned | undefined)?.pending) {
           const answered = await step.waitFor(`learn-wait:${stageId}`, {
             eventName: learningEventName(stageId),
             schema: learningAnswerSchema,

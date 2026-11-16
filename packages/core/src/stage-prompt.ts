@@ -69,6 +69,12 @@ export type StagePromptInput = {
   rules: (PromptBlock & { layer: string })[];
   /** The checkout the stage works in, or null when the space has no bound repository. */
   repository?: { name: string; branch: string } | null;
+  /** How this run's gates are set. The engine runs them outside the stage. */
+  gates?: {
+    planApproval: "off" | { answer: string | null };
+    summaryConfirmation: boolean;
+    stageApproval: boolean;
+  };
 };
 
 /**
@@ -102,6 +108,28 @@ export function assembleStagePrompt(input: StagePromptInput): string {
       "- Name a deployment environment with a line `environment: <name>`, and a tracker issue with `tracker: <KEY-123>`.",
     ].join("\n"),
   ];
+  if (input.gates) {
+    const plan =
+      input.gates.planApproval === "off"
+        ? "- Plan approval is off for this run. Do not stop after writing a plan: carry on and do the stage's work."
+        : `- Plan approval is on, and the person already answered it when the run started${
+            input.gates.planApproval.answer ? `: "${input.gates.planApproval.answer}"` : ""
+          }. Treat your plan as approved and carry on.`;
+    sections.push(
+      "## How this engine runs gates",
+      [
+        "- There is no aidlc engine CLI in this workspace. The engine records state, answers, and approvals itself.",
+        "- Never stop inside the stage to wait for an approval or an answer. Record open questions and the defaults you chose in the artifacts, then finish the stage's work.",
+        plan,
+        input.gates.summaryConfirmation
+          ? "- The person confirms this stage's summary after the stage ends."
+          : "- Summary confirmation is off for this run.",
+        input.gates.stageApproval
+          ? "- The person approves this stage after it ends, and can ask for changes then."
+          : "- Stage approval is off for this run.",
+      ].join("\n"),
+    );
+  }
   if (input.leadAgent) {
     sections.push(`## Lead agent: ${input.leadAgent.id}`, withoutFrontMatter(input.leadAgent.body));
   }

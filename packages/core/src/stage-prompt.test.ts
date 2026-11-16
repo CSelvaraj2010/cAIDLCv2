@@ -107,3 +107,26 @@ test("with a bound repository the prompt names the checkout and drops the file-b
   assert.match(without, /There is no repository checkout/);
   assert.match(without, /`<<<`/);
 });
+
+test("the prompt states how the engine runs gates, so a stage never waits inside itself", () => {
+  const base = {
+    stageId: "code-generation",
+    scopeId: "poc",
+    intentText: "Prototype a slugs CLI",
+    stageBody: "# Code Generation\n",
+    leadAgent: null,
+    supportAgents: [],
+    rules: [],
+  };
+  const off = assembleStagePrompt({ ...base, gates: { planApproval: "off", summaryConfirmation: true, stageApproval: true } });
+  assert.match(off, /## How this engine runs gates/);
+  assert.match(off, /Plan approval is off for this run\. Do not stop after writing a plan/);
+  assert.match(off, /Never stop inside the stage to wait/);
+  const on = assembleStagePrompt({
+    ...base,
+    gates: { planApproval: { answer: "Approved. Proceed." }, summaryConfirmation: false, stageApproval: true },
+  });
+  assert.match(on, /already answered it when the run started: "Approved\. Proceed\."/);
+  assert.match(on, /Summary confirmation is off/);
+  assert.doesNotMatch(assembleStagePrompt(base), /How this engine runs gates/);
+});
