@@ -113,6 +113,7 @@ async function commitWithMessage(dir: string, message: string): Promise<void> {
 /** Paths that differ between the base branch and the intent branch on the remote. */
 export async function branchChanges(input: { remote: string; base: string; branch: string; scratch: string }): Promise<string[]> {
   await rm(input.scratch, { recursive: true, force: true });
+  await mkdir(path.dirname(input.scratch), { recursive: true });
   await git(path.dirname(input.scratch), ["clone", "--quiet", "--bare", "--no-hardlinks", input.remote, input.scratch]);
   try {
     const out = await git(input.scratch, ["diff", "--name-only", `${input.base}...${input.branch}`]);

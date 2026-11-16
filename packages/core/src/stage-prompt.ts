@@ -89,6 +89,7 @@ export function assembleStagePrompt(input: StagePromptInput): string {
       ...(input.repository
         ? [
             `- Your working directory is a checkout of the ${input.repository.name} repository on branch ${input.repository.branch}. Read and edit source files there directly.`,
+            "- Change source files only when this stage's definition calls for code changes; stages before code generation analyse and record, they do not fix.",
             "- Do not run git commands. The engine commits and pushes your changes after the stage.",
           ]
         : [

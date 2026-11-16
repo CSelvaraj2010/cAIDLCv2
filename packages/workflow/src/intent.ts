@@ -876,57 +876,66 @@ export function createIntentWorkflow(
       }
 
       await step.run("deliver", async () => {
-        const header = await execution.get(runId);
-        const strategy = header?.settings?.prStrategy ?? "intent-pr";
-        const units: { id: string; title: string; files: { path: string; body: string }[] }[] = [];
-        for (const item of noted) {
-          for (const unit of item.units) {
-            const existing = units.find((candidate) => candidate.id === unit.id);
-            if (!existing) {
-              units.push({
-                id: unit.id,
-                title: unit.title,
-                files: unit.files.map((file) => ({ path: file.path, body: file.body })),
-              });
-              continue;
+        try {
+          const header = await execution.get(runId);
+          const strategy = header?.settings?.prStrategy ?? "intent-pr";
+          const units: { id: string; title: string; files: { path: string; body: string }[] }[] = [];
+          for (const item of noted) {
+            for (const unit of item.units) {
+              const existing = units.find((candidate) => candidate.id === unit.id);
+              if (!existing) {
+                units.push({
+                  id: unit.id,
+                  title: unit.title,
+                  files: unit.files.map((file) => ({ path: file.path, body: file.body })),
+                });
+                continue;
+              }
+              existing.files.push(...unit.files.map((file) => ({ path: file.path, body: file.body })));
             }
-            existing.files.push(...unit.files.map((file) => ({ path: file.path, body: file.body })));
           }
+          const environments = noted.flatMap((item) => item.environments);
+          const root = path.join(tmpdir(), "caidlc-delivery", runId);
+          const record = await openRecordedDelivery({
+            work: path.join(root, "work"),
+            remote: path.join(root, "remote"),
+            strategy,
+            units,
+            environments,
+          });
+          if (branch) {
+            const head = await remoteBranchHead(branch.url, branch.name);
+            const files = head
+              ? await branchChanges({
+                  remote: branch.url,
+                  base: branch.base,
+                  branch: branch.name,
+                  scratch: path.join(root, "branch.git"),
+                })
+              : [];
+            record.branch = { repository: branch.repository, name: branch.name, base: branch.base, head, files };
+          }
+          await execution.recordDelivery(runId, record);
+          await execution.appendEvent(runId, "delivery-recorded", {
+            branch: record.branch?.name ?? null,
+            units: record.units.length,
+            pullRequests: record.pullRequests.length,
+            files: record.files.length,
+            environments: record.environments.length,
+          });
+          return {
+            units: record.units.length,
+            pullRequests: record.pullRequests.length,
+            environments: record.environments.length,
+          };
+        } catch (error) {
+          // A delivery failure fails the run, as a stage failure does, so the record does not stay RUNNING.
+          await execution.setStatus(runId, "FAILED");
+          await execution.appendEvent(runId, "delivery-failed", {
+            message: error instanceof Error ? error.message : "delivery failed",
+          });
+          throw error;
         }
-        const environments = noted.flatMap((item) => item.environments);
-        const root = path.join(tmpdir(), "caidlc-delivery", runId);
-        const record = await openRecordedDelivery({
-          work: path.join(root, "work"),
-          remote: path.join(root, "remote"),
-          strategy,
-          units,
-          environments,
-        });
-        if (branch) {
-          const head = await remoteBranchHead(branch.url, branch.name);
-          const files = head
-            ? await branchChanges({
-                remote: branch.url,
-                base: branch.base,
-                branch: branch.name,
-                scratch: path.join(root, "branch.git"),
-              })
-            : [];
-          record.branch = { repository: branch.repository, name: branch.name, base: branch.base, head, files };
-        }
-        await execution.recordDelivery(runId, record);
-        await execution.appendEvent(runId, "delivery-recorded", {
-          branch: record.branch?.name ?? null,
-          units: record.units.length,
-          pullRequests: record.pullRequests.length,
-          files: record.files.length,
-          environments: record.environments.length,
-        });
-        return {
-          units: record.units.length,
-          pullRequests: record.pullRequests.length,
-          environments: record.environments.length,
-        };
       });
 
       await step.run("record-lanes", async () => {

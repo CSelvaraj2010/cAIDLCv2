@@ -87,7 +87,7 @@ test("stages share one intent branch: create, commit, skip an empty stage, resum
   assert.match(message, /AIDLC-Stage: code-generation/);
   assert.equal(git(remote, "log", "-1", "--format=%an", branch).trim(), "AI-DLC engine");
 
-  const changed = await branchChanges({ remote, base: "main", branch, scratch: path.join(root, "scratch.git") });
+  const changed = await branchChanges({ remote, base: "main", branch, scratch: path.join(root, "not-yet", "made", "scratch.git") });
   assert.deepEqual(changed.sort(), ["README.md", "login.ts"]);
   assert.equal(git(remote, "rev-parse", "main").trim().length, 40, "the base branch is untouched");
 });
