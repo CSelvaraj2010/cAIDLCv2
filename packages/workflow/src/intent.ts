@@ -4,6 +4,7 @@ import {
   artifactEventPayloadSchema,
   artifactWriteSchema,
   assembleStagePrompt,
+  ENGINE_VERSION,
   branchChanges,
   checkpoint,
   checkpointMessage,
@@ -141,6 +142,7 @@ export function createIntentWorkflow(
         const event = await session.emitEvent(input.sessionId, "plan", pin);
         await execution.appendEvent(runId, "workflow-pinned", {
           ...pin,
+          engineVersion: ENGINE_VERSION,
           scopeId: header.scopeId,
           spaceId: header.spaceId,
           settings: header.settings,
@@ -238,12 +240,16 @@ export function createIntentWorkflow(
           }
           return {
             ruleRefs: composition.ruleRefs,
+            skipped: composition.placements
+              .filter((placement) => placement.scopes[input.scopeId] === "SKIP")
+              .map((placement) => placement.stageId),
             stages: stages.map((placement) => {
               if (!placement.blockOwner || placement.blockVersion === undefined) {
                 throw new Error(`Stage ${placement.stageId} has no pinned block version`);
               }
               return {
                 stageId: placement.stageId,
+                phaseId: placement.phaseId,
                 blockOwner: placement.blockOwner,
                 blockVersion: placement.blockVersion,
               };
@@ -253,6 +259,29 @@ export function createIntentWorkflow(
           await execution.setStatus(runId, "FAILED");
           throw error;
         }
+      });
+
+      await step.run("plan-stages", async () => {
+        for (const planned of plan.stages) {
+          await execution.putStage({
+            executionId: runId,
+            stageInstanceId: `${runId}:${planned.stageId}`,
+            stageId: planned.stageId,
+            status: "PENDING",
+            attempt: 1,
+          });
+        }
+        for (const stageId of plan.skipped ?? []) {
+          await execution.putStage({
+            executionId: runId,
+            stageInstanceId: `${runId}:${stageId}`,
+            stageId,
+            status: "SKIPPED",
+            attempt: 1,
+          });
+          await execution.appendEvent(runId, "stage-skipped", { stageInstanceId: `${runId}:${stageId}`, stageId });
+        }
+        return { pending: plan.stages.length, skipped: (plan.skipped ?? []).length };
       });
 
       const branch = await step.run("open-branch", async () => {
@@ -369,11 +398,21 @@ export function createIntentWorkflow(
         trackers: string[];
       }[] = [];
       let lastStageId = "";
+      let currentPhase: string | null = null;
       for (const planned of plan.stages) {
         const stageId = planned.stageId;
         const stageInstanceId = `${runId}:${stageId}`;
         lastStageId = stageId;
+        const phase = planned.phaseId ?? null;
+        const phaseChange = phase !== currentPhase ? { from: currentPhase, to: phase } : null;
+        currentPhase = phase;
         await step.run(`start:${stageId}`, async () => {
+          if (phaseChange?.from) {
+            await execution.appendEvent(runId, "phase-completed", { phase: phaseChange.from });
+          }
+          if (phaseChange?.to) {
+            await execution.appendEvent(runId, "phase-started", { phase: phaseChange.to });
+          }
           await execution.putStage({
             executionId: runId,
             stageInstanceId,
@@ -620,7 +659,7 @@ export function createIntentWorkflow(
             executionId: runId,
             stageInstanceId,
             stageId,
-            status: "SUCCEEDED",
+            status: ceremony.stageApproval ? "AWAITING_APPROVAL" : "SUCCEEDED",
             attempt: 1,
           });
           const chunk = await execution.appendOutput({
@@ -879,6 +918,19 @@ export function createIntentWorkflow(
             resume: `resume-approve:${stageId}`,
           });
         }
+        await step.run(`complete:${stageId}`, async () => {
+          await execution.putStage({ executionId: runId, stageInstanceId, stageId, status: "SUCCEEDED", attempt: 1 });
+          const event = await execution.appendEvent(runId, "stage-completed", { stageInstanceId, stageId });
+          return { seq: event.seq };
+        });
+      }
+
+      const lastPhase = currentPhase;
+      if (lastPhase) {
+        await step.run("complete-phase", async () => {
+          const event = await execution.appendEvent(runId, "phase-completed", { phase: lastPhase });
+          return { seq: event.seq };
+        });
       }
 
       await step.run("deliver", async () => {
@@ -1060,6 +1112,7 @@ export function createIntentWorkflow(
         await execution.answerGate(runId, GATE_ID, text);
         await execution.setStatus(runId, "SUCCEEDED");
         await execution.appendEvent(runId, "gate-answered", { gateId: GATE_ID });
+        await execution.appendEvent(runId, "workflow-completed", { stages: plan.stages.length });
         const event = await session.emitEvent(input.sessionId, "user", { text });
         return {
           sessionId: input.sessionId,
