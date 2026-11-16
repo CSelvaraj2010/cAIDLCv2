@@ -1,30 +1,34 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  intentInputSchema,
-  learningAnswerSchema,
-  learningEventName,
-  learningGateId,
-  resumeTarget,
-} from "@caidlc/core";
 import type { WorkflowRun } from "pg-workflows";
 import { PostgresCodekb } from "@caidlc/codekb";
 import { PostgresDomainKnowledge } from "@caidlc/knowledge";
 import { PostgresMemory } from "@caidlc/memory";
 import { PostgresExecution } from "@caidlc/execution";
 import { serveGraphServer } from "@caidlc/mcp";
+import { ControlClient } from "./client.js";
 import { compose, openRecords, type Worker } from "./compose.js";
+import { answerLearning, answerPause, cancelRun, describeRun, startIntent } from "./operations.js";
+import { createControlServer } from "./server.js";
 
 const usage = `Usage:
+  pnpm --filter @caidlc/worker dev serve
   pnpm --filter @caidlc/worker dev start "the intent" [scopeId]
+  pnpm --filter @caidlc/worker dev status <runId>
   pnpm --filter @caidlc/worker dev answer <runId> "the answer"
   pnpm --filter @caidlc/worker dev learn <runId> <stageId> "<selections json>"
+  pnpm --filter @caidlc/worker dev cancel <runId>
   pnpm --filter @caidlc/worker dev mcp
 
-start and answer read DATABASE_URL and CAIDLC_MODEL_TOKEN from the repo root .env.
+serve keeps one engine running and opens the control API on CAIDLC_WORKER_HOST:CAIDLC_WORKER_PORT
+(default 127.0.0.1:4100). It needs DATABASE_URL, CAIDLC_MODEL_TOKEN, and CAIDLC_WORKER_TOKEN (32+ chars).
+With CAIDLC_WORKER_URL and CAIDLC_WORKER_TOKEN set, start, status, answer, learn, and cancel call
+that running worker. Without them they run in this process and read DATABASE_URL and CAIDLC_MODEL_TOKEN.
 mcp reads DATABASE_URL, CAIDLC_INTENT_ID, CAIDLC_EXECUTION_ID, and CAIDLC_STAGE_INSTANCE_ID.
 CAIDLC_MCP_ROLE is reader or author.`;
+
+const clientCommands = new Set(["start", "status", "answer", "learn", "cancel"]);
 
 function loadEnvFile(): void {
   const envPath = resolve(dirname(fileURLToPath(import.meta.url)), "../../../.env");
@@ -52,6 +56,21 @@ function loadEnvFile(): void {
 
 async function main(): Promise<void> {
   loadEnvFile();
+  const command = process.argv[2];
+  const args = process.argv.slice(3);
+
+  const workerUrl = process.env.CAIDLC_WORKER_URL;
+  if (command && clientCommands.has(command) && workerUrl) {
+    const token = process.env.CAIDLC_WORKER_TOKEN;
+    if (!token) {
+      console.error("CAIDLC_WORKER_URL needs CAIDLC_WORKER_TOKEN");
+      process.exitCode = 1;
+      return;
+    }
+    await runRemote(new ControlClient(workerUrl, token), command, args);
+    return;
+  }
+
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) {
     console.error("DATABASE_URL is required");
@@ -59,38 +78,149 @@ async function main(): Promise<void> {
     process.exitCode = 1;
     return;
   }
-
-  const command = process.argv[2];
   if (command === "mcp") {
     await serveMcp(databaseUrl);
     return;
   }
-  const worker = await compose(databaseUrl);
-  try {
-    if (command === "start") {
-      await start(worker, process.argv[3], process.argv[4]);
-      return;
-    }
-    if (command === "answer") {
-      await answer(worker, process.argv[3], process.argv[4]);
-      return;
-    }
-    if (command === "learn") {
-      await learn(worker, process.argv[3], process.argv[4], process.argv[5]);
-      return;
-    }
+  if (command === "serve") {
+    await serve(databaseUrl);
+    return;
+  }
+  if (!command || !clientCommands.has(command)) {
     console.error(usage);
     process.exitCode = 1;
+    return;
+  }
+  const worker = await compose(databaseUrl);
+  try {
+    await runLocal(worker, command, args);
+  } finally {
+    await closeWorker(worker);
+  }
+}
+
+async function closeWorker(worker: Worker): Promise<void> {
+  try {
+    await worker.engine.stop();
   } finally {
     try {
-      await worker.engine.stop();
+      await worker.sandbox.closeEgress();
     } finally {
-      try {
-        await worker.sandbox.closeEgress();
-      } finally {
-        await worker.pool.end();
-      }
+      await worker.pool.end();
     }
+  }
+}
+
+/** One long-lived engine and the control API. Stops cleanly on SIGINT or SIGTERM. */
+async function serve(databaseUrl: string): Promise<void> {
+  const token = process.env.CAIDLC_WORKER_TOKEN;
+  if (!token || token.length < 32) {
+    console.error("serve requires CAIDLC_WORKER_TOKEN with at least 32 characters");
+    process.exitCode = 1;
+    return;
+  }
+  const host = process.env.CAIDLC_WORKER_HOST ?? "127.0.0.1";
+  const port = Number(process.env.CAIDLC_WORKER_PORT ?? "4100");
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+    console.error("CAIDLC_WORKER_PORT must be a port number");
+    process.exitCode = 1;
+    return;
+  }
+  const worker = await compose(databaseUrl);
+  try {
+    const server = createControlServer({ deps: worker, token });
+    await new Promise<void>((resolveListen, rejectListen) => {
+      server.once("error", rejectListen);
+      server.listen(port, host, () => resolveListen());
+    });
+    console.log(JSON.stringify({ serving: `http://${host}:${port}` }));
+    await new Promise<void>((resolveStop) => {
+      const stop = () => resolveStop();
+      process.once("SIGINT", stop);
+      process.once("SIGTERM", stop);
+    });
+    await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+  } finally {
+    await closeWorker(worker);
+  }
+}
+
+async function runLocal(worker: Worker, command: string, args: string[]): Promise<void> {
+  if (command === "start") {
+    const started = await startIntent(worker, { text: args[0], scopeId: args[1] });
+    const settled = await waitForStatus(worker, started.runId, ["paused", "failed", "completed"], 20 * 60 * 1000);
+    if (settled.status === "failed") {
+      throw new Error(settled.error ?? `Intent run ${started.runId} failed before the gate`);
+    }
+    console.log(JSON.stringify({ sessionId: started.sessionId, ...(await describeRun(worker, started.runId)) }));
+    return;
+  }
+  const runId = args[0];
+  if (!runId) {
+    throw new Error(`${command} requires a run id`);
+  }
+  if (command === "status") {
+    console.log(JSON.stringify(await describeRun(worker, runId)));
+    return;
+  }
+  if (command === "cancel") {
+    await cancelRun(worker, runId);
+    console.log(JSON.stringify(await describeRun(worker, runId)));
+    return;
+  }
+  if (command === "answer") {
+    await answerPause(worker, runId, args[1]);
+  } else {
+    await answerLearning(worker, runId, args[1], parseSelections(args[2]));
+  }
+  await waitForStatus(worker, runId, ["paused", "completed", "failed"]);
+  console.log(JSON.stringify(await describeRun(worker, runId)));
+}
+
+async function runRemote(client: ControlClient, command: string, args: string[]): Promise<void> {
+  if (command === "start") {
+    if (!args[0]) throw new Error("start requires the intent text");
+    const started = await client.start(args[0], args[1]);
+    const view = await client.waitFor(started.runId, ["paused", "failed", "completed"], 20 * 60 * 1000);
+    if (view.status === "failed") {
+      throw new Error(view.error ?? `Intent run ${started.runId} failed before the gate`);
+    }
+    console.log(JSON.stringify({ sessionId: started.sessionId, ...view }));
+    return;
+  }
+  const runId = args[0];
+  if (!runId) {
+    throw new Error(`${command} requires a run id`);
+  }
+  if (command === "status") {
+    console.log(JSON.stringify(await client.describe(runId)));
+    return;
+  }
+  if (command === "cancel") {
+    await client.cancel(runId);
+    console.log(JSON.stringify(await client.describe(runId)));
+    return;
+  }
+  if (command === "answer") {
+    if (!args[1]) throw new Error("answer requires the answer text");
+    await client.answer(runId, args[1]);
+  } else {
+    if (!args[1]) throw new Error("learn requires a stage id");
+    await client.learn(runId, args[1], parseSelections(args[2]));
+  }
+  // The engine picks the event up asynchronously; give it a moment before polling for a settle.
+  await new Promise((resolveWait) => setTimeout(resolveWait, 500));
+  console.log(JSON.stringify(await client.waitFor(runId, ["paused", "completed", "failed"], 120_000)));
+}
+
+function parseSelections(text: string | undefined): unknown {
+  if (!text) {
+    throw new Error("learn requires the selections JSON");
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error("Learning selections are not JSON");
   }
 }
 
@@ -158,160 +288,6 @@ function stageIdOf(stageInstanceId: string): string | undefined {
   return stageInstanceId.slice(splitAt + 1);
 }
 
-async function start(worker: Worker, text: string | undefined, scopeId: string | undefined): Promise<void> {
-  if (!text) {
-    throw new Error("start requires the intent text");
-  }
-  const space = await worker.space.ensureDefault();
-  const sessionId = await worker.session.create();
-  const input = intentInputSchema.parse({
-    sessionId,
-    text,
-    spaceId: space.id,
-    ...(scopeId ? { scopeId } : {}),
-  });
-  const run = await worker.engine.startWorkflow({
-    workflowId: worker.workflowId,
-    input,
-  });
-  const paused = await waitForStatus(worker, run.id, ["paused", "failed"], 20 * 60 * 1000);
-  if (paused.status === "failed") {
-    throw new Error(paused.error ?? `Intent run ${run.id} failed before the gate`);
-  }
-  const execution = await worker.execution.get(run.id);
-  const learning = await learningPause(worker, run.id);
-  const pause = await pendingPause(worker, run.id);
-  console.log(
-    JSON.stringify({
-      sessionId,
-      runId: run.id,
-      status: paused.status,
-      execution,
-      ...(learning ? { learning } : {}),
-      ...(pause ? { pause } : {}),
-    }),
-  );
-}
-
-async function answer(
-  worker: Worker,
-  runId: string | undefined,
-  text: string | undefined,
-): Promise<void> {
-  if (!runId || !text) {
-    throw new Error("answer requires a run id and the answer text");
-  }
-  const gates = await worker.execution.gates(runId);
-  const learning = gates.find((item) => item.status === "PENDING" && item.gateId.startsWith("learning:"));
-  if (learning) {
-    throw new Error(`Learning question ${learning.gateId} is open`);
-  }
-  const gate = gates.find((item) => item.status === "PENDING");
-  if (!gate) {
-    throw new Error("No pause is open");
-  }
-  const target = resumeTarget(gate.gateId);
-  await worker.engine.triggerEvent({
-    runId,
-    eventName: target.eventName,
-    data: { text },
-  });
-  const done = await waitForStatus(worker, runId, ["paused", "completed", "failed"]);
-  const execution = await worker.execution.get(runId);
-  const nextLearning = await learningPause(worker, runId);
-  const pause = await pendingPause(worker, runId);
-  console.log(
-    JSON.stringify({
-      runId,
-      status: done.status,
-      output: done.output,
-      execution,
-      ...(nextLearning ? { learning: nextLearning } : {}),
-      ...(pause ? { pause } : {}),
-    }),
-  );
-}
-
-async function learn(
-  worker: Worker,
-  runId: string | undefined,
-  stageId: string | undefined,
-  text: string | undefined,
-): Promise<void> {
-  if (!runId || !stageId || !text) {
-    throw new Error("learn requires a run id, a stage id, and the selections JSON");
-  }
-  const gateId = learningGateId(stageId);
-  const gates = await worker.execution.gates(runId);
-  const open = gates.find((gate) => gate.gateId === gateId && gate.status === "PENDING");
-  if (!open) {
-    throw new Error(`Learning question ${gateId} is not open`);
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    throw new Error("Learning selections are not JSON");
-  }
-  const selections = learningAnswerSchema.parse(parsed);
-  await worker.engine.triggerEvent({
-    runId,
-    eventName: learningEventName(stageId),
-    data: selections,
-  });
-  const done = await waitForStatus(worker, runId, ["paused", "completed", "failed"]);
-  const execution = await worker.execution.get(runId);
-  const learning = await learningPause(worker, runId);
-  console.log(
-    JSON.stringify({
-      runId,
-      status: done.status,
-      output: done.output,
-      execution,
-      ...(learning ? { learning } : {}),
-    }),
-  );
-}
-
-async function pendingPause(
-  worker: Worker,
-  runId: string,
-): Promise<{ gateId: string; kind: string } | undefined> {
-  const gates = await worker.execution.gates(runId);
-  const gate = gates.find((item) => item.status === "PENDING" && !item.gateId.startsWith("learning:"));
-  if (!gate) return undefined;
-  const target = resumeTarget(gate.gateId);
-  return { gateId: target.gateId, kind: target.kind };
-}
-
-async function learningPause(
-  worker: Worker,
-  runId: string,
-): Promise<
-  | {
-      gateId: string;
-      stageId: string;
-      choices: ["project", "team", "no"];
-      questions: { candidateId: string; heading: string; text: string }[];
-    }
-  | undefined
-> {
-  const gates = await worker.execution.gates(runId);
-  const gate = gates.find((item) => item.status === "PENDING" && item.gateId.startsWith("learning:"));
-  if (!gate) return undefined;
-  const candidates = await worker.memory.learningCandidates(runId, gate.stageInstanceId);
-  return {
-    gateId: gate.gateId,
-    stageId: gate.gateId.slice("learning:".length),
-    choices: ["project", "team", "no"],
-    questions: candidates.map((candidate) => ({
-      candidateId: candidate.candidateId,
-      heading: candidate.heading,
-      text: candidate.text,
-    })),
-  };
-}
-
 async function waitForStatus(
   worker: Worker,
   runId: string,
@@ -327,7 +303,7 @@ async function waitForStatus(
     if (Date.now() > deadline) {
       throw new Error(`Run ${runId} stayed ${run.status}`);
     }
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await new Promise((resolveWait) => setTimeout(resolveWait, 200));
   }
 }
 

@@ -1,0 +1,166 @@
+import { createHash, timingSafeEqual } from "node:crypto";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import {
+  answerLearning,
+  answerPause,
+  cancelRun,
+  describeRun,
+  OperationError,
+  startIntent,
+  type OperationDeps,
+} from "./operations.js";
+
+const MAX_BODY_BYTES = 1024 * 1024;
+const RUN_ID = /^[A-Za-z0-9_-]{1,128}$/;
+
+/**
+ * The worker control API. The web app calls it from its server, never from a browser.
+ *
+ * GET  /health                      no token
+ * POST /intents                     { text, scopeId? }      -> 202 { sessionId, runId }
+ * GET  /intents/:runId                                      -> 200 run view
+ * POST /intents/:runId/answer       { text }               -> 202
+ * POST /intents/:runId/learn        { stageId, selections } -> 202
+ * POST /intents/:runId/cancel                               -> 200
+ */
+export function createControlServer(options: { deps: OperationDeps; token: string }): Server {
+  if (options.token.length < 32) {
+    throw new Error("The control API token must be at least 32 characters");
+  }
+  const expected = digest(options.token);
+  return createServer((request, response) => {
+    handle(request, response, options.deps, expected).catch((error: unknown) => {
+      if (!response.headersSent) {
+        send(response, 500, { error: "Internal error" });
+      }
+      console.error(error instanceof Error ? error.message : error);
+    });
+  });
+}
+
+async function handle(
+  request: IncomingMessage,
+  response: ServerResponse,
+  deps: OperationDeps,
+  expected: Buffer,
+): Promise<void> {
+  const url = new URL(request.url ?? "/", "http://worker");
+  const method = request.method ?? "GET";
+  if (method === "GET" && url.pathname === "/health") {
+    send(response, 200, { ok: true });
+    return;
+  }
+  if (!authorized(request, expected)) {
+    send(response, 401, { error: "Unauthorized" });
+    return;
+  }
+  const parts = url.pathname.split("/").filter((part) => part.length > 0);
+  try {
+    if (parts[0] !== "intents") {
+      send(response, 404, { error: "Not found" });
+      return;
+    }
+    if (parts.length === 1 && method === "POST") {
+      const body = await readJson(request);
+      send(response, 202, await startIntent(deps, { text: body.text, scopeId: body.scopeId }));
+      return;
+    }
+    const runId = parts[1];
+    if (runId === undefined || !RUN_ID.test(runId)) {
+      send(response, 404, { error: "Not found" });
+      return;
+    }
+    if (parts.length === 2 && method === "GET") {
+      send(response, 200, await describeRun(deps, runId));
+      return;
+    }
+    if (parts.length === 3 && method === "POST") {
+      if (parts[2] === "answer") {
+        const body = await readJson(request);
+        await answerPause(deps, runId, body.text);
+        send(response, 202, { runId });
+        return;
+      }
+      if (parts[2] === "learn") {
+        const body = await readJson(request);
+        await answerLearning(deps, runId, body.stageId, body.selections);
+        send(response, 202, { runId });
+        return;
+      }
+      if (parts[2] === "cancel") {
+        await cancelRun(deps, runId);
+        send(response, 200, { runId, status: "CANCELLED" });
+        return;
+      }
+    }
+    send(response, 404, { error: "Not found" });
+  } catch (error) {
+    if (error instanceof OperationError) {
+      send(response, error.status, { error: error.message });
+      return;
+    }
+    if (error instanceof BodyError) {
+      send(response, error.status, { error: error.message });
+      return;
+    }
+    throw error;
+  }
+}
+
+class BodyError extends Error {
+  constructor(
+    readonly status: 400 | 413 | 415,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+async function readJson(request: IncomingMessage): Promise<Record<string, unknown>> {
+  const type = request.headers["content-type"] ?? "";
+  if (!type.toLowerCase().startsWith("application/json")) {
+    throw new BodyError(415, "Body must be application/json");
+  }
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request) {
+    const buffer = chunk as Buffer;
+    size += buffer.length;
+    if (size > MAX_BODY_BYTES) {
+      throw new BodyError(413, "Body is too large");
+    }
+    chunks.push(buffer);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new BodyError(400, "Body is not JSON");
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new BodyError(400, "Body must be a JSON object");
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function authorized(request: IncomingMessage, expected: Buffer): boolean {
+  const header = request.headers.authorization;
+  if (typeof header !== "string" || !header.startsWith("Bearer ")) {
+    return false;
+  }
+  return timingSafeEqual(digest(header.slice("Bearer ".length)), expected);
+}
+
+function digest(value: string): Buffer {
+  return createHash("sha256").update(value, "utf8").digest();
+}
+
+function send(response: ServerResponse, status: number, body: unknown): void {
+  const text = JSON.stringify(body);
+  response.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "content-length": Buffer.byteLength(text),
+    "cache-control": "no-store",
+  });
+  response.end(text);
+}
