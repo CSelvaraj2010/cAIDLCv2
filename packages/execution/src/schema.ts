@@ -57,7 +57,7 @@ create table if not exists execution_stages (
   execution_id text not null references executions (id),
   stage_instance_id text not null,
   stage_id text not null,
-  status text not null check (status in ('RUNNING', 'SUCCEEDED', 'FAILED')),
+  status text not null check (status in ('PENDING', 'RUNNING', 'AWAITING_APPROVAL', 'REVISING', 'SUCCEEDED', 'SKIPPED', 'FAILED')),
   attempt integer not null check (attempt > 0),
   updated_at timestamptz not null default now(),
   primary key (execution_id, stage_instance_id)
@@ -140,4 +140,9 @@ create table if not exists execution_waits (
   updated_at timestamptz not null default now(),
   primary key (execution_id, wait_id)
 );
+
+-- The upstream AI-DLC stage states (slice 4). Re-run safely on every migrate.
+alter table execution_stages drop constraint if exists execution_stages_status_check;
+alter table execution_stages add constraint execution_stages_status_check
+  check (status in ('PENDING', 'RUNNING', 'AWAITING_APPROVAL', 'REVISING', 'SUCCEEDED', 'SKIPPED', 'FAILED'));
 `;

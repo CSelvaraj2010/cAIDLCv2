@@ -290,6 +290,7 @@ export {
   sensorRunSchema,
   stageStateSchema,
   stageStatusSchema,
+  stageCheckbox,
   stageStatuses,
   waitKinds,
 } from "./execution.js";
@@ -328,3 +329,5 @@ export {
 export type { BranchRecord, CheckpointOutcome, RepositoryBinding } from "./repository.js";
 export { branchChanges, checkpoint, prepareCheckout, remoteBranchHead, remoteHasBranch } from "./engine-git.js";
 export type { Checkpoint } from "./engine-git.js";
+export { ENGINE_VERSION, upstreamEvent, upstreamEvents } from "./audit.js";
+export type { UpstreamCategory, UpstreamEvent, UpstreamEventName } from "./audit.js";

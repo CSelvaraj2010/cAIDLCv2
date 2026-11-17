@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { test } from "node:test";
-import { defaultRuntimeSettings, type ExecutionHeader, type GateState } from "@caidlc/core";
+import { defaultRuntimeSettings, ENGINE_VERSION, type ExecutionHeader, type GateState } from "@caidlc/core";
 import type { WorkflowRun } from "pg-workflows";
 import {
   answerLearning,
@@ -26,6 +26,8 @@ function fakeDeps(options: {
   run?: WorkflowRun["status"] | "missing";
   execution?: ExecutionHeader["status"] | "missing";
   gates?: GateState[];
+  /** null: a run pinned before engine versions were recorded. */
+  engineVersion?: number | null;
 } = {}) {
   const calls = {
     started: [] as unknown[],
@@ -83,6 +85,11 @@ function fakeDeps(options: {
       async appendEvent(_id, type, payload) {
         calls.events.push({ type, payload });
         return {};
+      },
+      async events() {
+        return options.engineVersion === null
+          ? [{ type: "workflow-pinned", payload: { owner: "SYSTEM" } }]
+          : [{ type: "workflow-pinned", payload: { engineVersion: options.engineVersion ?? ENGINE_VERSION } }];
       },
     },
     memory: {
@@ -226,4 +233,19 @@ test("binding a repository validates the path and base branch and names it from 
     }),
     400,
   );
+});
+
+test("a run that started under an older engine is not resumed, but can still be cancelled", async () => {
+  const old = fakeDeps({ gates: [gate("approve:code-generation")], engineVersion: null });
+  assert.match(await refusal(answerPause(old.deps, RUN, "yes"), 409), /engine version 1/);
+  assert.deepEqual(old.calls.triggered, []);
+  const learning = fakeDeps({ gates: [gate("learning:requirements-analysis")], engineVersion: ENGINE_VERSION - 1 });
+  await refusal(
+    answerLearning(learning.deps, RUN, "requirements-analysis", {
+      selections: [{ candidateId: "c0123456789ab", choice: "no" }],
+    }),
+    409,
+  );
+  await cancelRun(old.deps, RUN);
+  assert.deepEqual(old.calls.status, ["CANCELLED"]);
 });

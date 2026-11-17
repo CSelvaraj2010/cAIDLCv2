@@ -22,11 +22,39 @@ export const executionStatusSchema = z.enum(executionStatuses);
 
 export type ExecutionStatus = z.infer<typeof executionStatusSchema>;
 
-export const stageStatuses = ["RUNNING", "SUCCEEDED", "FAILED"] as const;
+/**
+ * Stage states. The first six are upstream AI-DLC's checkbox states; FAILED is the platform's halt.
+ * PENDING is `[ ]`, RUNNING `[-]`, AWAITING_APPROVAL `[?]`, REVISING `[R]`, SUCCEEDED `[x]`, SKIPPED `[S]`.
+ */
+export const stageStatuses = [
+  "PENDING",
+  "RUNNING",
+  "AWAITING_APPROVAL",
+  "REVISING",
+  "SUCCEEDED",
+  "SKIPPED",
+  "FAILED",
+] as const;
 
 export const stageStatusSchema = z.enum(stageStatuses);
 
 export type StageStatus = z.infer<typeof stageStatusSchema>;
+
+const checkboxes: Record<StageStatus, string> = {
+  PENDING: "[ ]",
+  RUNNING: "[-]",
+  AWAITING_APPROVAL: "[?]",
+  REVISING: "[R]",
+  SUCCEEDED: "[x]",
+  SKIPPED: "[S]",
+  // Upstream has no failed box: a failure halts the stage where it stood, in progress.
+  FAILED: "[-]",
+};
+
+/** The aidlc-state.md checkbox for a stage state. */
+export function stageCheckbox(status: StageStatus): string {
+  return checkboxes[status];
+}
 
 export const gateStatuses = ["PENDING", "ANSWERED"] as const;
 

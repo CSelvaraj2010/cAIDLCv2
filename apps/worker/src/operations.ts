@@ -1,4 +1,5 @@
 import {
+  ENGINE_VERSION,
   intentInputSchema,
   learningAnswerSchema,
   learningEventName,
@@ -37,6 +38,7 @@ export type OperationDeps = {
     gates(executionId: string): Promise<GateState[]>;
     setStatus(executionId: string, status: ExecutionHeader["status"]): Promise<void>;
     appendEvent(executionId: string, type: string, payload: unknown): Promise<unknown>;
+    events(executionId: string): Promise<{ type: string; payload?: unknown }[]>;
   };
   memory: {
     learningCandidates(
@@ -153,6 +155,7 @@ export async function answerPause(deps: OperationDeps, runId: string, text: unkn
     throw new OperationError(400, "answer requires the answer text");
   }
   await assertOpenRun(deps, runId);
+  await assertCurrentEngine(deps, runId);
   const gates = await deps.execution.gates(runId);
   const learning = gates.find((gate) => gate.status === "PENDING" && gate.gateId.startsWith("learning:"));
   if (learning) {
@@ -177,6 +180,7 @@ export async function answerLearning(
     throw new OperationError(400, "learn requires a stage id");
   }
   await assertOpenRun(deps, runId);
+  await assertCurrentEngine(deps, runId);
   const gateId = learningGateId(stageId);
   const gates = await deps.execution.gates(runId);
   if (!gates.some((gate) => gate.gateId === gateId && gate.status === "PENDING")) {
@@ -247,6 +251,27 @@ async function loadRun(deps: OperationDeps, runId: string): Promise<WorkflowRun>
       throw new OperationError(404, `Run ${runId} was not found`);
     }
     throw error;
+  }
+}
+
+/**
+ * Refuses to resume a run that started under an older engine. A resume replays the workflow, and a run
+ * that parked before new steps were added would run steps it never had. Cancel still works on such a run.
+ */
+async function assertCurrentEngine(deps: OperationDeps, runId: string): Promise<void> {
+  const events = await deps.execution.events(runId);
+  const pinned = events.find((event) => event.type === "workflow-pinned");
+  const payload = pinned?.payload;
+  const version =
+    payload !== null && typeof payload === "object" && typeof (payload as { engineVersion?: unknown }).engineVersion === "number"
+      ? (payload as { engineVersion: number }).engineVersion
+      : 1;
+  if (version < ENGINE_VERSION) {
+    throw new OperationError(
+      409,
+      `Run ${runId} started under engine version ${version}; this worker is version ${ENGINE_VERSION}. ` +
+        "Resuming it would run steps it never had. Cancel it and start a new intent.",
+    );
   }
 }
 

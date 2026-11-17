@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
-import { defaultRuntimeSettings, type GateState } from "@caidlc/core";
+import { defaultRuntimeSettings, ENGINE_VERSION, type GateState } from "@caidlc/core";
 import type { WorkflowRun } from "pg-workflows";
 import { ControlClient } from "./client.js";
 import type { OperationDeps } from "./operations.js";
@@ -45,6 +45,7 @@ const deps: OperationDeps = {
     gates: async () => gates,
     setStatus: async () => undefined,
     appendEvent: async () => ({}),
+    events: async () => [{ type: "workflow-pinned", payload: { engineVersion: ENGINE_VERSION } }],
   },
   memory: { learningCandidates: async () => [] },
   session: { create: async () => SESSION },
