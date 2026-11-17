@@ -13,8 +13,8 @@ const fontMono = Geist_Mono({
 })
 
 export const metadata: Metadata = {
-  title: "Composer",
-  description: "Read-only view of the pinned SYSTEM aidlc-v2 workflow.",
+  title: "cAIDLC",
+  description: "AI-DLC intents, run by coding agents.",
 }
 
 export default function RootLayout({
