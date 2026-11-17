@@ -8,7 +8,7 @@ export const artifactWriteSchema = z.object({
   stageInstanceId: z.string().min(1),
   artifactType: z.string().min(1).nullish(),
   title: z.string().nullish(),
-  props: z.record(z.string()).optional(),
+  props: z.record(z.string(), z.string()).optional(),
 });
 
 export type ArtifactWrite = z.infer<typeof artifactWriteSchema>;
@@ -25,7 +25,7 @@ export const artifactSchema = z.object({
   supersededAt: z.string().datetime().nullable(),
   artifactType: z.string().min(1).nullable(),
   title: z.string().nullable(),
-  props: z.record(z.string()),
+  props: z.record(z.string(), z.string()),
 });
 
 export type Artifact = z.infer<typeof artifactSchema>;

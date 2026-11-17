@@ -2,3 +2,8 @@ packages:
   - "apps/*"
   - "packages/*"
   - "packages/sandbox/*"
+
+# @anthropic-ai/sandbox-runtime (0.0.83, latest) still declares zod ^3, which has no fix for
+# GHSA-mrhx-c7xc-m3w5. Its schemas use only APIs Zod 4 keeps, so run it on Zod 4.
+overrides:
+  "@anthropic-ai/sandbox-runtime>zod": ^4.6.7

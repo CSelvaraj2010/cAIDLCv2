@@ -98,7 +98,7 @@ export const graphItemSchema = z.object({
   slug: z.string().min(1),
   title: z.string(),
   ordinal: z.number().int().nonnegative(),
-  props: z.record(z.union([z.string(), z.array(z.string())])),
+  props: z.record(z.string(), z.union([z.string(), z.array(z.string())])),
 });
 
 export type GraphItem = z.infer<typeof graphItemSchema>;
