@@ -333,3 +333,5 @@ export { ENGINE_VERSION, upstreamEvent, upstreamEvents } from "./audit.js";
 export type { UpstreamCategory, UpstreamEvent, UpstreamEventName } from "./audit.js";
 export { channelSchema, SCOPE_TOKEN_SECONDS, scopeClaimsSchema, signScopeToken, verifyScopeToken } from "./scope-token.js";
 export type { ScopeClaims } from "./scope-token.js";
+export { canGrant, emailSchema, memberSchema, memberStatuses, personSchema, roleAllows, roleSchema, roles, spaceActions } from "./membership.js";
+export type { Member, MembershipStore, Person, Role, SpaceAction } from "./membership.js";

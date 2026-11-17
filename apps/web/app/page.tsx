@@ -34,6 +34,7 @@ import { ScopeSelect } from "@/components/scope-select"
 import { ViewTabs } from "@/components/view-tabs"
 import { loadComposer, type ComposerModel, type PlacementRow } from "@/lib/composer"
 import { modelQuery, withQuery } from "@/lib/query"
+import { requireViewer } from "@/lib/auth"
 
 export const dynamic = "force-dynamic"
 
@@ -337,6 +338,7 @@ function Ready({ model }: { model: ComposerModel }) {
 }
 
 export default async function Page({ searchParams }: { searchParams: Promise<Search> }) {
+  await requireViewer()
   const params = await searchParams
   const result = await loadComposer(params)
   return (
