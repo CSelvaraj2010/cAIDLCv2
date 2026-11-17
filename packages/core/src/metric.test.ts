@@ -80,3 +80,49 @@ test("a stage clock that does not pair fails", () => {
   assert.throws(() => executionMetrics([start, start]), /started twice/);
   assert.throws(() => executionMetrics([start, finish, finish]), /finished twice/);
 });
+
+test("stage usage adds per-stage tokens and cost, then totals over the stages that reported", () => {
+  const usage = (stageId: string, at: string, value: unknown) => ({
+    type: "stage-usage",
+    at,
+    payload: { stageInstanceId: `run:${stageId}`, stageId, usage: value },
+  });
+  const metrics = executionMetrics([
+    usage("requirements-analysis", "2026-11-16T10:00:00.000Z", {
+      inputTokens: 1000,
+      outputTokens: 200,
+      cacheReadTokens: 5000,
+      costUsd: 0.25,
+    }),
+    usage("code-generation", "2026-11-16T10:05:00.000Z", {
+      inputTokens: 500,
+      outputTokens: 100,
+      cacheReadTokens: 0,
+      costUsd: null,
+    }),
+    usage("build-and-test", "2026-11-16T10:06:00.000Z", null),
+  ]);
+  const byId = Object.fromEntries(metrics.map((metric) => [metric.metricId, metric.value]));
+  assert.equal(byId["input-tokens:requirements-analysis"], 1000);
+  assert.equal(byId["cost:requirements-analysis"], 0.25);
+  assert.equal(byId["cost:code-generation"], undefined, "a CLI that reports no price adds no cost");
+  assert.equal(byId["input-tokens"], 1500);
+  assert.equal(byId["output-tokens"], 300);
+  assert.equal(byId["cache-read-tokens"], 5000);
+  assert.equal(byId.cost, 0.25);
+  assert.equal(byId["input-tokens:build-and-test"], undefined);
+  assert.equal(metrics.find((metric) => metric.metricId === "cost")?.stageInstanceId, null);
+});
+
+test("stage usage reported twice for one stage is refused", () => {
+  const event = {
+    type: "stage-usage",
+    at: "2026-11-16T10:00:00.000Z",
+    payload: {
+      stageInstanceId: "run:a",
+      stageId: "a",
+      usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, costUsd: 0.01 },
+    },
+  };
+  assert.throws(() => executionMetrics([event, event]), /usage twice/);
+});

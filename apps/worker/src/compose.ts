@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { sandboxPolicySchema } from "@caidlc/core";
+import { cliEgress, sandboxPolicySchema } from "@caidlc/core";
 import { PostgresArtifactStore } from "@caidlc/artifact";
 import { PostgresGraph } from "@caidlc/graph";
 import { PostgresCatalog } from "@caidlc/catalog";
@@ -16,10 +16,11 @@ import { createIntentWorkflow, INTENT_WORKFLOW_ID } from "@caidlc/workflow";
 import { Pool } from "pg";
 import { WorkflowEngine } from "pg-workflows";
 
+/** The stage's domains are set per CLI when its sandbox is provisioned. */
 const stagePolicy = sandboxPolicySchema.parse({
   allowWrite: [],
   denyRead: [],
-  allowedDomains: ["api.anthropic.com"],
+  allowedDomains: [],
 });
 
 /** Session, artifacts, and the graph. The mcp command uses this and does not open a sandbox. */
@@ -40,10 +41,21 @@ export async function openRecords(databaseUrl: string) {
 }
 
 export async function compose(databaseUrl: string) {
-  const modelToken = process.env.CAIDLC_MODEL_TOKEN;
-  if (!modelToken) {
-    throw new Error("CAIDLC_MODEL_TOKEN is required");
+  // CAIDLC_MODEL_TOKEN is the Anthropic key used by claude and opencode. CAIDLC_OPENAI_TOKEN is used by codex.
+  const modelTokens = {
+    ...(process.env.CAIDLC_MODEL_TOKEN ? { anthropic: process.env.CAIDLC_MODEL_TOKEN } : {}),
+    ...(process.env.CAIDLC_OPENAI_TOKEN ? { openai: process.env.CAIDLC_OPENAI_TOKEN } : {}),
+  };
+  if (!modelTokens.anthropic && !modelTokens.openai) {
+    throw new Error("CAIDLC_MODEL_TOKEN or CAIDLC_OPENAI_TOKEN is required");
   }
+  // The shared proxy allows only the model APIs that have a credential.
+  const egressDomains = [
+    ...new Set([
+      ...(modelTokens.anthropic ? [...cliEgress.claude, ...cliEgress.opencode] : []),
+      ...(modelTokens.openai ? cliEgress.codex : []),
+    ]),
+  ];
   const pool = new Pool({ connectionString: databaseUrl });
   const session = new PostgresSession(pool);
   await session.migrate();
@@ -66,15 +78,14 @@ export async function compose(databaseUrl: string) {
   const workflowPin = await catalog.seedSystemBaseline(compileBaseline(loadPlan(vendoredPlanRoot())));
   const sandbox = new DockerSandbox();
   try {
-    await sandbox.openEgress(stagePolicy.allowedDomains);
+    await sandbox.openEgress(egressDomains);
     const intent = createIntentWorkflow(
       session,
       {
         sandbox,
         resources: { image: stageImage },
         policy: stagePolicy,
-        command: "node /opt/stage/harness.mjs",
-        modelToken,
+        modelTokens,
         openMcp: async (scope) => {
           const token = randomBytes(32).toString("base64url");
           const http = await serveGraphHttp({

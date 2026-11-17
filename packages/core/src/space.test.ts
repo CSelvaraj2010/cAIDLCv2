@@ -63,9 +63,9 @@ test("this loop honors claude, codex, and opencode, and both pull request strate
     /Model id/,
   );
   const commands = {
-    claude: "node /opt/stage/harness.mjs",
-    codex: "codex exec",
-    opencode: "opencode run",
+    claude: /claude -p --output-format stream-json --verbose .*--mcp-config \/workspace\/\.caidlc\/mcp\.json/,
+    codex: /CODEX_HOME=\/workspace\/\.caidlc\/codex .*codex exec --json/,
+    opencode: /OPENCODE_CONFIG=\/workspace\/\.caidlc\/opencode\.json .*opencode run --format json/,
   } as const;
   for (const cli of ["claude", "codex", "opencode"] as const) {
     const prepared = stageEnv(cli, {
@@ -74,10 +74,13 @@ test("this loop honors claude, codex, and opencode, and both pull request strate
       mcpUrl: "http://127.0.0.1:9/mcp",
       mcpToken: "mcp-token-value",
     });
-    assert.equal(prepared.command, commands[cli]);
-    assert.equal(stageHarness(cli).command, commands[cli]);
+    assert.match(prepared.command, commands[cli]);
+    assert.equal(stageHarness(cli).command, prepared.command);
+    assert.doesNotMatch(prepared.command, /stage-token|mcp-token-value/);
     assert.equal(Object.hasOwn(prepared.env, "DATABASE_URL"), false);
+    assert.equal(prepared.env.CAIDLC_MCP_HOST, "127.0.0.1");
     assert.deepEqual(Object.keys(prepared.env).sort(), [
+      "CAIDLC_MCP_HOST",
       "CAIDLC_MCP_TOKEN",
       "CAIDLC_MCP_URL",
       "CAIDLC_MODEL",
