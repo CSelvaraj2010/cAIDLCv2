@@ -36,6 +36,8 @@ import { ViewTabs } from "@/components/view-tabs"
 import { loadComposer, type ComposerModel, type PlacementRow } from "@/lib/composer"
 import { modelQuery, withQuery } from "@/lib/query"
 import { requireViewer } from "@/lib/auth"
+import { phaseTone } from "@/lib/phase"
+import { cn } from "@workspace/ui/lib/utils"
 
 export const dynamic = "force-dynamic"
 
@@ -141,9 +143,12 @@ function CompositionBoard({ model, query }: { model: ComposerModel; query: strin
         const execute = phase.placements.filter((row) => row.membership === "EXECUTE").length
         const skip = phase.placements.filter((row) => row.membership === "SKIP").length
         return (
-          <Card key={phase.phaseId}>
+          <Card key={phase.phaseId} className={cn("border-t-4", phaseTone(phase.phaseId).top)}>
             <CardHeader>
-              <CardTitle className="capitalize">{phase.phaseId}</CardTitle>
+              <CardTitle className={cn("flex items-center gap-2 capitalize", phaseTone(phase.phaseId).text)}>
+                <span className={cn("size-2.5 rounded-full", phaseTone(phase.phaseId).dot)} aria-hidden />
+                {phase.phaseId}
+              </CardTitle>
               <CardDescription>
                 {execute} execute, {skip} skip
               </CardDescription>

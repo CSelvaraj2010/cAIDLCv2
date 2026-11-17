@@ -19,17 +19,36 @@ const titles: Record<string, string> = {
   intake: "Intake",
   settings: "Space settings",
   members: "Members",
-  intents: "Intent",
   platform: "Platform",
   workflows: "Workflows",
 }
 
 /** sidebar-07's inset header: the collapse toggle, then where you are, tenant or platform. */
-export function ShellHeader({ spaceName }: { spaceName: string | undefined }) {
-  const pathname = usePathname()
+type Crumb = { label: string; href: string }
+
+/** Space pages crumb under the space name, platform pages under Platform; an intent sits under Work. */
+function crumbsFor(pathname: string): { scope: "space" | "platform" | "overview"; crumbs: Crumb[] } {
   const parts = pathname.split("/").filter(Boolean)
-  const scope = parts[0] === "platform" ? "Platform" : parts.length === 0 ? "Overview" : (spaceName ?? "Space")
-  const trail = (parts[0] === "platform" ? parts.slice(1) : parts).filter((part) => part !== "intents" || parts.length < 3)
+  if (parts.length === 0) return { scope: "overview", crumbs: [] }
+  if (parts[0] === "intents") {
+    return { scope: "space", crumbs: [{ label: "Work", href: "/work" }, { label: "Intent", href: pathname }] }
+  }
+  const platform = parts[0] === "platform"
+  const rest = platform ? parts.slice(1) : parts
+  const base = platform ? ["platform"] : []
+  return {
+    scope: platform ? "platform" : "space",
+    crumbs: rest.map((part, index) => ({
+      label: titles[part] ?? part,
+      href: `/${[...base, ...rest.slice(0, index + 1)].join("/")}`,
+    })),
+  }
+}
+
+/** sidebar-07's inset header: the collapse toggle, then where you are, tenant or platform. */
+export function ShellHeader({ spaceName }: { spaceName: string | undefined }) {
+  const { scope, crumbs } = crumbsFor(usePathname())
+  const root = scope === "platform" ? "Platform" : scope === "overview" ? "Overview" : (spaceName ?? "Space")
   return (
     <header className="flex h-12 shrink-0 items-center gap-2 border-b px-4">
       <SidebarTrigger className="-ml-1" />
@@ -37,21 +56,24 @@ export function ShellHeader({ spaceName }: { spaceName: string | undefined }) {
       <Breadcrumb>
         <BreadcrumbList>
           <BreadcrumbItem>
-            {trail.length === 0 ? <BreadcrumbPage>{scope}</BreadcrumbPage> : <span className="text-muted-foreground">{scope}</span>}
+            {crumbs.length === 0 ? (
+              <BreadcrumbPage>{root}</BreadcrumbPage>
+            ) : (
+              <span className={scope === "platform" ? "font-medium text-brand" : "text-muted-foreground"}>{root}</span>
+            )}
           </BreadcrumbItem>
-          {trail.map((part, index) => {
-            const href = `/${(parts[0] === "platform" ? ["platform", ...trail] : trail).slice(0, (parts[0] === "platform" ? 1 : 0) + index + 1).join("/")}`
-            const label = titles[part] ?? (part.startsWith("run_") ? "Intent" : part)
-            const last = index === trail.length - 1
-            return (
-              <span key={href} className="contents">
-                <BreadcrumbSeparator />
-                <BreadcrumbItem>
-                  {last ? <BreadcrumbPage>{label}</BreadcrumbPage> : <BreadcrumbLink render={<Link href={href} />}>{label}</BreadcrumbLink>}
-                </BreadcrumbItem>
-              </span>
-            )
-          })}
+          {crumbs.map((crumb, index) => (
+            <span key={crumb.href} className="contents">
+              <BreadcrumbSeparator />
+              <BreadcrumbItem>
+                {index === crumbs.length - 1 ? (
+                  <BreadcrumbPage>{crumb.label}</BreadcrumbPage>
+                ) : (
+                  <BreadcrumbLink render={<Link href={crumb.href} />}>{crumb.label}</BreadcrumbLink>
+                )}
+              </BreadcrumbItem>
+            </span>
+          ))}
         </BreadcrumbList>
       </Breadcrumb>
     </header>

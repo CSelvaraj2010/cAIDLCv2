@@ -17,6 +17,7 @@ import {
   type StageRow,
 } from "@/lib/session"
 import { pool } from "@/lib/db"
+import { phaseTone } from "@/lib/phase"
 
 export const dynamic = "force-dynamic"
 
@@ -34,8 +35,8 @@ const tabs = [
 const stateTone: Record<string, string> = {
   PENDING: "text-muted-foreground",
   RUNNING: "text-sky-600",
-  AWAITING_APPROVAL: "text-amber-600",
-  REVISING: "text-amber-600",
+  AWAITING_APPROVAL: "font-semibold text-gate-foreground dark:text-gate",
+  REVISING: "text-gate-foreground dark:text-gate",
   SUCCEEDED: "text-emerald-600",
   SKIPPED: "text-muted-foreground/60 line-through",
   FAILED: "text-red-600",
@@ -116,12 +117,17 @@ export default async function SessionPage({
                 {index > 0 ? <span className="text-muted-foreground">›</span> : null}
                 <span
                   className={cn(
-                    "rounded-full border px-2 py-0.5",
-                    phase.state === "done" && "border-emerald-300 bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200",
-                    phase.state === "active" && "border-sky-300 bg-sky-50 font-medium text-sky-800 dark:bg-sky-950 dark:text-sky-200",
-                    phase.state === "pending" && "text-muted-foreground",
+                    "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5",
+                    phase.state === "pending" ? "border-dashed text-muted-foreground" : phaseTone(phase.phaseId).soft,
+                    phase.state === "active" && "font-semibold ring-2 ring-current/25",
                   )}
+                  aria-current={phase.state === "active" ? "step" : undefined}
                 >
+                  <span
+                    className={cn("size-1.5 rounded-full", phase.state === "pending" ? "bg-muted-foreground/40" : phaseTone(phase.phaseId).dot)}
+                    aria-hidden
+                  />
+                  {phase.state === "done" ? "✓ " : ""}
                   {phase.label} {phase.done}/{phase.total}
                 </span>
               </span>
@@ -148,24 +154,40 @@ export default async function SessionPage({
           >
             ● Follow run
           </Link>
-          <ol className="space-y-0.5">
-            {stages
-              .filter((stage) => stage.status !== "SKIPPED")
-              .map((stage) => (
-                <li key={stage.stageInstanceId}>
-                  <Link
-                    href={link({ stage: stage.stageId })}
-                    className={cn(
-                      "flex items-center gap-2 rounded px-2 py-1 hover:bg-muted",
-                      followed?.stageId === stage.stageId && "bg-muted",
-                    )}
-                  >
-                    <code className={cn("text-xs", stateTone[stage.status])}>{stage.checkbox}</code>
-                    <span className="truncate">{stage.stageId}</span>
-                  </Link>
-                </li>
-              ))}
-          </ol>
+          <div className="space-y-3">
+            {phases
+              .filter((phase) => phase.state !== "skipped")
+              .map((phase) => {
+                const tone = phaseTone(phase.phaseId)
+                const inPhase = ran.filter((stage) => stagePhase.get(stage.stageId) === phase.phaseId)
+                if (inPhase.length === 0) return null
+                return (
+                  <section key={phase.phaseId} aria-label={phase.label}>
+                    <h3 className={cn("flex items-center gap-1.5 px-2 pb-1 text-[11px] font-semibold uppercase tracking-wide", tone.text)}>
+                      <span className={cn("size-2 rounded-full", tone.dot)} aria-hidden />
+                      {phase.label}
+                    </h3>
+                    <ol className={cn("ml-2.5 space-y-0.5 border-l-2 pl-1", tone.rule)}>
+                      {inPhase.map((stage) => (
+                        <li key={stage.stageInstanceId}>
+                          <Link
+                            href={link({ stage: stage.stageId })}
+                            className={cn(
+                              "flex items-center gap-2 rounded px-2 py-1 hover:bg-muted",
+                              followed?.stageId === stage.stageId && "bg-muted font-medium",
+                              stage.status === "AWAITING_APPROVAL" && "bg-gate/15",
+                            )}
+                          >
+                            <code className={cn("text-xs", stateTone[stage.status])}>{stage.checkbox}</code>
+                            <span className="truncate">{stage.stageId}</span>
+                          </Link>
+                        </li>
+                      ))}
+                    </ol>
+                  </section>
+                )
+              })}
+          </div>
           <p className="mt-3 px-2 text-xs text-muted-foreground">
             {stages.filter((stage) => stage.status === "SKIPPED").length} placements skipped by this scope
           </p>
@@ -204,7 +226,7 @@ export default async function SessionPage({
               </li>
             ))}
             {pendingGates.map((gateId) => (
-              <li key={gateId} className="rounded border border-amber-300 bg-amber-50 p-3 dark:bg-amber-950/40">
+              <li key={gateId} className="rounded border border-l-4 border-gate/50 border-l-gate bg-gate/10 p-3">
                 <div className="flex items-center gap-2">
                   <NeedsApproval />
                   <span className="font-medium">{gateLabel(gateId).kind}</span>
@@ -313,11 +335,14 @@ async function Workspace({
           if (inPhase.length === 0) return null
           return (
             <section key={phase}>
-              <h3 className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">{phase}</h3>
+              <h3 className={cn("mb-1 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide", phaseTone(phase).text)}>
+                <span className={cn("size-2 rounded-full", phaseTone(phase).dot)} aria-hidden />
+                {phase}
+              </h3>
               <ul className="space-y-1">
                 {inPhase.map((artifact) => (
                   <li key={artifact.id} className={cn(artifact.superseded && "opacity-50")}>
-                    <Link href={link({ artifact: artifact.id })} className="block rounded border p-2 hover:bg-muted">
+                    <Link href={link({ artifact: artifact.id })} className={cn("block rounded border border-l-4 p-2 hover:bg-muted", phaseTone(phase).rule)}>
                       <div className="truncate font-medium">{artifact.title}</div>
                       <div className="text-xs text-muted-foreground">
                         {artifact.type ?? "stage summary"} · by {artifact.producer ?? "?"}

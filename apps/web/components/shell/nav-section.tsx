@@ -18,6 +18,7 @@ import {
   SidebarMenuSubButton,
   SidebarMenuSubItem,
 } from "@workspace/ui/components/sidebar"
+import { cn } from "@workspace/ui/lib/utils"
 import {
   ChevronRightIcon,
   GitPullRequestIcon,
@@ -52,11 +53,16 @@ function isActive(pathname: string, href: string): boolean {
   return href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`)
 }
 
-export function NavSection({ label, items }: { label?: string; items: NavItem[] }) {
+export function NavSection({ label, items, tone }: { label?: string; items: NavItem[]; tone?: "platform" }) {
   const pathname = usePathname()
   return (
     <SidebarGroup>
-      {label ? <SidebarGroupLabel>{label}</SidebarGroupLabel> : null}
+      {label ? (
+        <SidebarGroupLabel className={cn(tone === "platform" && "gap-1.5 font-semibold text-brand")}>
+          {tone === "platform" ? <span className="size-1.5 rounded-full bg-brand" aria-hidden /> : null}
+          {label}
+        </SidebarGroupLabel>
+      ) : null}
       <SidebarMenu>
         {items.map((item) => {
           const Icon = icons[item.icon]
@@ -68,7 +74,7 @@ export function NavSection({ label, items }: { label?: string; items: NavItem[] 
                   <Icon />
                   <span>{item.title}</span>
                 </SidebarMenuButton>
-                {item.badge ? <SidebarMenuBadge className="bg-amber-500 text-white">{item.badge}</SidebarMenuBadge> : null}
+                {item.badge ? <SidebarMenuBadge className="bg-gate font-semibold text-gate-foreground">{item.badge}</SidebarMenuBadge> : null}
               </SidebarMenuItem>
             )
           }

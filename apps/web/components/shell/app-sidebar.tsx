@@ -72,7 +72,7 @@ export function AppSidebar({
       <SidebarContent>
         <NavSection items={home} />
         <NavSection label="Space" items={space} />
-        {person.platformAdmin ? <NavSection label="Platform" items={platform} /> : null}
+        {person.platformAdmin ? <NavSection label="Platform" items={platform} tone="platform" /> : null}
       </SidebarContent>
       <SidebarFooter>
         <NavUser person={person} canSignOut={canSignOut} />
