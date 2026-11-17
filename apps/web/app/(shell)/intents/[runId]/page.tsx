@@ -1,0 +1,400 @@
+import Link from "next/link"
+import { notFound } from "next/navigation"
+import { cn } from "@workspace/ui/lib/utils"
+import { Live } from "@/components/session/live"
+import { NeedsApproval, StatusPill } from "@/components/shell/status"
+import { requireViewer, roleOn } from "@/lib/auth"
+import { gateLabel } from "@/lib/runs"
+import {
+  artifactsOf,
+  changesOf,
+  itemsOf,
+  sessionHeader,
+  stageDetail,
+  stagesOf,
+  streamOf,
+  timelineOf,
+  type StageRow,
+} from "@/lib/session"
+import { pool } from "@/lib/db"
+
+export const dynamic = "force-dynamic"
+
+type Search = Record<string, string | string[] | undefined>
+const one = (value: string | string[] | undefined) => (Array.isArray(value) ? value[0] : value)
+
+const tabs = [
+  { id: "products", label: "Work products" },
+  { id: "items", label: "Items" },
+  { id: "files", label: "Files" },
+  { id: "changes", label: "Changes" },
+  { id: "timeline", label: "Timeline" },
+] as const
+
+const stateTone: Record<string, string> = {
+  PENDING: "text-muted-foreground",
+  RUNNING: "text-sky-600",
+  AWAITING_APPROVAL: "text-amber-600",
+  REVISING: "text-amber-600",
+  SUCCEEDED: "text-emerald-600",
+  SKIPPED: "text-muted-foreground/60 line-through",
+  FAILED: "text-red-600",
+}
+
+/** The stage the stream follows: the selected one, else the one running or waiting, else the last that ran. */
+function followedStage(stages: StageRow[], selected: string | undefined): StageRow | undefined {
+  if (selected) return stages.find((stage) => stage.stageId === selected)
+  const live = stages.find((stage) => ["RUNNING", "AWAITING_APPROVAL", "REVISING", "FAILED"].includes(stage.status))
+  return live ?? [...stages].reverse().find((stage) => stage.status === "SUCCEEDED") ?? stages[0]
+}
+
+export default async function SessionPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ runId: string }>
+  searchParams: Promise<Search>
+}) {
+  const { runId } = await params
+  const search = await searchParams
+  const person = await requireViewer()
+  const header = await sessionHeader(runId)
+  if (!header) notFound()
+  // A non-member learns nothing about the run.
+  if (!(await roleOn(person, header.spaceId))) notFound()
+
+  const selectedStage = one(search.stage)
+  const tab = tabs.find((item) => item.id === one(search.tab))?.id ?? "products"
+  const { stages, phases } = await stagesOf(runId)
+  const ran = stages.filter((stage) => stage.status !== "SKIPPED")
+  const followed = followedStage(ran, selectedStage)
+  const stagePhase = new Map(stages.map((stage) => [stage.stageId, stage.phaseId]))
+  const [stream, detail, pendingGates] = await Promise.all([
+    followed ? streamOf(runId, followed.stageInstanceId) : Promise.resolve([]),
+    followed ? stageDetail(runId, followed.stageId) : Promise.resolve(null),
+    pool()
+      .query<{ gate_id: string }>("select gate_id from execution_gates where execution_id = $1 and status = 'PENDING'", [runId])
+      .then((result) => result.rows.map((row) => row.gate_id)),
+  ])
+  const link = (next: Record<string, string | undefined>) => {
+    const query = new URLSearchParams()
+    const merged = { stage: selectedStage, tab: tab === "products" ? undefined : tab, ...next }
+    for (const [key, value] of Object.entries(merged)) if (value) query.set(key, value)
+    const text = query.toString()
+    return text ? `/intents/${runId}?${text}` : `/intents/${runId}`
+  }
+  const realtimeUrl = process.env.NEXT_PUBLIC_CAIDLC_REALTIME_URL ?? null
+
+  return (
+    <main className="flex h-svh flex-col">
+      <header className="space-y-2 border-b px-5 py-3">
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <Link href="/work" className="text-muted-foreground hover:underline">
+            Work
+          </Link>
+          <span className="text-muted-foreground">/</span>
+          <h1 className="max-w-3xl truncate font-semibold" title={header.text}>
+            {header.title}
+          </h1>
+          {header.scopeId ? <span className="rounded border px-1.5 text-xs">{header.scopeId}</span> : null}
+          {header.cli ? (
+            <span className="text-xs text-muted-foreground">
+              {header.cli}
+              {header.model ? ` / ${header.model}` : ""}
+            </span>
+          ) : null}
+          {pendingGates.length > 0 ? <NeedsApproval /> : <StatusPill status={header.status} />}
+          <span className="ml-auto">
+            <Live runId={runId} realtimeUrl={realtimeUrl} />
+          </span>
+        </div>
+        <nav aria-label="Phases" className="flex flex-wrap items-center gap-1 text-xs">
+          {phases
+            .filter((phase) => phase.state !== "skipped")
+            .map((phase, index) => (
+              <span key={phase.phaseId} className="flex items-center gap-1">
+                {index > 0 ? <span className="text-muted-foreground">›</span> : null}
+                <span
+                  className={cn(
+                    "rounded-full border px-2 py-0.5",
+                    phase.state === "done" && "border-emerald-300 bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200",
+                    phase.state === "active" && "border-sky-300 bg-sky-50 font-medium text-sky-800 dark:bg-sky-950 dark:text-sky-200",
+                    phase.state === "pending" && "text-muted-foreground",
+                  )}
+                >
+                  {phase.label} {phase.done}/{phase.total}
+                </span>
+              </span>
+            ))}
+          <span className="ml-auto flex gap-1">
+            {["Session", "Graph", "Observability", "Audit"].map((view) => (
+              <span
+                key={view}
+                className={cn("rounded px-2 py-0.5", view === "Session" ? "bg-muted font-medium" : "text-muted-foreground/60")}
+                title={view === "Session" ? undefined : "Arrives with slices 9 and 22"}
+              >
+                {view}
+              </span>
+            ))}
+          </span>
+        </nav>
+      </header>
+
+      <div className="grid min-h-0 flex-1 grid-cols-[14rem_minmax(0,1fr)_minmax(0,26rem)]">
+        <aside className="overflow-y-auto border-r p-2 text-sm" aria-label="Stages">
+          <Link
+            href={link({ stage: undefined })}
+            className={cn("mb-2 block rounded px-2 py-1 text-xs", !selectedStage ? "bg-muted font-medium" : "text-muted-foreground")}
+          >
+            ● Follow run
+          </Link>
+          <ol className="space-y-0.5">
+            {stages
+              .filter((stage) => stage.status !== "SKIPPED")
+              .map((stage) => (
+                <li key={stage.stageInstanceId}>
+                  <Link
+                    href={link({ stage: stage.stageId })}
+                    className={cn(
+                      "flex items-center gap-2 rounded px-2 py-1 hover:bg-muted",
+                      followed?.stageId === stage.stageId && "bg-muted",
+                    )}
+                  >
+                    <code className={cn("text-xs", stateTone[stage.status])}>{stage.checkbox}</code>
+                    <span className="truncate">{stage.stageId}</span>
+                  </Link>
+                </li>
+              ))}
+          </ol>
+          <p className="mt-3 px-2 text-xs text-muted-foreground">
+            {stages.filter((stage) => stage.status === "SKIPPED").length} placements skipped by this scope
+          </p>
+        </aside>
+
+        <section className="flex min-h-0 flex-col" aria-label="Run">
+          <div className="flex items-center gap-2 border-b px-4 py-2 text-sm">
+            <span className="font-medium">{followed?.stageId ?? "No stage yet"}</span>
+            {followed ? <code className={cn("text-xs", stateTone[followed.status])}>{followed.checkbox}</code> : null}
+            {detail?.usage ? (
+              <span className="ml-auto text-xs text-muted-foreground">
+                {detail.usage.inputTokens.toLocaleString()} in · {detail.usage.outputTokens.toLocaleString()} out
+                {detail.usage.costUsd !== null ? ` · $${detail.usage.costUsd.toFixed(4)}` : ""}
+                {detail.durationMs !== null ? ` · ${(detail.durationMs / 1000).toFixed(0)}s` : ""}
+              </span>
+            ) : null}
+          </div>
+          <ol className="flex-1 space-y-2 overflow-y-auto p-4 text-sm">
+            {stream.length === 0 ? <li className="text-muted-foreground">No output recorded for this stage.</li> : null}
+            {stream.map((item, index) => (
+              <li key={index}>
+                {item.kind === "text" ? <p className="whitespace-pre-wrap">{item.text}</p> : null}
+                {item.kind === "tool" ? (
+                  <div className="flex min-w-0 items-baseline gap-2 rounded border bg-muted/40 px-2 py-1 font-mono text-xs">
+                    <span className="shrink-0 font-semibold">› {item.name}</span>
+                    <span className="min-w-0 truncate text-muted-foreground">{item.summary.replace(/\s+/g, " ").trim()}</span>
+                  </div>
+                ) : null}
+                {item.kind === "result" ? (
+                  <div className={cn("rounded border-l-4 p-3", item.ok ? "border-emerald-400 bg-emerald-50/50 dark:bg-emerald-950/30" : "border-red-400 bg-red-50/50")}>
+                    <div className="mb-1 text-xs font-medium text-muted-foreground">Result</div>
+                    <p className="whitespace-pre-wrap">{item.text}</p>
+                  </div>
+                ) : null}
+                {item.kind === "raw" ? <pre className="whitespace-pre-wrap font-mono text-xs text-muted-foreground">{item.text}</pre> : null}
+              </li>
+            ))}
+            {pendingGates.map((gateId) => (
+              <li key={gateId} className="rounded border border-amber-300 bg-amber-50 p-3 dark:bg-amber-950/40">
+                <div className="flex items-center gap-2">
+                  <NeedsApproval />
+                  <span className="font-medium">{gateLabel(gateId).kind}</span>
+                  {gateLabel(gateId).stageId ? <span className="text-muted-foreground">{gateLabel(gateId).stageId}</span> : null}
+                </div>
+                <p className="mt-2 text-xs text-muted-foreground">
+                  Answer from the worker for now: <code>answer {runId} &quot;…&quot;</code>. Gate cards with Approve and Request
+                  changes arrive with slice 10.
+                </p>
+              </li>
+            ))}
+          </ol>
+          {detail ? <StageFacts detail={detail} /> : null}
+        </section>
+
+        <aside className="flex min-h-0 flex-col border-l" aria-label="Workspace">
+          <nav className="flex flex-wrap gap-1 border-b p-2 text-xs">
+            {tabs.map((item) => (
+              <Link
+                key={item.id}
+                href={link({ tab: item.id === "products" ? undefined : item.id })}
+                className={cn("rounded px-2 py-1", tab === item.id ? "bg-muted font-medium" : "text-muted-foreground hover:bg-muted")}
+              >
+                {item.label}
+              </Link>
+            ))}
+          </nav>
+          <div className="min-h-0 flex-1 overflow-y-auto p-3 text-sm">
+            <Workspace tab={tab} runId={runId} stagePhase={stagePhase} selectedArtifact={one(search.artifact)} link={link} />
+          </div>
+        </aside>
+      </div>
+    </main>
+  )
+}
+
+function StageFacts({ detail }: { detail: NonNullable<Awaited<ReturnType<typeof stageDetail>>> }) {
+  return (
+    <div className="flex flex-wrap gap-x-6 gap-y-1 border-t px-4 py-2 text-xs text-muted-foreground">
+      <span>Attempt {detail.attempt ?? "-"}</span>
+      {detail.sensors.map((sensor) => (
+        <span key={sensor.sensorId}>
+          {sensor.sensorId}{" "}
+          <span
+            className={cn(
+              "font-medium",
+              sensor.verdict === "passed" ? "text-emerald-600" : sensor.verdict === "failed" ? "text-red-600" : "text-amber-600",
+            )}
+          >
+            {sensor.verdict === "passed" ? "PASS" : sensor.verdict === "failed" ? "FAIL" : "INCONCLUSIVE"}
+          </span>{" "}
+          ({sensor.severity})
+        </span>
+      ))}
+      {detail.commit ? (
+        <span>
+          commit {detail.commit.commit ? detail.commit.commit.slice(0, 8) : "none"}
+          {detail.commit.changes.length > 0 ? ` · ${detail.commit.changes.length} file(s)` : ""}
+        </span>
+      ) : null}
+      {detail.gates.map((gate) => (
+        <span key={gate.gateId}>
+          {gate.kind}: {gate.status === "ANSWERED" ? `answered "${gate.answer ?? ""}"` : "open"}
+        </span>
+      ))}
+    </div>
+  )
+}
+
+async function Workspace({
+  tab,
+  runId,
+  stagePhase,
+  selectedArtifact,
+  link,
+}: {
+  tab: (typeof tabs)[number]["id"]
+  runId: string
+  stagePhase: Map<string, string>
+  selectedArtifact: string | undefined
+  link: (next: Record<string, string | undefined>) => string
+}) {
+  if (tab === "products") {
+    const artifacts = await artifactsOf(runId, stagePhase)
+    const open = artifacts.find((artifact) => artifact.id === selectedArtifact)
+    if (open) {
+      return (
+        <article className="space-y-2">
+          <Link href={link({ artifact: undefined })} className="text-xs text-muted-foreground hover:underline">
+            ← Work products
+          </Link>
+          <h2 className="font-medium">{open.title}</h2>
+          <p className="text-xs text-muted-foreground">
+            {open.type ?? "stage summary"} · by {open.producer ?? "unknown stage"} · v{open.version}
+          </p>
+          <pre className="whitespace-pre-wrap rounded bg-muted/40 p-3 font-sans text-sm">{open.body}</pre>
+        </article>
+      )
+    }
+    const phases = ["initialization", "ideation", "inception", "construction", "operation"]
+    return (
+      <div className="space-y-4">
+        {artifacts.length === 0 ? <p className="text-muted-foreground">No work products yet.</p> : null}
+        {phases.map((phase) => {
+          const inPhase = artifacts.filter((artifact) => (artifact.phaseId ?? "initialization") === phase)
+          if (inPhase.length === 0) return null
+          return (
+            <section key={phase}>
+              <h3 className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">{phase}</h3>
+              <ul className="space-y-1">
+                {inPhase.map((artifact) => (
+                  <li key={artifact.id} className={cn(artifact.superseded && "opacity-50")}>
+                    <Link href={link({ artifact: artifact.id })} className="block rounded border p-2 hover:bg-muted">
+                      <div className="truncate font-medium">{artifact.title}</div>
+                      <div className="text-xs text-muted-foreground">
+                        {artifact.type ?? "stage summary"} · by {artifact.producer ?? "?"}
+                        {artifact.superseded ? " · superseded" : ""}
+                      </div>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )
+        })}
+      </div>
+    )
+  }
+  if (tab === "items") {
+    const items = await itemsOf(runId)
+    return items.length === 0 ? (
+      <p className="text-muted-foreground">No derived items. Items come from typed blocks in requirements, stories, and designs.</p>
+    ) : (
+      <ul className="space-y-1">
+        {items.map((item) => (
+          <li key={`${item.type}:${item.slug}`} className="flex gap-2">
+            <span className="rounded bg-muted px-1.5 text-xs">{item.type}</span>
+            <span>{item.title}</span>
+          </li>
+        ))}
+      </ul>
+    )
+  }
+  if (tab === "files" || tab === "changes") {
+    const changes = await changesOf(runId)
+    if (!changes) return <p className="text-muted-foreground">This run has no bound repository, so there is no branch to show.</p>
+    if (tab === "files") {
+      return (
+        <div className="space-y-2">
+          <p className="text-xs text-muted-foreground">
+            <code>{changes.branch}</code> against <code>{changes.base}</code>
+          </p>
+          {changes.files.length === 0 ? <p className="text-muted-foreground">No files changed yet.</p> : null}
+          <ul className="space-y-0.5 font-mono text-xs">
+            {changes.files.map((line) => (
+              <li key={line}>{line.replace("\t", "  ")}</li>
+            ))}
+          </ul>
+        </div>
+      )
+    }
+    return changes.diff ? (
+      <pre className="overflow-x-auto font-mono text-xs leading-relaxed">
+        {changes.diff.split("\n").map((line, index) => (
+          <div
+            key={index}
+            className={cn(
+              line.startsWith("+") && !line.startsWith("+++") && "bg-emerald-50 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200",
+              line.startsWith("-") && !line.startsWith("---") && "bg-red-50 text-red-900 dark:bg-red-950 dark:text-red-200",
+              line.startsWith("@@") && "text-sky-700",
+            )}
+          >
+            {line || " "}
+          </div>
+        ))}
+      </pre>
+    ) : (
+      <p className="text-muted-foreground">No changes yet.</p>
+    )
+  }
+  const timeline = await timelineOf(runId)
+  return (
+    <ol className="space-y-1 text-xs">
+      {timeline.map((entry) => (
+        <li key={entry.seq} className="flex gap-2">
+          <span className="tabular-nums text-muted-foreground">{entry.at.slice(11, 19)}</span>
+          <span className={cn("font-mono", entry.upstream ? "" : "text-muted-foreground")}>{entry.upstream ?? entry.type}</span>
+          <span className="truncate text-muted-foreground">{entry.detail}</span>
+        </li>
+      ))}
+    </ol>
+  )
+}

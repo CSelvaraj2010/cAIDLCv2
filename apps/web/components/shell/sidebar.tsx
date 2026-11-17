@@ -19,6 +19,7 @@ export function Sidebar(props: {
   currentSpaceId: string | undefined
   person: { email: string; name: string | null; platformAdmin: boolean }
   attention: number
+  canSignOut: boolean
 }) {
   const pathname = usePathname()
   const router = useRouter()
@@ -74,6 +75,11 @@ export function Sidebar(props: {
         <div className="truncate" title={props.person.email}>
           {props.person.name ?? props.person.email}
         </div>
+        {props.canSignOut ? (
+          <a href="/sign-out" className="mt-1 inline-block hover:underline">
+            Sign out
+          </a>
+        ) : null}
       </div>
     </aside>
   )
