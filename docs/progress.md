@@ -31,6 +31,7 @@ pnpm --filter @caidlc/worker dev learn <runId> <stageId> "<selections json>"
 pnpm --filter @caidlc/worker dev cancel <runId>
 pnpm --filter @caidlc/worker dev repo <absolute path to a local git repository> [baseBranch] [name]
 pnpm --filter @caidlc/worker dev mcp
+pnpm --filter @caidlc/realtime dev
 ```
 
 `serve` keeps one engine running and opens the control API on `127.0.0.1:4100` (`CAIDLC_WORKER_HOST`, `CAIDLC_WORKER_PORT`). It needs `CAIDLC_WORKER_TOKEN`, at least 32 characters. With `CAIDLC_WORKER_URL` and `CAIDLC_WORKER_TOKEN` set, `start`, `status`, `answer`, `learn`, and `cancel` call that running worker. Without them they run in their own process, as before. The routes are in `apps/worker/src/server.ts`.
