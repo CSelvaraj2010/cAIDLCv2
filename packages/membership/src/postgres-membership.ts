@@ -1,0 +1,151 @@
+import type { Pool } from "pg";
+import {
+  emailSchema,
+  memberSchema,
+  personSchema,
+  roleSchema,
+  type Member,
+  type MembershipStore,
+  type Person,
+  type Role,
+} from "@caidlc/core";
+import { membershipSchemaSql } from "./schema.js";
+
+type PersonRow = { id: string; email: string; name: string | null; platform_admin: boolean };
+type MemberRow = {
+  space_id: string;
+  email: string;
+  person_id: string | null;
+  role: string;
+  status: string;
+  invited_by: string | null;
+};
+
+const toPerson = (row: PersonRow): Person =>
+  personSchema.parse({ id: row.id, email: row.email, name: row.name, platformAdmin: row.platform_admin });
+
+const toMember = (row: MemberRow): Member =>
+  memberSchema.parse({
+    spaceId: row.space_id,
+    email: row.email,
+    personId: row.person_id,
+    role: row.role,
+    status: row.status,
+    invitedBy: row.invited_by,
+  });
+
+/** Members and people on Postgres. The member row is ours; the identity provider only proves who signed in. */
+export class PostgresMembership implements MembershipStore {
+  constructor(private readonly pool: Pool) {}
+
+  async migrate(): Promise<void> {
+    await this.pool.query(membershipSchemaSql);
+  }
+
+  async signIn(
+    input: { id: string; email: string; name: string | null },
+    bootstrap?: { email: string; spaceId: string },
+  ): Promise<Person> {
+    const email = emailSchema.parse(input.email);
+    const isBootstrap = bootstrap !== undefined && emailSchema.parse(bootstrap.email) === email;
+    const client = await this.pool.connect();
+    try {
+      await client.query("begin");
+      const person = await client.query<PersonRow>(
+        `insert into people (id, email, name, platform_admin)
+         values ($1, $2, $3, $4)
+         on conflict (id) do update
+           set email = excluded.email,
+               name = excluded.name,
+               platform_admin = people.platform_admin or excluded.platform_admin,
+               last_seen_at = now()
+         returning id, email, name, platform_admin`,
+        [input.id, email, input.name, isBootstrap],
+      );
+      // An invite is for an email; signing in with that email claims it.
+      await client.query(
+        `update space_members set person_id = $1, status = 'ACTIVE', updated_at = now()
+         where email = $2 and status = 'INVITED'`,
+        [input.id, email],
+      );
+      if (isBootstrap && bootstrap) {
+        await client.query(
+          `insert into space_members (space_id, email, person_id, role, status, invited_by)
+           values ($1, $2, $3, 'Owner', 'ACTIVE', null)
+           on conflict (space_id, email) do update
+             set person_id = excluded.person_id, role = 'Owner', status = 'ACTIVE', updated_at = now()`,
+          [bootstrap.spaceId, email, input.id],
+        );
+      }
+      await client.query("commit");
+      return toPerson(person.rows[0] as PersonRow);
+    } catch (error) {
+      await client.query("rollback").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async person(id: string): Promise<Person | undefined> {
+    const result = await this.pool.query<PersonRow>(
+      "select id, email, name, platform_admin from people where id = $1",
+      [id],
+    );
+    return result.rows[0] ? toPerson(result.rows[0]) : undefined;
+  }
+
+  async invite(input: { spaceId: string; email: string; role: Role; invitedBy: string }): Promise<Member> {
+    const email = emailSchema.parse(input.email);
+    const role = roleSchema.parse(input.role);
+    const known = await this.pool.query<{ id: string }>("select id from people where email = $1", [email]);
+    const personId = known.rows[0]?.id ?? null;
+    const result = await this.pool.query<MemberRow>(
+      `insert into space_members (space_id, email, person_id, role, status, invited_by)
+       values ($1, $2, $3, $4, $5, $6)
+       on conflict (space_id, email) do update set role = excluded.role, updated_at = now()
+       returning space_id, email, person_id, role, status, invited_by`,
+      [input.spaceId, email, personId, role, personId ? "ACTIVE" : "INVITED", input.invitedBy],
+    );
+    return toMember(result.rows[0] as MemberRow);
+  }
+
+  async role(spaceId: string, personId: string): Promise<Role | undefined> {
+    const result = await this.pool.query<{ role: string }>(
+      "select role from space_members where space_id = $1 and person_id = $2 and status = 'ACTIVE'",
+      [spaceId, personId],
+    );
+    const role = result.rows[0]?.role;
+    return role ? roleSchema.parse(role) : undefined;
+  }
+
+  async members(spaceId: string): Promise<Member[]> {
+    const result = await this.pool.query<MemberRow>(
+      `select space_id, email, person_id, role, status, invited_by from space_members
+       where space_id = $1
+       order by case role when 'Owner' then 0 when 'Admin' then 1 else 2 end, email`,
+      [spaceId],
+    );
+    return result.rows.map(toMember);
+  }
+
+  async spacesOf(personId: string): Promise<{ spaceId: string; role: Role }[]> {
+    const result = await this.pool.query<{ space_id: string; role: string }>(
+      "select space_id, role from space_members where person_id = $1 and status = 'ACTIVE'",
+      [personId],
+    );
+    return result.rows.map((row) => ({ spaceId: row.space_id, role: roleSchema.parse(row.role) }));
+  }
+
+  async remove(spaceId: string, email: string): Promise<void> {
+    const target = emailSchema.parse(email);
+    const owners = await this.pool.query<{ email: string }>(
+      "select email from space_members where space_id = $1 and role = 'Owner' and status = 'ACTIVE'",
+      [spaceId],
+    );
+    if (owners.rows.length === 1 && owners.rows[0]?.email === target) {
+      throw new Error("A space keeps at least one Owner");
+    }
+    await this.pool.query("delete from space_members where space_id = $1 and email = $2", [spaceId, target]);
+  }
+}

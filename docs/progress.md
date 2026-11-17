@@ -32,7 +32,10 @@ pnpm --filter @caidlc/worker dev cancel <runId>
 pnpm --filter @caidlc/worker dev repo <absolute path to a local git repository> [baseBranch] [name]
 pnpm --filter @caidlc/worker dev mcp
 pnpm --filter @caidlc/realtime dev
+pnpm --filter web dev
 ```
+
+The web app reads WorkOS settings from `apps/web/.env.local`: `WORKOS_CLIENT_ID`, `WORKOS_API_KEY`, `WORKOS_COOKIE_PASSWORD` (32+ characters), `NEXT_PUBLIC_WORKOS_REDIRECT_URI` (for example `http://localhost:3000/callback`), and `CAIDLC_BOOTSTRAP_ADMIN_EMAIL`. In the WorkOS dashboard, add that redirect URI and `http://localhost:3000/sign-in` as the initiate login URI. Without them every page shows `/setup`. `CAIDLC_AUTH=off` runs a local operator for development on one machine.
 
 `serve` keeps one engine running and opens the control API on `127.0.0.1:4100` (`CAIDLC_WORKER_HOST`, `CAIDLC_WORKER_PORT`). It needs `CAIDLC_WORKER_TOKEN`, at least 32 characters. With `CAIDLC_WORKER_URL` and `CAIDLC_WORKER_TOKEN` set, `start`, `status`, `answer`, `learn`, and `cancel` call that running worker. Without them they run in their own process, as before. The routes are in `apps/worker/src/server.ts`.
 
