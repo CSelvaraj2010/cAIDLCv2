@@ -34,13 +34,19 @@ const LOCAL_OPERATOR: Person = {
 
 let migrated: Promise<void> | undefined
 
-/** The membership store, migrated once per server process. */
+/**
+ * The membership store, migrated once per server process. A failed migration (say, Postgres was
+ * still starting) is forgotten so the next request tries again instead of failing forever.
+ */
 export async function membership(): Promise<PostgresMembership> {
   const store = new PostgresMembership(pool())
   migrated ??= (async () => {
     await new PostgresSpace(pool()).migrate()
     await store.migrate()
-  })()
+  })().catch((error: unknown) => {
+    migrated = undefined
+    throw error
+  })
   await migrated
   return store
 }
