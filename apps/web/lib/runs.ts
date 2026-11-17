@@ -168,20 +168,24 @@ export type AttentionItem = {
   gateId: string
   kind: string
   stageId: string | null
+  /** 0 for a stage's first run; 1 to 3 after change requests. */
+  revision: number
   since: string
 }
 
 /** What a gate is asking, in the words the UI uses. */
-export function gateLabel(gateId: string): { kind: string; stageId: string | null } {
-  if (gateId === "plan-approval") return { kind: "Plan approval", stageId: null }
-  if (gateId === "human-gate") return { kind: "Final approval", stageId: null }
-  const [prefix, stageId] = gateId.split(":") as [string, string | undefined]
+export function gateLabel(gateId: string): { kind: string; stageId: string | null; revision: number } {
+  const revision = Number(/#r(\d+)$/.exec(gateId)?.[1] ?? 0)
+  const base = gateId.replace(/#r\d+$/, "")
+  if (base === "plan-approval") return { kind: "Plan approval", stageId: null, revision }
+  if (base === "human-gate") return { kind: "Final approval", stageId: null, revision }
+  const [prefix, stageId] = base.split(":") as [string, string | undefined]
   const kinds: Record<string, string> = {
     approve: "Stage review",
     summary: "Summary confirmation",
     learning: "Keep that for next time?",
   }
-  return { kind: kinds[prefix] ?? "Question", stageId: stageId ?? null }
+  return { kind: kinds[prefix] ?? "Question", stageId: stageId ?? null, revision }
 }
 
 /** Every open gate and failed run across the viewer's spaces, oldest first: Mastra's "Needs attention". */

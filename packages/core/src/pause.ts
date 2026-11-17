@@ -1,3 +1,4 @@
+import { baseGateId, gateRevision } from "./gate-decision.js";
 import { learningEventName, learningGateId } from "./learning.js";
 
 export const pauseKinds = [
@@ -23,8 +24,18 @@ export type PauseState = {
 
 const stageIdPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
-/** Gate id and resume event for one pause. The five kinds do not share an event. */
-export function pauseSpec(kind: PauseKind, stageId?: string): PauseSpec {
+/**
+ * Gate id and resume event for one pause. The five kinds do not share an event.
+ * A revision after the first run of a stage gets its own gate and event (`#r1`, `#r2`, ...), so an
+ * earlier answer can never resume a later revision; revision 0 keeps the ids parked runs recorded.
+ */
+export function pauseSpec(kind: PauseKind, stageId?: string, revision = 0): PauseSpec {
+  const base = basePauseSpec(kind, stageId);
+  if (revision === 0 || (kind !== "summary-confirmation" && kind !== "stage-approval")) return base;
+  return { ...base, gateId: `${base.gateId}#r${revision}`, eventName: `${base.eventName}#r${revision}` };
+}
+
+function basePauseSpec(kind: PauseKind, stageId?: string): PauseSpec {
   if (kind === "plan-approval") {
     return { gateId: "plan-approval", eventName: "plan-approval-answered", kind };
   }
@@ -42,7 +53,14 @@ export function pauseSpec(kind: PauseKind, stageId?: string): PauseSpec {
 }
 
 /** The event that resumes this gate, and no other pause. */
-export function resumeTarget(gateId: string): PauseSpec {
+export function resumeTarget(revisionedGateId: string): PauseSpec {
+  const revision = gateRevision(revisionedGateId);
+  const gateId = baseGateId(revisionedGateId);
+  if (revision > 0) {
+    if (gateId.startsWith("summary:")) return pauseSpec("summary-confirmation", gateId.slice("summary:".length), revision);
+    if (gateId.startsWith("approve:")) return pauseSpec("stage-approval", gateId.slice("approve:".length), revision);
+    throw new Error(`Gate ${revisionedGateId} is not a pause`);
+  }
   if (gateId === "plan-approval") return pauseSpec("plan-approval");
   if (gateId === "human-gate") return pauseSpec("human-gate");
   if (gateId.startsWith("summary:")) return pauseSpec("summary-confirmation", gateId.slice("summary:".length));

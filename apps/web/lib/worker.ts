@@ -1,0 +1,52 @@
+import "server-only"
+
+/** What the worker reports about a run's open gate (apps/worker PendingPause). */
+export type GateView = {
+  gateId: string
+  kind: "plan-approval" | "summary-confirmation" | "stage-approval" | "learning" | "human-gate"
+  stageId?: string
+  revision: number
+  maxRevisions: number
+  options: ("approve" | "request-changes" | "accept-as-is" | "skip-to")[]
+  laterStages: string[]
+}
+
+export type GateAnswer = { decision: GateView["options"][number]; feedback?: string; skipTo?: string }
+
+export class WorkerUnavailable extends Error {}
+
+function settings(): { url: string; token: string } {
+  const url = process.env.CAIDLC_WORKER_URL
+  const token = process.env.CAIDLC_WORKER_TOKEN
+  if (!url || !token) throw new WorkerUnavailable("CAIDLC_WORKER_URL and CAIDLC_WORKER_TOKEN are not set for the web app")
+  return { url: url.replace(/\/+$/, ""), token }
+}
+
+async function call<T>(method: "GET" | "POST", route: string, body?: unknown): Promise<T> {
+  const { url, token } = settings()
+  let response: Response
+  try {
+    response = await fetch(`${url}/${route}`, {
+      method,
+      headers: { authorization: `Bearer ${token}`, ...(body ? { "content-type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+      cache: "no-store",
+      signal: AbortSignal.timeout(10_000),
+    })
+  } catch {
+    throw new WorkerUnavailable("The worker is not reachable. Start it with `worker serve`.")
+  }
+  const payload = (await response.json().catch(() => ({}))) as { error?: string }
+  if (!response.ok) throw new Error(payload.error ?? `The worker answered ${response.status}`)
+  return payload as T
+}
+
+/** The run's open gate and what it offers, or undefined when nothing is open. */
+export async function openGate(runId: string): Promise<GateView | undefined> {
+  const view = await call<{ pause?: GateView }>("GET", `intents/${encodeURIComponent(runId)}`)
+  return view.pause
+}
+
+export async function answerGate(runId: string, answer: GateAnswer): Promise<void> {
+  await call("POST", `intents/${encodeURIComponent(runId)}/answer`, answer)
+}

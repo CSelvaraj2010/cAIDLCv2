@@ -16,7 +16,10 @@ const usage = `Usage:
   pnpm --filter @caidlc/worker dev serve
   pnpm --filter @caidlc/worker dev start "the intent" [scopeId]
   pnpm --filter @caidlc/worker dev status <runId>
-  pnpm --filter @caidlc/worker dev answer <runId> "the answer"
+  pnpm --filter @caidlc/worker dev answer <runId> "the answer"            (approves)
+  pnpm --filter @caidlc/worker dev answer <runId> --changes "what to change"
+  pnpm --filter @caidlc/worker dev answer <runId> --accept-as-is ["note"]
+  pnpm --filter @caidlc/worker dev answer <runId> --skip-to <stageId> ["note"]
   pnpm --filter @caidlc/worker dev learn <runId> <stageId> "<selections json>"
   pnpm --filter @caidlc/worker dev cancel <runId>
   pnpm --filter @caidlc/worker dev repo <absolute path to a local git repository> [baseBranch] [name]
@@ -174,7 +177,7 @@ async function runLocal(worker: Worker, command: string, args: string[]): Promis
     return;
   }
   if (command === "answer") {
-    await answerPause(worker, runId, args[1]);
+    await answerPause(worker, runId, answerArgs(args.slice(1)));
   } else {
     await answerLearning(worker, runId, args[1], parseSelections(args[2]));
   }
@@ -212,7 +215,7 @@ async function runRemote(client: ControlClient, command: string, args: string[])
   }
   if (command === "answer") {
     if (!args[1]) throw new Error("answer requires the answer text");
-    await client.answer(runId, args[1]);
+    await client.answer(runId, answerArgs(args.slice(1)));
   } else {
     if (!args[1]) throw new Error("learn requires a stage id");
     await client.learn(runId, args[1], parseSelections(args[2]));
@@ -320,3 +323,12 @@ main().catch((error: unknown) => {
   console.error(error instanceof Error ? error.message : error);
   process.exitCode = 1;
 });
+
+/** `answer` arguments: free text approves; --changes, --accept-as-is and --skip-to make a decision. */
+function answerArgs(rest: string[]): string | { decision: string; feedback?: string; skipTo?: string } {
+  const [flag, first, second] = rest;
+  if (flag === "--changes") return { decision: "request-changes", feedback: first ?? "" };
+  if (flag === "--accept-as-is") return { decision: "accept-as-is", ...(first ? { feedback: first } : {}) };
+  if (flag === "--skip-to") return { decision: "skip-to", skipTo: first ?? "", ...(second ? { feedback: second } : {}) };
+  return flag ?? "";
+}

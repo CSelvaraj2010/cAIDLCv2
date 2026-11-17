@@ -1,0 +1,103 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { upstreamEvent } from "./audit.js";
+import { gateAnswerSchema } from "./event.js";
+import {
+  MAX_REVISIONS,
+  baseGateId,
+  decisionOf,
+  decisionText,
+  gateDecisionSchema,
+  gateOptions,
+  gateRevision,
+} from "./gate-decision.js";
+import { pauseSpec, resumeTarget } from "./pause.js";
+import { assembleStagePrompt } from "./stage-prompt.js";
+
+test("request-changes needs feedback and skip-to needs a stage", () => {
+  assert.equal(gateDecisionSchema.safeParse({ decision: "request-changes" }).success, false);
+  assert.equal(gateDecisionSchema.safeParse({ decision: "request-changes", feedback: "  " }).success, false);
+  assert.equal(gateDecisionSchema.safeParse({ decision: "request-changes", feedback: "Add tests" }).success, true);
+  assert.equal(gateDecisionSchema.safeParse({ decision: "skip-to" }).success, false);
+  assert.equal(gateDecisionSchema.safeParse({ decision: "skip-to", skipTo: "Not A Stage" }).success, false);
+  assert.equal(gateDecisionSchema.safeParse({ decision: "skip-to", skipTo: "build-and-test" }).success, true);
+  assert.equal(gateDecisionSchema.safeParse({ decision: "approve" }).success, true);
+});
+
+test("a free-text answer, as the CLI and older runs send, approves", () => {
+  const answer = gateAnswerSchema.parse({ text: "Approved. Proceed." });
+  assert.deepEqual(decisionOf(answer), { decision: "approve", feedback: undefined });
+  assert.equal(decisionOf(undefined).decision, "approve");
+  const structured = gateAnswerSchema.parse({ text: "x", decision: { decision: "request-changes", feedback: "Add tests" } });
+  assert.equal(decisionOf(structured).decision, "request-changes");
+});
+
+test("stage approval offers changes until the third revision, then accept-as-is", () => {
+  const later = ["code-generation", "build-and-test"];
+  assert.deepEqual(gateOptions({ kind: "stage-approval", revision: 0, laterStages: later }), ["approve", "request-changes", "skip-to"]);
+  assert.deepEqual(gateOptions({ kind: "stage-approval", revision: 1, laterStages: later }), [
+    "approve",
+    "request-changes",
+    "accept-as-is",
+    "skip-to",
+  ]);
+  assert.deepEqual(gateOptions({ kind: "stage-approval", revision: MAX_REVISIONS, laterStages: [] }), ["approve", "accept-as-is"]);
+  assert.deepEqual(gateOptions({ kind: "summary-confirmation", revision: 0, laterStages: later }), ["approve", "request-changes"]);
+  assert.deepEqual(gateOptions({ kind: "summary-confirmation", revision: MAX_REVISIONS, laterStages: later }), ["approve", "accept-as-is"]);
+  assert.deepEqual(gateOptions({ kind: "plan-approval", revision: 0, laterStages: later }), ["approve", "skip-to"]);
+  assert.deepEqual(gateOptions({ kind: "plan-approval", revision: 0, laterStages: ["only"] }), ["approve"]);
+});
+
+test("revision 0 keeps the gate ids parked runs recorded; later revisions get their own", () => {
+  assert.deepEqual(pauseSpec("stage-approval", "build-and-test"), pauseSpec("stage-approval", "build-and-test", 0));
+  assert.equal(pauseSpec("stage-approval", "build-and-test").gateId, "approve:build-and-test");
+  const second = pauseSpec("stage-approval", "build-and-test", 2);
+  assert.equal(second.gateId, "approve:build-and-test#r2");
+  assert.equal(second.eventName, "approve-answered:build-and-test#r2");
+  assert.deepEqual(resumeTarget(second.gateId), second);
+  assert.deepEqual(resumeTarget("summary:intent-capture#r1"), pauseSpec("summary-confirmation", "intent-capture", 1));
+  assert.equal(pauseSpec("plan-approval", undefined, 3).gateId, "plan-approval");
+  assert.equal(gateRevision(second.gateId), 2);
+  assert.equal(gateRevision("approve:build-and-test"), 0);
+  assert.equal(baseGateId(second.gateId), "approve:build-and-test");
+});
+
+test("decision text reads as the answer a person gave", () => {
+  assert.equal(decisionText({ decision: "approve" }), "Approved. Proceed.");
+  assert.equal(decisionText({ decision: "request-changes", feedback: "Add tests" }), "Changes requested: Add tests");
+  assert.equal(decisionText({ decision: "skip-to", skipTo: "build-and-test" }), "Skip to build-and-test.");
+  assert.equal(decisionText({ decision: "accept-as-is" }), "Accepted as-is.");
+});
+
+test("a change request is not reported upstream as an approval", () => {
+  assert.equal(upstreamEvent("pause-answered", { gateId: "approve:build-and-test", decision: "request-changes" }), null);
+  assert.equal(upstreamEvent("pause-answered", { gateId: "approve:build-and-test", decision: "approve" })?.name, "GATE_APPROVED");
+});
+
+test("a revision prompt quotes the feedback and asks to revise, not restart", () => {
+  const prompt = assembleStagePrompt({
+    stageId: "requirements-analysis",
+    scopeId: "bugfix",
+    intentText: "Fix slugify",
+    stageBody: "Do the analysis.",
+    leadAgent: null,
+    supportAgents: [],
+    rules: [],
+    revision: { number: 2, of: MAX_REVISIONS, feedback: "Cover unicode.\nList edge cases." },
+    planNotes: "Keep it small.",
+  });
+  assert.match(prompt, /## Revision 2 of 3/);
+  assert.match(prompt, /> Cover unicode\.\n> List edge cases\./);
+  assert.match(prompt, /do not start over/);
+  assert.match(prompt, /## Notes from plan approval\n\nKeep it small\./);
+  const first = assembleStagePrompt({
+    stageId: "requirements-analysis",
+    scopeId: "bugfix",
+    intentText: "Fix slugify",
+    stageBody: "Do the analysis.",
+    leadAgent: null,
+    supportAgents: [],
+    rules: [],
+  });
+  assert.doesNotMatch(first, /## Revision/);
+});
