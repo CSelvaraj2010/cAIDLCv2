@@ -1,4 +1,5 @@
 import { Sidebar } from "@/components/shell/sidebar"
+import { authMode } from "@/lib/auth"
 import { shellContext } from "@/lib/current-space"
 import { needsAttention } from "@/lib/runs"
 
@@ -14,6 +15,7 @@ export default async function ShellLayout({ children }: { children: React.ReactN
         currentSpaceId={space?.id}
         person={{ email: person.email, name: person.name, platformAdmin: person.platformAdmin }}
         attention={attention.gates.length + attention.failed.length}
+        canSignOut={authMode() === "workos"}
       />
       <div className="min-w-0 flex-1">{children}</div>
     </div>

@@ -1,0 +1,339 @@
+import "server-only"
+
+import { execFile } from "node:child_process"
+import { existsSync } from "node:fs"
+import { join } from "node:path"
+import { promisify } from "node:util"
+import { SYSTEM_WORKFLOW_ID, stageCheckbox, upstreamEvent, type StageStatus } from "@caidlc/core"
+import { catalog } from "@/lib/catalog"
+import { pool } from "@/lib/db"
+import { gateLabel, titleOf, type IntentStatus } from "@/lib/runs"
+
+const exec = promisify(execFile)
+
+export type SessionHeader = {
+  runId: string
+  spaceId: string
+  title: string
+  text: string
+  status: IntentStatus
+  rawStatus: string
+  scopeId: string | null
+  cli: string | null
+  model: string | null
+  startedAt: string
+}
+
+export type StageRow = {
+  stageInstanceId: string
+  stageId: string
+  phaseId: string
+  status: StageStatus
+  checkbox: string
+  attempt: number
+}
+
+export type PhaseChip = { phaseId: string; label: string; done: number; total: number; state: "done" | "active" | "pending" | "skipped" }
+
+export type StreamItem =
+  | { kind: "text"; text: string }
+  | { kind: "tool"; name: string; summary: string }
+  | { kind: "result"; text: string; ok: boolean }
+  | { kind: "raw"; text: string }
+
+export type Artifact = {
+  id: string
+  title: string
+  type: string | null
+  producer: string | null
+  phaseId: string | null
+  version: number
+  superseded: boolean
+  body: string
+}
+
+export type TimelineEntry = { seq: number; at: string; type: string; upstream: string | null; detail: string }
+
+export type StageDetail = {
+  stageId: string
+  status: StageStatus | null
+  attempt: number | null
+  durationMs: number | null
+  usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; costUsd: number | null } | null
+  sensors: { sensorId: string; verdict: string; severity: string }[]
+  gates: { gateId: string; kind: string; status: string; answer: string | null }[]
+  commit: { commit: string | null; changes: { status: string; path: string }[] } | null
+}
+
+const phaseLabels: Record<string, string> = {
+  initialization: "Initialization",
+  ideation: "Ideation",
+  inception: "Inception",
+  construction: "Construction",
+  operation: "Operation",
+}
+
+function intentStatus(status: string, pendingGate: boolean): IntentStatus {
+  if (status === "DRAFT" || status === "CREATED") return "Draft"
+  if (status === "SUCCEEDED") return "Completed"
+  if (status === "FAILED") return "Failed"
+  if (status === "CANCELLED") return "Cancelled"
+  if (status === "WAITING" || pendingGate) return "Waiting for input"
+  return "Running"
+}
+
+export async function sessionHeader(runId: string): Promise<SessionHeader | undefined> {
+  const result = await pool().query<{
+    id: string
+    space_id: string | null
+    status: string
+    scope_id: string | null
+    cli: string | null
+    model: string | null
+    started_at: Date
+    text: string | null
+    pending: boolean
+  }>(
+    `select x.id, x.space_id, x.status, x.scope_id, x.cli, x.model, x.started_at,
+       (select payload->>'text' from events e where e.session_id = x.intent_id and e.type = 'user' order by seq limit 1) as text,
+       exists (select 1 from execution_gates g where g.execution_id = x.id and g.status = 'PENDING') as pending
+     from executions x where x.id = $1`,
+    [runId],
+  )
+  const row = result.rows[0]
+  if (!row || !row.space_id) return undefined
+  return {
+    runId: row.id,
+    spaceId: row.space_id,
+    title: titleOf(row.text ?? ""),
+    text: row.text ?? "",
+    status: intentStatus(row.status, row.pending),
+    rawStatus: row.status,
+    scopeId: row.scope_id,
+    cli: row.cli,
+    model: row.model,
+    startedAt: row.started_at.toISOString(),
+  }
+}
+
+/** Stages in workflow order with their phase, and the phase chips for the pipeline bar. */
+export async function stagesOf(runId: string): Promise<{ stages: StageRow[]; phases: PhaseChip[] }> {
+  const store = catalog()
+  const pin = await store.latestPin("SYSTEM", SYSTEM_WORKFLOW_ID)
+  const composition = pin ? await store.getComposition(pin) : undefined
+  const phaseOrder = new Map((composition?.phases ?? []).map((phase) => [phase.phaseId, phase.position]))
+  const placement = new Map((composition?.placements ?? []).map((item) => [item.stageId, item]))
+  const result = await pool().query<{ stage_instance_id: string; stage_id: string; status: StageStatus; attempt: number }>(
+    "select stage_instance_id, stage_id, status, attempt from execution_stages where execution_id = $1",
+    [runId],
+  )
+  const stages = result.rows
+    .map((row) => ({
+      stageInstanceId: row.stage_instance_id,
+      stageId: row.stage_id,
+      phaseId: placement.get(row.stage_id)?.phaseId ?? "initialization",
+      status: row.status,
+      checkbox: stageCheckbox(row.status),
+      attempt: row.attempt,
+    }))
+    .sort((a, b) => {
+      const phase = (phaseOrder.get(a.phaseId) ?? 0) - (phaseOrder.get(b.phaseId) ?? 0)
+      return phase || (placement.get(a.stageId)?.position ?? 0) - (placement.get(b.stageId)?.position ?? 0)
+    })
+  const phases: PhaseChip[] = [...phaseOrder.keys()]
+    .sort((a, b) => (phaseOrder.get(a) ?? 0) - (phaseOrder.get(b) ?? 0))
+    .map((phaseId) => {
+      const inPhase = stages.filter((stage) => stage.phaseId === phaseId && stage.status !== "SKIPPED")
+      const done = inPhase.filter((stage) => stage.status === "SUCCEEDED").length
+      const busy = inPhase.some((stage) => ["RUNNING", "AWAITING_APPROVAL", "REVISING", "FAILED"].includes(stage.status))
+      const state: PhaseChip["state"] =
+        inPhase.length === 0 ? "skipped" : done === inPhase.length ? "done" : busy || done > 0 ? "active" : "pending"
+      return { phaseId, label: phaseLabels[phaseId] ?? phaseId, done, total: inPhase.length, state }
+    })
+  return { stages, phases }
+}
+
+/** Turns one CLI's JSON event lines into what the stream shows. Unknown lines show raw. */
+export function streamItems(lines: string[]): StreamItem[] {
+  const items: StreamItem[] = []
+  for (const line of lines) {
+    let event: Record<string, unknown>
+    try {
+      event = JSON.parse(line) as Record<string, unknown>
+    } catch {
+      if (line.trim()) items.push({ kind: "raw", text: line })
+      continue
+    }
+    if (event.type === "assistant") {
+      const content = (event.message as { content?: unknown[] } | undefined)?.content ?? []
+      for (const block of content as Record<string, unknown>[]) {
+        if (block.type === "text" && typeof block.text === "string" && block.text.trim()) {
+          items.push({ kind: "text", text: block.text })
+        }
+        if (block.type === "tool_use") {
+          const input = block.input as Record<string, unknown> | undefined
+          const summary =
+            typeof input?.command === "string"
+              ? input.command
+              : typeof input?.file_path === "string"
+                ? input.file_path
+                : JSON.stringify(input ?? {}).slice(0, 160)
+          items.push({ kind: "tool", name: String(block.name ?? "tool").replace(/^mcp__caidlc__/, ""), summary })
+        }
+      }
+    } else if (event.type === "result") {
+      items.push({ kind: "result", text: String(event.result ?? ""), ok: event.is_error !== true })
+    } else if (event.type === "item.completed") {
+      const item = event.item as Record<string, unknown> | undefined
+      if (item?.type === "agent_message" && typeof item.text === "string") items.push({ kind: "text", text: item.text })
+      if (item?.type === "command_execution") items.push({ kind: "tool", name: "shell", summary: String(item.command ?? "") })
+    } else if (event.type === "text") {
+      const part = event.part as { text?: unknown } | undefined
+      if (typeof part?.text === "string") items.push({ kind: "text", text: part.text })
+    } else if (event.type === "tool_use") {
+      const part = event.part as { tool?: unknown } | undefined
+      items.push({ kind: "tool", name: String(part?.tool ?? "tool"), summary: "" })
+    }
+  }
+  return items
+}
+
+/** The stream for one stage: its recorded output lines, parsed. */
+export async function streamOf(runId: string, stageInstanceId: string): Promise<StreamItem[]> {
+  const result = await pool().query<{ body: string }>(
+    "select body from execution_outputs where execution_id = $1 and stage_instance_id = $2 order by seq",
+    [runId, stageInstanceId],
+  )
+  return streamItems(result.rows.map((row) => row.body))
+}
+
+export async function artifactsOf(runId: string, stagePhase: Map<string, string>): Promise<Artifact[]> {
+  const result = await pool().query<{
+    id: string
+    artifact_type: string | null
+    stage: string
+    title: string | null
+    version: number
+    superseded_at: Date | null
+    stage_instance_id: string | null
+    body: string
+  }>(
+    `select id, artifact_type, stage, title, version, superseded_at, stage_instance_id, body
+     from artifacts where execution_id = $1 order by created_at`,
+    [runId],
+  )
+  return result.rows.map((row) => {
+    const producer = row.stage_instance_id?.split(":").pop() ?? null
+    return {
+      id: String(row.id),
+      title: row.title ?? (row.artifact_type ? row.stage : `${row.stage} summary`),
+      type: row.artifact_type,
+      producer,
+      phaseId: producer ? (stagePhase.get(producer) ?? null) : null,
+      version: row.version,
+      superseded: row.superseded_at !== null,
+      body: row.body,
+    }
+  })
+}
+
+export async function itemsOf(runId: string): Promise<{ type: string; title: string; slug: string }[]> {
+  const result = await pool().query<{ item_type: string; title: string | null; label: string | null; slug: string }>(
+    `select gi.item_type, gi.title, gi.label, gi.slug from graph_items gi
+     join artifacts a on a.id::text = gi.artifact_id::text
+     where a.execution_id = $1 and gi.superseded_at is null order by gi.item_type, gi.ordinal`,
+    [runId],
+  )
+  return result.rows.map((row) => ({ type: row.item_type, title: row.title ?? row.label ?? row.slug, slug: row.slug }))
+}
+
+function eventDetail(type: string, payload: Record<string, unknown>): string {
+  if (payload.stageId) return String(payload.stageId)
+  if (payload.phase) return String(payload.phase)
+  if (payload.gateId) return gateLabel(String(payload.gateId)).kind
+  if (payload.branch) return String(payload.branch)
+  if (type === "sensor-verdict") return `${String(payload.sensorId)} ${String(payload.verdict)}`
+  return ""
+}
+
+export async function timelineOf(runId: string): Promise<TimelineEntry[]> {
+  const result = await pool().query<{ seq: number; at: Date; type: string; payload: Record<string, unknown> }>(
+    "select seq, at, type, payload from execution_events where execution_id = $1 order by seq",
+    [runId],
+  )
+  return result.rows.map((row) => ({
+    seq: Number(row.seq),
+    at: row.at.toISOString(),
+    type: row.type,
+    upstream: upstreamEvent(row.type, row.payload)?.name ?? null,
+    detail: eventDetail(row.type, row.payload ?? {}),
+  }))
+}
+
+export async function stageDetail(runId: string, stageId: string): Promise<StageDetail> {
+  const stageInstanceId = `${runId}:${stageId}`
+  const [stage, metric, events, sensors, gates] = await Promise.all([
+    pool().query<{ status: StageStatus; attempt: number }>(
+      "select status, attempt from execution_stages where execution_id = $1 and stage_instance_id = $2",
+      [runId, stageInstanceId],
+    ),
+    pool().query<{ value: number }>(
+      "select value from execution_metrics where execution_id = $1 and metric_id = $2",
+      [runId, `duration:${stageId}`],
+    ),
+    pool().query<{ type: string; payload: Record<string, unknown> }>(
+      "select type, payload from execution_events where execution_id = $1 and type in ('stage-usage', 'stage-committed') and payload->>'stageId' = $2 order by seq",
+      [runId, stageId],
+    ),
+    pool().query<{ sensor_id: string; verdict: string; severity: string }>(
+      "select sensor_id, verdict, severity from execution_sensors where execution_id = $1 and stage_instance_id = $2 order by sensor_id",
+      [runId, stageInstanceId],
+    ),
+    pool().query<{ gate_id: string; status: string; answer: string | null }>(
+      "select gate_id, status, answer from execution_gates where execution_id = $1 and stage_instance_id = $2",
+      [runId, stageInstanceId],
+    ),
+  ])
+  const usage = events.rows.find((row) => row.type === "stage-usage")?.payload.usage as StageDetail["usage"] | undefined
+  const committed = events.rows.find((row) => row.type === "stage-committed")?.payload
+  return {
+    stageId,
+    status: stage.rows[0]?.status ?? null,
+    attempt: stage.rows[0]?.attempt ?? null,
+    durationMs: metric.rows[0] ? Number(metric.rows[0].value) : null,
+    usage: usage ?? null,
+    sensors: sensors.rows.map((row) => ({ sensorId: row.sensor_id, verdict: row.verdict, severity: row.severity })),
+    gates: gates.rows.map((row) => ({ gateId: row.gate_id, kind: gateLabel(row.gate_id).kind, status: row.status, answer: row.answer })),
+    commit: committed
+      ? { commit: (committed.commit as string | null) ?? null, changes: (committed.changes as { status: string; path: string }[]) ?? [] }
+      : null,
+  }
+}
+
+/** Files the run changed, and the diff, read from the bound repository on the server. */
+export async function changesOf(runId: string): Promise<{ branch: string; base: string; files: string[]; diff: string } | null> {
+  const opened = await pool().query<{ payload: { branch: string; base: string } }>(
+    "select payload from execution_events where execution_id = $1 and type = 'branch-opened' order by seq limit 1",
+    [runId],
+  )
+  const branch = opened.rows[0]?.payload
+  if (!branch) return null
+  const run = await pool().query<{ url: string }>(
+    "select r.url from executions x join space_repositories r on r.space_id = x.space_id where x.id = $1",
+    [runId],
+  )
+  const url = run.rows[0]?.url
+  if (!url) return { branch: branch.branch, base: branch.base, files: [], diff: "" }
+  // A bound repository may be bare or a working copy.
+  const remote = existsSync(join(url, ".git")) ? join(url, ".git") : url
+  const git = async (args: string[]) =>
+    (await exec("git", ["-c", "safe.directory=*", "--git-dir", remote, ...args], { maxBuffer: 8 * 1024 * 1024, windowsHide: true })).stdout
+  try {
+    const range = `${branch.base}...${branch.branch}`
+    const files = (await git(["diff", "--name-status", range])).split(/\r?\n/).filter(Boolean)
+    const diff = await git(["diff", "--no-color", range])
+    return { branch: branch.branch, base: branch.base, files, diff: diff.length > 200_000 ? `${diff.slice(0, 200_000)}\n… diff truncated` : diff }
+  } catch {
+    return { branch: branch.branch, base: branch.base, files: [], diff: "" }
+  }
+}
