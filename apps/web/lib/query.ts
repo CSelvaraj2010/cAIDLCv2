@@ -1,3 +1,6 @@
+/** The Composer lives under Workflows in the shell. */
+export const WORKFLOWS_PATH = "/workflows"
+
 export function modelQuery(model: {
   scopeId: string
   view: "composition" | "library"
@@ -29,5 +32,5 @@ export function withQuery(query: string, changes: Record<string, string | null>)
     }
   }
   const text = next.toString()
-  return text.length === 0 ? "/" : `/?${text}`
+  return text.length === 0 ? WORKFLOWS_PATH : `${WORKFLOWS_PATH}?${text}`
 }

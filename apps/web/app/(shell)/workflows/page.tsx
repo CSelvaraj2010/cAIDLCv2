@@ -1,5 +1,6 @@
 import { membershipLabel } from "@caidlc/core"
 import Link from "next/link"
+import { redirect } from "next/navigation"
 import { FolderIcon } from "lucide-react"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
@@ -338,7 +339,8 @@ function Ready({ model }: { model: ComposerModel }) {
 }
 
 export default async function Page({ searchParams }: { searchParams: Promise<Search> }) {
-  await requireViewer()
+  const viewerPerson = await requireViewer()
+  if (!viewerPerson.platformAdmin) redirect("/")
   const params = await searchParams
   const result = await loadComposer(params)
   return (
