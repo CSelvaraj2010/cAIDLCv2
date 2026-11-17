@@ -46,4 +46,6 @@ export interface Sandbox {
     onLine?: (line: string) => void,
   ): Promise<string>;
   destroy(id: string): Promise<void>;
+  /** The workspace's path on the worker host, where host-side git prepares and commits the checkout. */
+  hostWorkspace(id: string): Promise<string>;
 }

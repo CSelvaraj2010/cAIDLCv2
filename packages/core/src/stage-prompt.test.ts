@@ -73,8 +73,8 @@ test("the prompt holds the intent, the output protocol, personas without front m
     "# AI-DLC stage: requirements-analysis",
     "## Intent\n\nFix the login 500",
     "## How to work",
-    "`unit: <id> <title>`",
     "`<<<`",
+    "`unit: <id> <title>`",
     "## Lead agent: aidlc-product-agent\n\n# Product Agent",
     "## Support agent: aidlc-architect-agent",
     "## Rules (org): aidlc-org\n\n# Org rules",
@@ -87,4 +87,23 @@ test("the prompt holds the intent, the output protocol, personas without front m
     at = found;
   }
   assert.doesNotMatch(prompt, /name: aidlc-product-agent/, "persona front matter is stripped");
+});
+
+test("with a bound repository the prompt names the checkout and drops the file-block protocol", () => {
+  const base = {
+    stageId: "code-generation",
+    scopeId: "bugfix",
+    intentText: "Fix the login 500",
+    stageBody: "# Code Generation\n",
+    leadAgent: null,
+    supportAgents: [],
+    rules: [],
+  };
+  const withRepo = assembleStagePrompt({ ...base, repository: { name: "app", branch: "aidlc/fix-the-login-500-abc123" } });
+  assert.match(withRepo, /checkout of the app repository on branch aidlc\/fix-the-login-500-abc123/);
+  assert.match(withRepo, /Do not run git commands/);
+  assert.doesNotMatch(withRepo, /`<<<`/);
+  const without = assembleStagePrompt(base);
+  assert.match(without, /There is no repository checkout/);
+  assert.match(without, /`<<<`/);
 });

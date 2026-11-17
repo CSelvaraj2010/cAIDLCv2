@@ -4,6 +4,13 @@ import {
   artifactEventPayloadSchema,
   artifactWriteSchema,
   assembleStagePrompt,
+  branchChanges,
+  checkpoint,
+  checkpointMessage,
+  intentBranch,
+  prepareCheckout,
+  remoteBranchHead,
+  REPO_DIR,
   assertHonoredSettings,
   cliEgress,
   cliIdSchema,
@@ -248,6 +255,44 @@ export function createIntentWorkflow(
         }
       });
 
+      const branch = await step.run("open-branch", async () => {
+        const binding = await spaces.repository(input.spaceId);
+        if (!binding) return null;
+        const name = intentBranch(input.text, runId);
+        await execution.appendEvent(runId, "branch-opened", {
+          repository: binding.name,
+          base: binding.baseBranch,
+          branch: name,
+        });
+        return { repository: binding.name, url: binding.url, base: binding.baseBranch, name };
+      });
+
+      /** Commits what a stage left in its checkout and pushes the intent branch. */
+      const commitStage = async (
+        stageInstanceId: string,
+        stageId: string,
+        sandboxId: string,
+        outcome: "succeeded" | "failed",
+        summary?: string,
+      ) => {
+        if (!branch) return null;
+        const workspace = await stage.sandbox.hostWorkspace(sandboxId);
+        const saved = await checkpoint({
+          dir: path.join(workspace, REPO_DIR),
+          branch: branch.name,
+          message: checkpointMessage({ stageId, executionId: runId, outcome, ...(summary ? { summary } : {}) }),
+        });
+        await execution.appendEvent(runId, "stage-committed", {
+          stageInstanceId,
+          stageId,
+          outcome,
+          branch: branch.name,
+          commit: saved.commit,
+          changes: saved.changes,
+        });
+        return saved;
+      };
+
       const failClosed = async (stageInstanceId: string, stageId: string, error: unknown): Promise<void> => {
         await execution.putStage({
           executionId: runId,
@@ -267,6 +312,13 @@ export function createIntentWorkflow(
         sandboxId: string,
         error: unknown,
       ): Promise<void> => {
+        // The sample commits after every stage exit, failure included. A stage that failed before
+        // its checkout existed has nothing to commit.
+        try {
+          await commitStage(stageInstanceId, stageId, sandboxId, "failed");
+        } catch {
+          // Keep the original failure.
+        }
         await stage.sandbox.destroy(sandboxId);
         await failClosed(stageInstanceId, stageId, error);
       };
@@ -359,6 +411,22 @@ export function createIntentWorkflow(
           return stage.sandbox.provision(stage.resources, { ...stage.policy, allowedDomains: [...cliEgress[cli]] });
         });
 
+        await step.run(`checkout:${stageId}`, async () => {
+          if (!branch) return null;
+          try {
+            const workspace = await stage.sandbox.hostWorkspace(provisioned.id);
+            return await prepareCheckout({
+              remote: branch.url,
+              base: branch.base,
+              branch: branch.name,
+              dir: path.join(workspace, REPO_DIR),
+            });
+          } catch (error) {
+            await failStage(stageInstanceId, stageId, provisioned.id, error);
+            throw error;
+          }
+        });
+
         await step.run(`place-stage:${stageId}`, async () => {
           try {
             const body = await catalog.getBlock({
@@ -383,7 +451,8 @@ export function createIntentWorkflow(
             const header = stageHeader(body);
             const lead = header.leadAgent ? await load("agent", header.leadAgent) : undefined;
             const support: { id: string; version: number; body: string }[] = [];
-            for (const id of header.supportAgents) {
+            // The scope's collaborators flag decides whether support agents join; off means lead agent only.
+            for (const id of ceremony.collaborators ? header.supportAgents : []) {
               const agent = await load("agent", id);
               if (agent) support.push(agent);
             }
@@ -400,6 +469,7 @@ export function createIntentWorkflow(
               leadAgent: lead ?? null,
               supportAgents: support,
               rules,
+              repository: branch ? { name: branch.repository, branch: branch.name } : null,
             });
             await stage.sandbox.writeFile(provisioned.id, PROMPT_FILE, prompt);
             return {
@@ -483,6 +553,17 @@ export function createIntentWorkflow(
           }
         });
         const output = executed.output;
+
+        await step.run(`commit:${stageId}`, async () => {
+          if (!branch) return null;
+          try {
+            const saved = await commitStage(stageInstanceId, stageId, provisioned.id, "succeeded", output);
+            return saved ? { commit: saved.commit, files: saved.changes.length } : null;
+          } catch (error) {
+            await failStage(stageInstanceId, stageId, provisioned.id, error);
+            throw error;
+          }
+        });
 
         await step.run(`record-usage:${stageId}`, async () => {
           const event = await execution.appendEvent(runId, "stage-usage", {
@@ -795,44 +876,66 @@ export function createIntentWorkflow(
       }
 
       await step.run("deliver", async () => {
-        const header = await execution.get(runId);
-        const strategy = header?.settings?.prStrategy ?? "intent-pr";
-        const units: { id: string; title: string; files: { path: string; body: string }[] }[] = [];
-        for (const item of noted) {
-          for (const unit of item.units) {
-            const existing = units.find((candidate) => candidate.id === unit.id);
-            if (!existing) {
-              units.push({
-                id: unit.id,
-                title: unit.title,
-                files: unit.files.map((file) => ({ path: file.path, body: file.body })),
-              });
-              continue;
+        try {
+          const header = await execution.get(runId);
+          const strategy = header?.settings?.prStrategy ?? "intent-pr";
+          const units: { id: string; title: string; files: { path: string; body: string }[] }[] = [];
+          for (const item of noted) {
+            for (const unit of item.units) {
+              const existing = units.find((candidate) => candidate.id === unit.id);
+              if (!existing) {
+                units.push({
+                  id: unit.id,
+                  title: unit.title,
+                  files: unit.files.map((file) => ({ path: file.path, body: file.body })),
+                });
+                continue;
+              }
+              existing.files.push(...unit.files.map((file) => ({ path: file.path, body: file.body })));
             }
-            existing.files.push(...unit.files.map((file) => ({ path: file.path, body: file.body })));
           }
+          const environments = noted.flatMap((item) => item.environments);
+          const root = path.join(tmpdir(), "caidlc-delivery", runId);
+          const record = await openRecordedDelivery({
+            work: path.join(root, "work"),
+            remote: path.join(root, "remote"),
+            strategy,
+            units,
+            environments,
+          });
+          if (branch) {
+            const head = await remoteBranchHead(branch.url, branch.name);
+            const files = head
+              ? await branchChanges({
+                  remote: branch.url,
+                  base: branch.base,
+                  branch: branch.name,
+                  scratch: path.join(root, "branch.git"),
+                })
+              : [];
+            record.branch = { repository: branch.repository, name: branch.name, base: branch.base, head, files };
+          }
+          await execution.recordDelivery(runId, record);
+          await execution.appendEvent(runId, "delivery-recorded", {
+            branch: record.branch?.name ?? null,
+            units: record.units.length,
+            pullRequests: record.pullRequests.length,
+            files: record.files.length,
+            environments: record.environments.length,
+          });
+          return {
+            units: record.units.length,
+            pullRequests: record.pullRequests.length,
+            environments: record.environments.length,
+          };
+        } catch (error) {
+          // A delivery failure fails the run, as a stage failure does, so the record does not stay RUNNING.
+          await execution.setStatus(runId, "FAILED");
+          await execution.appendEvent(runId, "delivery-failed", {
+            message: error instanceof Error ? error.message : "delivery failed",
+          });
+          throw error;
         }
-        const environments = noted.flatMap((item) => item.environments);
-        const root = path.join(tmpdir(), "caidlc-delivery", runId);
-        const record = await openRecordedDelivery({
-          work: path.join(root, "work"),
-          remote: path.join(root, "remote"),
-          strategy,
-          units,
-          environments,
-        });
-        await execution.recordDelivery(runId, record);
-        await execution.appendEvent(runId, "delivery-recorded", {
-          units: record.units.length,
-          pullRequests: record.pullRequests.length,
-          files: record.files.length,
-          environments: record.environments.length,
-        });
-        return {
-          units: record.units.length,
-          pullRequests: record.pullRequests.length,
-          environments: record.environments.length,
-        };
       });
 
       await step.run("record-lanes", async () => {

@@ -10,4 +10,12 @@ create table if not exists spaces (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+create table if not exists space_repositories (
+  space_id uuid primary key references spaces (id),
+  name text not null,
+  url text not null,
+  base_branch text not null,
+  updated_at timestamptz not null default now()
+);
 `;

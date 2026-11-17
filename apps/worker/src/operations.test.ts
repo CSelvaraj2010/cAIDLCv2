@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import path from "node:path";
 import { test } from "node:test";
 import { defaultRuntimeSettings, type ExecutionHeader, type GateState } from "@caidlc/core";
 import type { WorkflowRun } from "pg-workflows";
 import {
   answerLearning,
+  bindRepository,
   answerPause,
   cancelRun,
   describeRun,
@@ -31,6 +33,7 @@ function fakeDeps(options: {
     cancelled: [] as string[],
     status: [] as string[],
     events: [] as { type: string; payload: unknown }[],
+    bound: [] as { spaceId: string; name: string; url: string; baseBranch: string }[],
   };
   let executionStatus: ExecutionHeader["status"] | "missing" = options.execution ?? "WAITING";
   const deps: OperationDeps = {
@@ -88,7 +91,14 @@ function fakeDeps(options: {
       },
     },
     session: { create: async () => SESSION },
-    space: { ensureDefault: async () => ({ id: SPACE }) },
+    space: {
+      ensureDefault: async () => ({ id: SPACE }),
+      bindRepository: async (spaceId, binding) => {
+        calls.bound.push({ spaceId, ...binding });
+        return binding;
+      },
+      repository: async () => undefined,
+    },
   };
   return { deps, calls };
 }
@@ -200,4 +210,20 @@ test("cancel refuses a running or succeeded run and is a no-op on a cancelled on
   const cancelled = fakeDeps({ execution: "CANCELLED", run: "cancelled" });
   await cancelRun(cancelled.deps, RUN);
   assert.deepEqual(cancelled.calls.status, []);
+});
+
+test("binding a repository validates the path and base branch and names it from the folder", async () => {
+  const { deps, calls } = fakeDeps();
+  const repo = path.resolve("/work/shop-api");
+  const bound = await bindRepository(deps, { url: repo }, async (_url, branch) => branch === "main");
+  assert.deepEqual(bound, { name: "shop-api", url: repo, baseBranch: "main" });
+  assert.deepEqual(calls.bound, [{ spaceId: SPACE, name: "shop-api", url: repo, baseBranch: "main" }]);
+  await refusal(bindRepository(deps, { url: repo, baseBranch: "develop" }, async () => false), 400);
+  await refusal(bindRepository(deps, { url: "https://github.com/acme/shop-api.git" }, async () => true), 400);
+  await refusal(
+    bindRepository(deps, { url: repo }, async () => {
+      throw new Error("not a repo");
+    }),
+    400,
+  );
 });

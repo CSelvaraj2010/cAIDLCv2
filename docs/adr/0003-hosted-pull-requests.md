@@ -12,6 +12,8 @@ The collaborative AI-DLC sample owns git in the engine. It works on an intent br
 - Each opened pull request still records one `PR` integration wait.
 - Credentials stay on the host. A GitHub App installation token, or an Azure DevOps service principal or PAT, is read by the worker at delivery time. The Sandbox, the Harness, and MCP never receive them, and they are not written to the session, the execution, or the workflow timeline.
 
+Slice 3 (2026-11-16) built the engine-owned branch and per-stage commits on a local remote first: `packages/core/src/engine-git.ts`. The hosted providers here push that same branch.
+
 ## Consequences
 
 - The branch name follows the sample: `aidlc/<intent-slug>` for `intent-pr`, and `aidlc/<intent-slug>--unit-<slug>` for `pr-per-unit`.

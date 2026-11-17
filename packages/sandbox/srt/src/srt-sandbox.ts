@@ -53,6 +53,13 @@ export class SrtSandbox implements Sandbox {
     return runWrapped(wrapped, env);
   }
 
+  async hostWorkspace(id: string): Promise<string> {
+    if (this.activeId !== id || !this.workspace) {
+      throw new Error(`Unknown srt sandbox ${id}`);
+    }
+    return this.workspace;
+  }
+
   async destroy(id: string): Promise<void> {
     if (this.activeId !== id) {
       throw new Error(`Unknown srt sandbox ${id}`);

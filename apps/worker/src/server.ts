@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
   answerLearning,
+  bindRepository,
   answerPause,
   cancelRun,
   describeRun,
@@ -22,6 +23,7 @@ const RUN_ID = /^[A-Za-z0-9_-]{1,128}$/;
  * POST /intents/:runId/answer       { text }               -> 202
  * POST /intents/:runId/learn        { stageId, selections } -> 202
  * POST /intents/:runId/cancel                               -> 200
+ * PUT  /repository                  { url, baseBranch?, name? } -> 200 binding
  */
 export function createControlServer(options: { deps: OperationDeps; token: string }): Server {
   if (options.token.length < 32) {
@@ -56,6 +58,11 @@ async function handle(
   }
   const parts = url.pathname.split("/").filter((part) => part.length > 0);
   try {
+    if (parts.length === 1 && parts[0] === "repository" && method === "PUT") {
+      const body = await readJson(request);
+      send(response, 200, await bindRepository(deps, { url: body.url, baseBranch: body.baseBranch, name: body.name }));
+      return;
+    }
     if (parts[0] !== "intents") {
       send(response, 404, { error: "Not found" });
       return;

@@ -9,7 +9,7 @@ import { PostgresExecution } from "@caidlc/execution";
 import { serveGraphServer } from "@caidlc/mcp";
 import { ControlClient } from "./client.js";
 import { compose, openRecords, type Worker } from "./compose.js";
-import { answerLearning, answerPause, cancelRun, describeRun, startIntent } from "./operations.js";
+import { answerLearning, answerPause, bindRepository, cancelRun, describeRun, startIntent } from "./operations.js";
 import { createControlServer } from "./server.js";
 
 const usage = `Usage:
@@ -19,6 +19,7 @@ const usage = `Usage:
   pnpm --filter @caidlc/worker dev answer <runId> "the answer"
   pnpm --filter @caidlc/worker dev learn <runId> <stageId> "<selections json>"
   pnpm --filter @caidlc/worker dev cancel <runId>
+  pnpm --filter @caidlc/worker dev repo <absolute path to a local git repository> [baseBranch] [name]
   pnpm --filter @caidlc/worker dev mcp
 
 serve keeps one engine running and opens the control API on CAIDLC_WORKER_HOST:CAIDLC_WORKER_PORT
@@ -28,7 +29,7 @@ that running worker. Without them they run in this process and read DATABASE_URL
 mcp reads DATABASE_URL, CAIDLC_INTENT_ID, CAIDLC_EXECUTION_ID, and CAIDLC_STAGE_INSTANCE_ID.
 CAIDLC_MCP_ROLE is reader or author.`;
 
-const clientCommands = new Set(["start", "status", "answer", "learn", "cancel"]);
+const clientCommands = new Set(["start", "status", "answer", "learn", "cancel", "repo"]);
 
 function loadEnvFile(): void {
   const envPath = resolve(dirname(fileURLToPath(import.meta.url)), "../../../.env");
@@ -146,6 +147,10 @@ async function serve(databaseUrl: string): Promise<void> {
 }
 
 async function runLocal(worker: Worker, command: string, args: string[]): Promise<void> {
+  if (command === "repo") {
+    console.log(JSON.stringify(await bindRepository(worker, { url: args[0], baseBranch: args[1], name: args[2] })));
+    return;
+  }
   if (command === "start") {
     const started = await startIntent(worker, { text: args[0], scopeId: args[1] });
     const settled = await waitForStatus(worker, started.runId, ["paused", "failed", "completed"], 20 * 60 * 1000);
@@ -178,6 +183,10 @@ async function runLocal(worker: Worker, command: string, args: string[]): Promis
 }
 
 async function runRemote(client: ControlClient, command: string, args: string[]): Promise<void> {
+  if (command === "repo") {
+    console.log(JSON.stringify(await client.bindRepository(args[0] ?? "", args[1], args[2])));
+    return;
+  }
   if (command === "start") {
     if (!args[0]) throw new Error("start requires the intent text");
     const started = await client.start(args[0], args[1]);

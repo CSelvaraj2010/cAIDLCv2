@@ -29,6 +29,7 @@ pnpm --filter @caidlc/worker dev status <runId>
 pnpm --filter @caidlc/worker dev answer <runId> "the answer"
 pnpm --filter @caidlc/worker dev learn <runId> <stageId> "<selections json>"
 pnpm --filter @caidlc/worker dev cancel <runId>
+pnpm --filter @caidlc/worker dev repo <absolute path to a local git repository> [baseBranch] [name]
 pnpm --filter @caidlc/worker dev mcp
 ```
 

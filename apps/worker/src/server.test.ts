@@ -48,7 +48,11 @@ const deps: OperationDeps = {
   },
   memory: { learningCandidates: async () => [] },
   session: { create: async () => SESSION },
-  space: { ensureDefault: async () => ({ id: SPACE }) },
+  space: {
+    ensureDefault: async () => ({ id: SPACE }),
+    bindRepository: async (_spaceId, binding) => binding,
+    repository: async () => undefined,
+  },
 };
 
 const server = createControlServer({ deps, token: TOKEN });

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { unitDependencies } from "./lane.js";
 import { trackersFromOutput } from "./wait.js";
+import { branchRecordSchema } from "./repository.js";
 import { prStrategySchema, type PrStrategy } from "./space.js";
 
 const unitIdSchema = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
@@ -39,6 +40,8 @@ export const deliveryRecordSchema = z.object({
   pullRequests: z.array(pullRequestPlanSchema),
   files: z.array(tracedFileSchema),
   environments: z.array(environmentRecordSchema),
+  /** The engine's intent branch when the space has a bound repository. */
+  branch: branchRecordSchema.nullable().optional(),
 });
 
 export type DeliveryRecord = z.infer<typeof deliveryRecordSchema>;
