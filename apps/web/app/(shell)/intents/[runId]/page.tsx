@@ -18,6 +18,9 @@ import {
 } from "@/lib/session"
 import { pool } from "@/lib/db"
 import { phaseTone } from "@/lib/phase"
+import { graphOf, observabilityOf } from "@/lib/observe"
+import { GraphView } from "@/components/session/graph-view"
+import { ObservabilityView } from "@/components/session/observability-view"
 
 export const dynamic = "force-dynamic"
 
@@ -66,6 +69,7 @@ export default async function SessionPage({
 
   const selectedStage = one(search.stage)
   const tab = tabs.find((item) => item.id === one(search.tab))?.id ?? "products"
+  const view = (["graph", "observability"] as const).find((item) => item === one(search.view)) ?? "session"
   const { stages, phases } = await stagesOf(runId)
   const ran = stages.filter((stage) => stage.status !== "SKIPPED")
   const followed = followedStage(ran, selectedStage)
@@ -79,7 +83,7 @@ export default async function SessionPage({
   ])
   const link = (next: Record<string, string | undefined>) => {
     const query = new URLSearchParams()
-    const merged = { stage: selectedStage, tab: tab === "products" ? undefined : tab, ...next }
+    const merged = { view: view === "session" ? undefined : view, stage: selectedStage, tab: tab === "products" ? undefined : tab, ...next }
     for (const [key, value] of Object.entries(merged)) if (value) query.set(key, value)
     const text = query.toString()
     return text ? `/intents/${runId}?${text}` : `/intents/${runId}`
@@ -133,19 +137,34 @@ export default async function SessionPage({
               </span>
             ))}
           <span className="ml-auto flex gap-1">
-            {["Session", "Graph", "Observability", "Audit"].map((view) => (
-              <span
-                key={view}
-                className={cn("rounded px-2 py-0.5", view === "Session" ? "bg-muted font-medium" : "text-muted-foreground/60")}
-                title={view === "Session" ? undefined : "Arrives with slices 9 and 22"}
+            {(
+              [
+                { id: "session", label: "Session" },
+                { id: "graph", label: "Graph" },
+                { id: "observability", label: "Observability" },
+              ] as const
+            ).map((item) => (
+              <Link
+                key={item.id}
+                href={link({ view: item.id === "session" ? undefined : item.id, artifact: undefined })}
+                aria-current={view === item.id ? "page" : undefined}
+                className={cn("rounded px-2 py-0.5", view === item.id ? "bg-muted font-medium" : "text-muted-foreground hover:bg-muted")}
               >
-                {view}
-              </span>
+                {item.label}
+              </Link>
             ))}
+            <span className="rounded px-2 py-0.5 text-muted-foreground/50" title="Arrives with slice 22">
+              Audit
+            </span>
           </span>
         </nav>
       </header>
 
+      {view === "graph" ? (
+        <GraphView {...await graphOf(runId, stagePhase)} selected={one(search.artifact)} href={(next) => link({ view: "graph", ...next })} />
+      ) : view === "observability" ? (
+        <ObservabilityView data={await observabilityOf(runId)} stagePhase={stagePhase} />
+      ) : (
       <div className="grid min-h-0 flex-1 grid-cols-[14rem_minmax(0,1fr)_minmax(0,26rem)]">
         <aside className="overflow-y-auto border-r p-2 text-sm" aria-label="Stages">
           <Link
@@ -259,6 +278,7 @@ export default async function SessionPage({
           </div>
         </aside>
       </div>
+      )}
     </main>
   )
 }
