@@ -6,7 +6,7 @@ cAIDLCv2 signs people in with WorkOS AuthKit (`docs/adr/0002-collaboration-on-po
 
 1. Sign in at dashboard.workos.com and pick the environment with the switcher at the top left. Staging keys start `sk_test_`; Production keys start `sk_live_`. Each environment has its own keys and its own redirects.
 2. **Authentication:** turn on AuthKit and at least one sign-in method (email and password, Google, or Microsoft).
-3. **Redirects:**
+3. **Applications → your application → Redirects tab.** Redirect URIs belong to an application, and each environment has its own. Make sure it is the application whose client ID is in `WORKOS_CLIENT_ID` (an environment can hold several applications, each with its own client ID):
 
 | Setting | Local development value |
 | --- | --- |
@@ -17,7 +17,9 @@ cAIDLCv2 signs people in with WorkOS AuthKit (`docs/adr/0002-collaboration-on-po
 
    The redirect URI must match `NEXT_PUBLIC_WORKOS_REDIRECT_URI` exactly: same port, `localhost` rather than `127.0.0.1`, no trailing slash. Plain `http://localhost` is allowed in Staging only.
 
-4. **API Keys:** copy the API key (`sk_…`) and the client ID (`client_…`).
+4. **API Keys:** copy the API key (`sk_…`) and that application's client ID (`client_…`).
+
+Type each value exactly, or paste it without the sentence around it: a URI saved as `http://localhost:3000/callback.` with a trailing period does not match.
 
 ## 2. `apps/web/.env.local`
 
@@ -65,7 +67,7 @@ pnpm --filter @caidlc/realtime dev
 | Symptom | Cause |
 | --- | --- |
 | Every page redirects to `/setup` | A `WORKOS_*` variable is missing from `apps/web/.env.local`, or the app was not restarted after editing it |
-| WorkOS reports an invalid redirect URI | The dashboard's Redirect URI does not exactly match `NEXT_PUBLIC_WORKOS_REDIRECT_URI`, or it was added in the other environment |
+| WorkOS reports an invalid redirect URI | The application's Redirect URI does not exactly match `NEXT_PUBLIC_WORKOS_REDIRECT_URI`. Read the error page's "Did you mean" line: it shows the registered value, and a stray trailing `.` or `/` is the usual cause. Also check it was added to the application and environment that own `WORKOS_CLIENT_ID` |
 | Signed in but "not a member of this space" | The email is not the bootstrap email and has not been invited |
 | Sign out fails | The Sign-out redirect is not set in the dashboard |
 | The intent page says "Not live" | The realtime server is not running, or `CAIDLC_REALTIME_SECRET` differs between the two files |
