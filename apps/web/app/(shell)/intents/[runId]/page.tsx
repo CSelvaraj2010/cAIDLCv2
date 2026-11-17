@@ -86,7 +86,7 @@ export default async function SessionPage({
   const realtimeUrl = process.env.NEXT_PUBLIC_CAIDLC_REALTIME_URL ?? null
 
   return (
-    <main className="flex h-svh flex-col">
+    <main className="flex h-[calc(100svh-3rem)] flex-col">
       <header className="space-y-2 border-b px-5 py-3">
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <Link href="/work" className="text-muted-foreground hover:underline">

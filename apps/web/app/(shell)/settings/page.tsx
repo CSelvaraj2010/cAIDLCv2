@@ -8,7 +8,7 @@ export default async function SettingsPage() {
   const { space, person } = await shellContext()
   const tabs = [
     { label: "General", note: "park release, parallelism, pull-request strategy" },
-    { label: "Members", href: "/members" },
+    { label: "Members", href: "/settings/members" },
     { label: "Agent", note: "CLI, model, credentials" },
     { label: "Environment", note: "published toolchains" },
     { label: "Source Control", note: "repository binding (the worker's repo command for now)" },
@@ -32,7 +32,7 @@ export default async function SettingsPage() {
         ))}
       </ul>
       {person.platformAdmin ? (
-        <p className="text-muted-foreground">Platform settings (Users, Agents, Environments, Source Control, Trackers) arrive with slice 31.</p>
+        <p className="text-muted-foreground">Platform settings (Users, Agents, Environments, Source Control, Trackers) arrive with slice 31, under <Link href="/platform/settings" className="underline">Platform settings</Link>.</p>
       ) : null}
     </main>
   )
