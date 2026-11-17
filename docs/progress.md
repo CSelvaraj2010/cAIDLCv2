@@ -14,6 +14,8 @@ Milestone 0 makes a stage do real work: the worker daemon and control API, a rea
 
 The UI is a Mastra Factory-style shell: Overview, Work, Review, Intake, Workflows, and Settings, with a session view per intent. Every Collaborative AI-DLC UI feature keeps its label and has a place in that shell. The UI design section of the same doc holds the feature preservation matrix. Check a screen against that matrix before calling it done.
 
+Slice 9b, added at the user's request before slice 9's views, moved the shell onto shadcn's sidebar-07 block and split navigation in two: the Space group (tenant: Work, Review, Intake, Space settings) and the Platform group (platform admins: Workflows, Platform settings, under `/platform`). New screens go in one group or the other.
+
 The reassessment found that a stage cannot yet do real work on a repository. The `claude` command is the loop in `packages/sandbox/docker/image/harness.mjs`: at most 8 turns, 2,048 output tokens a turn, and the first 4,000 characters of the stage body. It is not Claude Code. The workspace holds only `stage.md`, with no repository checkout. The stage image installs the Anthropic SDK, an MCP client, and undici, so `codex exec` and `opencode run` have no binary to run. That was confirmed on 2026-11-16 in a `caidlc-stage:local` container with no network: `codex`, `opencode`, `claude`, and `git` are not found, and both commands exit 127. The Landed lines in `docs/features.md` now say so. Slice 2a replaced that loop with the real CLIs, an assembled prompt, streamed output, and token and cost capture. The repository checkout is slice 2b.
 
 A slice that changes a workflow step ships with a version guard. Do not resume a run that parked before it.

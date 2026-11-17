@@ -1,5 +1,5 @@
 /** The Composer lives under Workflows in the shell. */
-export const WORKFLOWS_PATH = "/workflows"
+export const WORKFLOWS_PATH = "/platform/workflows"
 
 export function modelQuery(model: {
   scopeId: string
