@@ -1,7 +1,9 @@
 import Link from "next/link"
 import { NeedsApproval, StatusPill } from "@/components/shell/status"
 import { shellContext } from "@/lib/current-space"
-import { intentsOf, needsAttention } from "@/lib/runs"
+import { intentsOf, needsAttention, type IntentCard } from "@/lib/runs"
+import { PHASES, phaseKey, phaseTone } from "@/lib/phase"
+import { cn } from "@workspace/ui/lib/utils"
 
 export const dynamic = "force-dynamic"
 
@@ -32,7 +34,7 @@ export default async function OverviewPage() {
         ) : (
           <ul className="divide-y rounded-md border">
             {attention.gates.map((item) => (
-              <li key={`${item.runId}:${item.gateId}`} className="flex flex-wrap items-center gap-3 p-3 text-sm">
+              <li key={`${item.runId}:${item.gateId}`} className="flex flex-wrap items-center gap-3 border-l-4 border-l-gate p-3 text-sm">
                 <NeedsApproval />
                 <Link href={`/intents/${item.runId}`} className="font-medium hover:underline">
                   {item.title}
@@ -45,7 +47,7 @@ export default async function OverviewPage() {
               </li>
             ))}
             {attention.failed.map((card) => (
-              <li key={card.runId} className="flex flex-wrap items-center gap-3 p-3 text-sm">
+              <li key={card.runId} className="flex flex-wrap items-center gap-3 border-l-4 border-l-destructive p-3 text-sm">
                 <StatusPill status="Failed" />
                 <Link href={`/intents/${card.runId}`} className="font-medium hover:underline">
                   {card.title}
@@ -72,6 +74,7 @@ export default async function OverviewPage() {
                     {intents.length} intent{intents.length === 1 ? "" : "s"} · {space.role}
                   </span>
                 </div>
+                <PhaseStrip intents={intents} />
                 {card ? (
                   <div className="mt-2 flex items-center gap-2">
                     <StatusPill status={card.status} />
@@ -88,5 +91,30 @@ export default async function OverviewPage() {
         </ul>
       </section>
     </main>
+  )
+}
+
+/** Where a space's intents sit in the AI-DLC lifecycle: one segment per phase, sized by count. */
+function PhaseStrip({ intents }: { intents: IntentCard[] }) {
+  const counts = PHASES.map((phase) => ({ phase, count: intents.filter((card) => phaseKey(card.column) === phase).length }))
+  const total = counts.reduce((sum, entry) => sum + entry.count, 0)
+  const completed = intents.filter((card) => card.column === "Completed").length
+  return (
+    <div className="mt-3 space-y-1.5">
+      <div className="flex h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden>
+        {counts.map(({ phase, count }) =>
+          count > 0 ? <div key={phase} className={phaseTone(phase).bar} style={{ width: `${(count / total) * 100}%` }} /> : null,
+        )}
+      </div>
+      <ul className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+        {counts.map(({ phase, count }) => (
+          <li key={phase} className={cn("flex items-center gap-1 capitalize", count > 0 && phaseTone(phase).text)}>
+            <span className={cn("size-1.5 rounded-full", count > 0 ? phaseTone(phase).dot : "bg-muted-foreground/30")} aria-hidden />
+            {phase} {count}
+          </li>
+        ))}
+        {completed > 0 ? <li className="ml-auto">✓ {completed} completed</li> : null}
+      </ul>
+    </div>
   )
 }

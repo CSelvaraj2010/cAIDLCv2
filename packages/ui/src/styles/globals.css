@@ -8,6 +8,15 @@
 @source "../**/*.{ts,tsx}";
 
 @theme inline {
+    --color-phase-initialization: var(--phase-initialization);
+    --color-phase-ideation: var(--phase-ideation);
+    --color-phase-inception: var(--phase-inception);
+    --color-phase-construction: var(--phase-construction);
+    --color-phase-operation: var(--phase-operation);
+    --color-gate: var(--gate);
+    --color-gate-foreground: var(--gate-foreground);
+    --color-brand: var(--brand);
+    --color-brand-foreground: var(--brand-foreground);
     --font-heading: var(--font-sans);
     --color-sidebar-ring: var(--sidebar-ring);
     --color-sidebar-border: var(--sidebar-border);
@@ -51,6 +60,17 @@
 }
 
 :root {
+    /* AI-DLC hierarchy: one hue per phase, in methodology order (cool to warm-green), */
+    /* amber reserved for gates (a human decision), red for failure. */
+    --phase-initialization: oklch(0.55 0.04 255);
+    --phase-ideation: oklch(0.56 0.2 300);
+    --phase-inception: oklch(0.56 0.17 255);
+    --phase-construction: oklch(0.58 0.12 195);
+    --phase-operation: oklch(0.6 0.16 145);
+    --gate: oklch(0.75 0.16 70);
+    --gate-foreground: oklch(0.28 0.07 60);
+    --brand: oklch(0.45 0.2 275);
+    --brand-foreground: oklch(0.985 0 0);
     --background: oklch(1 0 0);
     --foreground: oklch(0.145 0 0);
     --card: oklch(1 0 0);
@@ -77,7 +97,7 @@
     --radius: 0;
     --sidebar: oklch(0.985 0 0);
     --sidebar-foreground: oklch(0.145 0 0);
-    --sidebar-primary: oklch(0.205 0 0);
+    --sidebar-primary: oklch(0.45 0.2 275);
     --sidebar-primary-foreground: oklch(0.985 0 0);
     --sidebar-accent: oklch(0.97 0 0);
     --sidebar-accent-foreground: oklch(0.205 0 0);
@@ -86,6 +106,15 @@
 }
 
 .dark {
+    --phase-initialization: oklch(0.7 0.04 255);
+    --phase-ideation: oklch(0.72 0.16 300);
+    --phase-inception: oklch(0.72 0.14 255);
+    --phase-construction: oklch(0.75 0.11 195);
+    --phase-operation: oklch(0.76 0.15 145);
+    --gate: oklch(0.8 0.15 75);
+    --gate-foreground: oklch(0.22 0.05 60);
+    --brand: oklch(0.65 0.18 275);
+    --brand-foreground: oklch(0.145 0 0);
     --background: oklch(0.145 0 0);
     --foreground: oklch(0.985 0 0);
     --card: oklch(0.205 0 0);

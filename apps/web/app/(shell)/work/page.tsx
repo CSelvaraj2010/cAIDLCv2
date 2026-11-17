@@ -10,6 +10,8 @@ import {
 import { NeedsApproval, Progress, StatusPill } from "@/components/shell/status"
 import { shellContext } from "@/lib/current-space"
 import { columns, intentsOf, type IntentCard } from "@/lib/runs"
+import { phaseKey, phaseTone } from "@/lib/phase"
+import { cn } from "@workspace/ui/lib/utils"
 
 export const dynamic = "force-dynamic"
 
@@ -81,17 +83,31 @@ function Board({ cards }: { cards: IntentCard[] }) {
     <div className="flex gap-3 overflow-x-auto pb-2">
       {shown.map((column) => {
         const inColumn = cards.filter((card) => card.column === column)
+        const tone = phaseTone(column)
+        const isPhase = phaseKey(column) !== undefined
         return (
           <section key={column} className="flex min-w-44 flex-1 basis-0 flex-col gap-2" aria-label={column}>
-            <h2 className="flex items-baseline justify-between px-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-              {column}
-              <span className="tabular-nums">{inColumn.length}</span>
+            <h2
+              className={cn(
+                "flex items-center justify-between border-t-2 px-1 pt-2 text-xs font-semibold uppercase tracking-wide",
+                tone.top,
+                isPhase ? tone.text : "text-muted-foreground",
+              )}
+            >
+              <span className="flex items-center gap-1.5">
+                <span className={cn("size-2 rounded-full", tone.dot)} aria-hidden />
+                {column}
+              </span>
+              <span className="rounded-full bg-muted px-1.5 tabular-nums text-muted-foreground">{inColumn.length}</span>
             </h2>
             {inColumn.map((card) => (
               <Link
                 key={card.runId}
                 href={`/intents/${card.runId}`}
-                className="space-y-2 rounded-md border bg-card p-3 text-sm shadow-sm hover:border-foreground/30"
+                className={cn(
+                  "space-y-2 rounded-md border border-l-4 bg-card p-3 text-sm shadow-sm transition-colors hover:bg-muted/40",
+                  card.needsApproval ? "border-l-gate" : card.status === "Failed" ? "border-l-destructive" : tone.rule,
+                )}
               >
                 <div className="font-medium leading-snug">{card.title}</div>
                 <div className="flex flex-wrap gap-1 text-xs text-muted-foreground">
@@ -99,7 +115,7 @@ function Board({ cards }: { cards: IntentCard[] }) {
                   {card.cli ? <span>· {card.cli}</span> : null}
                   {card.currentStage ? <span>· {card.currentStage}</span> : null}
                 </div>
-                <Progress done={card.done} total={card.total} />
+                <Progress done={card.done} total={card.total} phase={card.column} />
                 <div>{card.needsApproval ? <NeedsApproval /> : <StatusPill status={card.status} />}</div>
               </Link>
             ))}
@@ -132,7 +148,12 @@ function List({ cards }: { cards: IntentCard[] }) {
               </Link>
             </TableCell>
             <TableCell>{card.needsApproval ? <NeedsApproval /> : <StatusPill status={card.status} />}</TableCell>
-            <TableCell>{card.column}</TableCell>
+            <TableCell>
+              <span className={cn("inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs", phaseTone(card.column).soft)}>
+                <span className={cn("size-1.5 rounded-full", phaseTone(card.column).dot)} aria-hidden />
+                {card.column}
+              </span>
+            </TableCell>
             <TableCell>{card.currentStage ?? "-"}</TableCell>
             <TableCell>{card.scopeId ?? "-"}</TableCell>
             <TableCell className="tabular-nums text-muted-foreground">{card.updatedAt.slice(0, 16).replace("T", " ")}</TableCell>
