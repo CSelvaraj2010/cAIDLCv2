@@ -18,6 +18,9 @@ type Tone = {
   rule: string
   /** A top rule for columns and section headers. */
   top: string
+  /** SVG fill and stroke, for the Graph view. */
+  fill: string
+  stroke: string
 }
 
 const tones: Record<PhaseKey, Tone> = {
@@ -28,6 +31,8 @@ const tones: Record<PhaseKey, Tone> = {
     bar: "bg-phase-initialization",
     rule: "border-l-phase-initialization",
     top: "border-t-phase-initialization",
+    fill: "fill-phase-initialization",
+    stroke: "stroke-phase-initialization",
   },
   ideation: {
     dot: "bg-phase-ideation",
@@ -36,6 +41,8 @@ const tones: Record<PhaseKey, Tone> = {
     bar: "bg-phase-ideation",
     rule: "border-l-phase-ideation",
     top: "border-t-phase-ideation",
+    fill: "fill-phase-ideation",
+    stroke: "stroke-phase-ideation",
   },
   inception: {
     dot: "bg-phase-inception",
@@ -44,6 +51,8 @@ const tones: Record<PhaseKey, Tone> = {
     bar: "bg-phase-inception",
     rule: "border-l-phase-inception",
     top: "border-t-phase-inception",
+    fill: "fill-phase-inception",
+    stroke: "stroke-phase-inception",
   },
   construction: {
     dot: "bg-phase-construction",
@@ -52,6 +61,8 @@ const tones: Record<PhaseKey, Tone> = {
     bar: "bg-phase-construction",
     rule: "border-l-phase-construction",
     top: "border-t-phase-construction",
+    fill: "fill-phase-construction",
+    stroke: "stroke-phase-construction",
   },
   operation: {
     dot: "bg-phase-operation",
@@ -60,6 +71,8 @@ const tones: Record<PhaseKey, Tone> = {
     bar: "bg-phase-operation",
     rule: "border-l-phase-operation",
     top: "border-t-phase-operation",
+    fill: "fill-phase-operation",
+    stroke: "stroke-phase-operation",
   },
 }
 
@@ -71,6 +84,8 @@ const neutral: Tone = {
   bar: "bg-muted-foreground/50",
   rule: "border-l-border",
   top: "border-t-border",
+  fill: "fill-muted-foreground/40",
+  stroke: "stroke-border",
 }
 
 /** "Construction", "construction" and "aidlc-phase-construction" all name the same phase. */
