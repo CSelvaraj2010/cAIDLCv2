@@ -95,7 +95,7 @@ export async function compose(databaseUrl: string) {
             knowledge,
             memory,
             scope,
-            role: "author",
+            role: scope.role ?? "author",
             token,
           });
           try {

@@ -10,6 +10,7 @@ import {
   changesOf,
   itemsOf,
   sessionHeader,
+  reviewsOf,
   stageDetail,
   stagesOf,
   streamOf,
@@ -19,6 +20,7 @@ import {
 import { pool } from "@/lib/db"
 import { roleAllows } from "@caidlc/core"
 import { GateCard } from "@/components/session/gate-card"
+import { ReviewCard } from "@/components/session/review-card"
 import { openGate, WorkerUnavailable, type GateView } from "@/lib/worker"
 import { phaseTone } from "@/lib/phase"
 import { graphOf, observabilityOf } from "@/lib/observe"
@@ -91,6 +93,12 @@ export default async function SessionPage({
       [runId],
     )
     .then((result) => result.rows)
+  const reviews = followed ? (await reviewsOf(runId)).filter((item) => item.stageInstanceId === followed.stageInstanceId) : []
+  const latestReview = reviews.at(-1)
+  const suggestedFeedback =
+    latestReview && latestReview.verdict === "NOT-READY"
+      ? latestReview.findings.map((finding) => `- ${finding.location}: ${finding.requiredAction}`).join("\n")
+      : null
   // The open gate's choices come from the worker, which also checks every answer.
   let gate: GateView | undefined
   let gateUnavailable: string | null = null
@@ -264,6 +272,11 @@ export default async function SessionPage({
                 {item.kind === "raw" ? <pre className="whitespace-pre-wrap font-mono text-xs text-muted-foreground">{item.text}</pre> : null}
               </li>
             ))}
+            {latestReview ? (
+              <li key="review">
+                <ReviewCard review={latestReview} earlier={reviews.length - 1} />
+              </li>
+            ) : null}
             {followed
               ? answered
                   .filter((row) => gateLabel(row.gate_id).stageId === followed.stageId)
@@ -291,6 +304,7 @@ export default async function SessionPage({
                   options={gate.options}
                   laterStages={gate.laterStages}
                   canAnswer={roleAllows(role, "answer")}
+                  suggestedFeedback={gate.stageId === followed?.stageId ? suggestedFeedback : null}
                 />
               </li>
             ) : null}

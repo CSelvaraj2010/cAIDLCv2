@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { snapshotStageDelivery } from "./delivery.js";
-import { integrationWaits } from "./wait.js";
+import { integrationWaits, trackersFromOutput } from "./wait.js";
 
 test("an opened pull request and a tracker key are open waits with no next check", () => {
   const snap = snapshotStageDelivery(
@@ -27,7 +27,13 @@ test("no opened pull request and no tracker records no wait", () => {
   assert.deepEqual(integrationWaits({ pullRequests: [], trackers: snap.trackers }), []);
 });
 
-test("a tracker line that is not a key fails", () => {
-  assert.throws(() => snapshotStageDelivery("deployment-execution", "tracker: abc\n"), /not readable/);
+test("a tracker line that is not a key is skipped; a pull request named twice still fails", () => {
+  // A paid bugfix run failed in requirements-analysis on "tracker: none" before this was relaxed.
+  assert.deepEqual(snapshotStageDelivery("deployment-execution", "tracker: abc\n").trackers, []);
   assert.throws(() => integrationWaits({ pullRequests: [{ id: "1" }, { id: "1" }], trackers: [] }), /named twice/);
+});
+
+test("a tracker line that names no issue key is skipped, not fatal", () => {
+  const body = ["tracker: none", "tracker: ENG-12", "tracker: n/a", "tracker: ENG-12"].join("\n");
+  assert.deepEqual(trackersFromOutput(body), ["ENG-12"]);
 });

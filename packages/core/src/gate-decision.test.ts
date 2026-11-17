@@ -69,8 +69,8 @@ test("decision text reads as the answer a person gave", () => {
   assert.equal(decisionText({ decision: "accept-as-is" }), "Accepted as-is.");
 });
 
-test("a change request is not reported upstream as an approval", () => {
-  assert.equal(upstreamEvent("pause-answered", { gateId: "approve:build-and-test", decision: "request-changes" }), null);
+test("a change request is reported upstream as GATE_REJECTED, not an approval", () => {
+  assert.equal(upstreamEvent("pause-answered", { gateId: "approve:build-and-test", decision: "request-changes" })?.name, "GATE_REJECTED");
   assert.equal(upstreamEvent("pause-answered", { gateId: "approve:build-and-test", decision: "approve" })?.name, "GATE_APPROVED");
 });
 

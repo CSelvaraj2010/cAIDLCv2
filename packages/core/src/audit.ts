@@ -7,8 +7,9 @@
 /**
  * The engine version a run starts under. A run parked under an older version is not resumed.
  * 3: structured gate decisions, the revision loop, and skip-to.
+ * 4: stage reviewers (review step in the stage loop).
  */
-export const ENGINE_VERSION = 3;
+export const ENGINE_VERSION = 4;
 
 /** The upstream event names this platform emits, by upstream category. */
 export const upstreamEvents = {
@@ -17,6 +18,9 @@ export const upstreamEvents = {
   "Stage Lifecycle": ["STAGE_STARTED", "STAGE_AWAITING_APPROVAL", "STAGE_COMPLETED", "STAGE_SKIPPED"],
   Interaction: [
     "GATE_APPROVED",
+    "GATE_REJECTED",
+    "REVIEW_REQUESTED",
+    "REVIEW_COMPLETED",
     "QUESTION_ASKED",
     "SUMMARY_CONFIRMATION_RECORDED",
     "PLAN_APPROVAL_RECORDED",
@@ -96,10 +100,13 @@ export function upstreamEvent(type: string, payload: unknown): UpstreamEvent | n
       const gateId = String(field(payload, "gateId") ?? "");
       if (gateId === "plan-approval") return named("PLAN_APPROVAL_RECORDED");
       if (gateId.startsWith("summary:")) return named("SUMMARY_CONFIRMATION_RECORDED");
-      // Upstream names no event for a change request; the platform's own record keeps it.
-      if (field(payload, "decision") === "request-changes") return null;
+      if (field(payload, "decision") === "request-changes") return named("GATE_REJECTED");
       return named("GATE_APPROVED");
     }
+    case "review-requested":
+      return named("REVIEW_REQUESTED");
+    case "review-completed":
+      return named("REVIEW_COMPLETED");
     case "sensor-verdict": {
       const verdict = field(payload, "verdict");
       if (verdict === "passed") return named("SENSOR_PASSED");

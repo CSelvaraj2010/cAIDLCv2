@@ -299,6 +299,7 @@ export {
   gateStatuses,
   laneStatuses,
   sensorRunSchema,
+  stageReviewRecordSchema,
   stageStateSchema,
   stageStatusSchema,
   stageCheckbox,
@@ -315,6 +316,7 @@ export type {
   GateState,
   GateStatus,
   SensorRun,
+  StageReviewRecord,
   StageState,
   StageStatus,
 } from "./execution.js";
@@ -346,3 +348,18 @@ export { channelSchema, SCOPE_TOKEN_SECONDS, scopeClaimsSchema, signScopeToken, 
 export type { ScopeClaims } from "./scope-token.js";
 export { canGrant, emailSchema, memberSchema, memberStatuses, personSchema, roleAllows, roleSchema, roles, spaceActions } from "./membership.js";
 export type { Member, MembershipStore, Person, Role, SpaceAction } from "./membership.js";
+export {
+  assembleReviewPrompt,
+  effectiveReviewClass,
+  parseReview,
+  priorFindingSchema,
+  reviewClasses,
+  reviewFeedback,
+  reviewFindingSchema,
+  reviewKnowledgeId,
+  reviewSeverities,
+  scopeReviewCap,
+  stageReview,
+  verdictFor,
+} from "./review.js";
+export type { ParsedReview, PriorFinding, ReviewClass, ReviewFinding, ReviewSeverity, StageReview } from "./review.js";

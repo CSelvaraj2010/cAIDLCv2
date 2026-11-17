@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { priorFindingSchema, reviewFindingSchema } from "./review.js";
 import { workflowPinSchema } from "./catalog.js";
 import type { DeliveryRecord } from "./delivery.js";
 import type { ConstructionLane, ConstructionLaneInput } from "./lane.js";
@@ -151,6 +152,26 @@ export const sensorRunSchema = stageSensorVerdictSchema.extend({
 
 export type SensorRun = z.infer<typeof sensorRunSchema>;
 
+/** One reviewer pass over a stage's artifact (see review.ts). */
+export const stageReviewRecordSchema = z.object({
+  executionId: z.string().min(1),
+  stageInstanceId: z.string().min(1),
+  /** 1 for the first review of the stage; each review pass after a revision counts up. */
+  iteration: z.number().int().positive(),
+  reviewer: z.string().min(1),
+  reviewClass: z.enum(["adversarial", "advisory"]),
+  artifactType: z.string().min(1),
+  artifactVersion: z.number().int().positive(),
+  verdict: z.enum(["READY", "NOT-READY"]),
+  ruleVerdict: z.enum(["READY", "NOT-READY"]),
+  findings: z.array(reviewFindingSchema),
+  prior: z.array(priorFindingSchema),
+  summary: z.string(),
+  body: z.string().max(60_000),
+});
+
+export type StageReviewRecord = z.infer<typeof stageReviewRecordSchema>;
+
 export interface ExecutionStore {
   migrate(): Promise<void>;
   open(input: ExecutionOpen): Promise<ExecutionHeader>;
@@ -165,6 +186,9 @@ export interface ExecutionStore {
   /** First record wins. A retry with a different verdict is refused. */
   recordSensor(sensor: SensorRun): Promise<SensorRun>;
   sensors(executionId: string): Promise<SensorRun[]>;
+  /** First record per stage and iteration wins. */
+  recordReview(review: StageReviewRecord): Promise<StageReviewRecord>;
+  reviews(executionId: string): Promise<StageReviewRecord[]>;
   stages(executionId: string): Promise<StageState[]>;
   gates(executionId: string): Promise<GateState[]>;
   /** Replaces the delivery record for this execution. */

@@ -2,6 +2,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   MAX_REVISIONS,
+  assembleReviewPrompt,
+  effectiveReviewClass,
+  parseReview,
+  reviewFeedback,
+  reviewKnowledgeId,
+  scopeReviewCap,
+  stageReview,
   decisionOf,
   type GateDecision,
   artifactEventPayloadSchema,
@@ -82,6 +89,8 @@ export type StageMcpScope = {
   spaceId: string;
   /** Scope frontmatter. Off hides the learning tool and skips the question. */
   learnings: boolean;
+  /** reader for a reviewer, which reads the intent's documents and writes none. Defaults to author. */
+  role?: "author" | "reader";
 };
 
 export type StageMcp = {
@@ -203,7 +212,7 @@ export function createIntentWorkflow(
               .filter((placement) => placement.phaseId === "initialization")
               .map((placement) => placement.stageId);
           }
-          return { ...flags, initialization };
+          return { ...flags, initialization, reviewCap: scopeReviewCap(scopeBody) };
         } catch (error) {
           await execution.setStatus(runId, "FAILED");
           throw error;
@@ -357,6 +366,53 @@ export function createIntentWorkflow(
         await failClosed(stageInstanceId, stageId, error);
       };
 
+      const runReviewer = async (
+        stageInstanceId: string,
+        stageId: string,
+        prompt: string,
+      ): Promise<{ text: string; usage: unknown; cli: string; model: string }> => {
+        const current = await execution.get(runId);
+        const chosen = current?.settings;
+        if (!chosen) throw new Error("Execution has no settings snapshot");
+        assertHonoredSettings(chosen);
+        const cli = cliIdSchema.exclude(["kiro"]).parse(chosen.cli);
+        const modelToken = stage.modelTokens[cliProvider[cli]];
+        if (!modelToken) throw new Error(`No ${cliProvider[cli]} model credential is configured for the ${cli} CLI`);
+        const sandbox = await stage.sandbox.provision(stage.resources, {
+          ...stage.policy,
+          allowedDomains: [...cliEgress[cli]],
+        });
+        let mcp: StageMcp | undefined;
+        try {
+          // The reviewer checks the artifact's claims against the same branch the stage worked on.
+          if (branch) {
+            const workspace = await stage.sandbox.hostWorkspace(sandbox.id);
+            await prepareCheckout({ remote: branch.url, base: branch.base, branch: branch.name, dir: path.join(workspace, REPO_DIR) });
+          }
+          await stage.sandbox.writeFile(sandbox.id, PROMPT_FILE, prompt);
+          mcp = await stage.openMcp({
+            intentId: input.sessionId,
+            executionId: runId,
+            stageInstanceId,
+            stageId,
+            spaceId: input.spaceId,
+            learnings: false,
+            role: "reader",
+          });
+          for (const file of stageCliFiles(cli, mcp.url)) {
+            await stage.sandbox.writeFile(sandbox.id, file.path, file.body);
+          }
+          const prepared = stageEnv(cli, { modelToken, model: chosen.model, mcpUrl: mcp.url, mcpToken: mcp.token });
+          const stdout = await stage.sandbox.execute(sandbox.id, prepared.command, prepared.env, () => undefined);
+          const result = parseStageStream(cli, stdout);
+          if (result.error) throw new Error(result.error);
+          return { text: result.summary, usage: result.usage, cli, model: chosen.model };
+        } finally {
+          await mcp?.close().catch(() => undefined);
+          await stage.sandbox.destroy(sandbox.id).catch(() => undefined);
+        }
+      };
+
       // Returns the person's decision. While the run is parked the resume step is skipped and this is
       // undefined, so callers treat undefined as "carry on" and the steps after it are skipped too.
       const awaitPause = async (
@@ -455,7 +511,7 @@ export function createIntentWorkflow(
         let skipTo: string | null = null;
         let finalAttempt = 1;
         // Revision 0 is the stage's first run. A change request runs it again, up to MAX_REVISIONS times.
-        const revise = async (next: number, reason: string, gate: "summary-confirmation" | "stage-approval") => {
+        const revise = async (next: number, reason: string, gate: "summary-confirmation" | "stage-approval" | "review") => {
           await step.run(`revise:${stageId}~r${next}`, async () => {
             await execution.putStage({ executionId: runId, stageInstanceId, stageId, status: "REVISING", attempt: next + 1 });
             const event = await execution.appendEvent(runId, "stage-revision-requested", {
@@ -902,6 +958,144 @@ export function createIntentWorkflow(
               throw error;
             }
           });
+
+          // The stage's declared reviewer reads its artifact with fresh eyes. Advisory informs the gate;
+          // adversarial sends a NOT-READY back to the author with the findings, as a revision.
+          const reviewed = await step.run(id("review"), async () => {
+            const stageBody = await catalog.getBlock({
+              owner: planned.blockOwner,
+              type: "stage",
+              id: stageId,
+              version: planned.blockVersion,
+            });
+            const declared = stageBody === undefined ? null : stageReview(stageBody);
+            const reviewClass = effectiveReviewClass(declared, ceremony.reviewCap ?? "none");
+            if (!declared || reviewClass === "none") return { ran: false as const };
+            const [artifact] = await artifacts.listCurrent(input.sessionId, declared.reviewArtifact);
+            if (!artifact) {
+              await execution.appendEvent(runId, "review-skipped", {
+                stageInstanceId,
+                stageId,
+                reviewer: declared.reviewer,
+                reason: `The stage wrote no ${declared.reviewArtifact} artifact to review`,
+              });
+              return { ran: false as const };
+            }
+            const earlier = (await execution.reviews(runId)).filter((item) => item.stageInstanceId === stageInstanceId);
+            const iteration = earlier.length + 1;
+            const last = earlier.at(-1);
+            const priorFindings = (last?.findings ?? []).map((finding, index) => ({
+              id: `R-${String(index + 1).padStart(2, "0")}`,
+              severity: finding.severity,
+              finding: `${finding.location}: ${finding.finding}`,
+            }));
+            const heads = await catalog.listBlocks(planned.blockOwner);
+            const load = async (type: "agent" | "knowledge", blockId: string) => {
+              const version = heads.find((head) => head.type === type && head.id === blockId)?.version;
+              if (version === undefined) return undefined;
+              return catalog.getBlock({ owner: planned.blockOwner, type, id: blockId, version });
+            };
+            const reviewerBody = await load("agent", declared.reviewer);
+            if (reviewerBody === undefined) {
+              await execution.appendEvent(runId, "review-skipped", {
+                stageInstanceId,
+                stageId,
+                reviewer: declared.reviewer,
+                reason: `Reviewer ${declared.reviewer} is not in the catalog`,
+              });
+              return { ran: false as const };
+            }
+            const guide = (await load("knowledge", reviewKnowledgeId(declared.reviewer))) ?? null;
+            const prompt = assembleReviewPrompt({
+              stageId,
+              reviewer: { id: declared.reviewer, body: reviewerBody },
+              guide,
+              artifactType: declared.reviewArtifact,
+              artifactBody: artifact.body,
+              iteration,
+              reviewClass,
+              date: new Date().toISOString().slice(0, 19) + "Z",
+              priorFindings,
+              intentText: input.text,
+              repository: branch ? { name: branch.repository, branch: branch.name } : null,
+            });
+            await execution.appendEvent(runId, "review-requested", {
+              stageInstanceId,
+              stageId,
+              reviewer: declared.reviewer,
+              iteration,
+              reviewClass,
+              artifactType: declared.reviewArtifact,
+              artifactVersion: artifact.version,
+            });
+            const reply = await runReviewer(stageInstanceId, stageId, prompt);
+            await execution.appendEvent(runId, "stage-usage", {
+              stageInstanceId: `${stageInstanceId}~review${iteration}`,
+              stageId: `${stageId}-review-${iteration}`,
+              cli: reply.cli,
+              model: reply.model,
+              usage: reply.usage,
+              review: true,
+            });
+            let parsed;
+            try {
+              parsed = parseReview(reply.text);
+            } catch (error) {
+              // An unreadable review does not fail the stage: the person sees that it did not finish.
+              await execution.appendEvent(runId, "review-unreadable", {
+                stageInstanceId,
+                stageId,
+                reviewer: declared.reviewer,
+                iteration,
+                reason: error instanceof Error ? error.message : "unreadable",
+              });
+              return { ran: false as const };
+            }
+            await execution.recordReview({
+              executionId: runId,
+              stageInstanceId,
+              iteration,
+              reviewer: declared.reviewer,
+              reviewClass,
+              artifactType: declared.reviewArtifact,
+              artifactVersion: artifact.version,
+              verdict: parsed.verdict,
+              ruleVerdict: parsed.ruleVerdict,
+              findings: parsed.findings,
+              prior: parsed.prior,
+              summary: parsed.summary,
+              body: parsed.body.slice(0, 60_000),
+            });
+            await execution.appendEvent(runId, "review-completed", {
+              stageInstanceId,
+              stageId,
+              reviewer: declared.reviewer,
+              iteration,
+              reviewClass,
+              verdict: parsed.verdict,
+              findings: parsed.findings.length,
+            });
+            return {
+              ran: true as const,
+              verdict: parsed.verdict,
+              reviewClass,
+              iteration,
+              maxIterations: declared.maxIterations,
+              feedback: reviewFeedback(parsed),
+            };
+          });
+          const review = reviewed as typeof reviewed | undefined;
+          if (
+            review?.ran &&
+            review.reviewClass === "adversarial" &&
+            review.verdict === "NOT-READY" &&
+            review.iteration < review.maxIterations &&
+            revision < MAX_REVISIONS
+          ) {
+            feedback = review.feedback;
+            await revise(revision + 1, feedback, "review");
+            continue;
+          }
 
           // A correction the person stated is the only question. Initialization keeps a diary and does not ask.
           const learned = await step.run(id("learn"), async () => {
