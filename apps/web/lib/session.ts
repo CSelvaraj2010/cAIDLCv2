@@ -1,4 +1,5 @@
 import "server-only"
+import type { ReviewView } from "@/components/session/review-card"
 
 import { execFile } from "node:child_process"
 import { existsSync } from "node:fs"
@@ -336,4 +337,39 @@ export async function changesOf(runId: string): Promise<{ branch: string; base: 
   } catch {
     return { branch: branch.branch, base: branch.base, files: [], diff: "" }
   }
+}
+
+/** Every stage review of a run, oldest first per stage (see components/session/review-card). */
+export async function reviewsOf(runId: string): Promise<(ReviewView & { stageInstanceId: string })[]> {
+  const result = await pool().query<{
+    stage_instance_id: string
+    iteration: number
+    reviewer: string
+    review_class: ReviewView["reviewClass"]
+    artifact_type: string
+    artifact_version: number
+    verdict: ReviewView["verdict"]
+    rule_verdict: ReviewView["ruleVerdict"]
+    findings: ReviewView["findings"]
+    prior: ReviewView["prior"]
+    summary: string
+  }>(
+    `select stage_instance_id, iteration, reviewer, review_class, artifact_type, artifact_version, verdict, rule_verdict,
+            findings, prior, summary
+     from execution_reviews where execution_id = $1 order by stage_instance_id, iteration`,
+    [runId],
+  ).catch(() => ({ rows: [] }))
+  return result.rows.map((row) => ({
+    stageInstanceId: row.stage_instance_id,
+    iteration: row.iteration,
+    reviewer: row.reviewer,
+    reviewClass: row.review_class,
+    artifactType: row.artifact_type,
+    artifactVersion: row.artifact_version,
+    verdict: row.verdict,
+    ruleVerdict: row.rule_verdict,
+    findings: row.findings,
+    prior: row.prior,
+    summary: row.summary,
+  }))
 }

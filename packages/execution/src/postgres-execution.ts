@@ -13,6 +13,7 @@ import {
   deliveryRecordSchema,
   emptyDelivery,
   sensorRunSchema,
+  stageReviewRecordSchema,
   stageStateSchema,
   type ConstructionLane,
   type ConstructionLaneInput,
@@ -30,6 +31,7 @@ import {
   type GateState,
   type RuntimeSettings,
   type SensorRun,
+  type StageReviewRecord,
   type StageState,
 } from "@caidlc/core";
 import { executionSchemaSql } from "./schema.js";
@@ -396,6 +398,77 @@ export class PostgresExecution implements ExecutionStore {
     } finally {
       client.release();
     }
+  }
+
+  async recordReview(review: StageReviewRecord): Promise<StageReviewRecord> {
+    const parsed = stageReviewRecordSchema.parse(review);
+    await this.pool.query(
+      `insert into execution_reviews (
+         execution_id, stage_instance_id, iteration, reviewer, review_class, artifact_type, artifact_version,
+         verdict, rule_verdict, findings, prior, summary, body
+       ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12, $13)
+       on conflict (execution_id, stage_instance_id, iteration) do nothing`,
+      [
+        parsed.executionId,
+        parsed.stageInstanceId,
+        parsed.iteration,
+        parsed.reviewer,
+        parsed.reviewClass,
+        parsed.artifactType,
+        parsed.artifactVersion,
+        parsed.verdict,
+        parsed.ruleVerdict,
+        JSON.stringify(parsed.findings),
+        JSON.stringify(parsed.prior),
+        parsed.summary,
+        parsed.body,
+      ],
+    );
+    const stored = (await this.reviews(parsed.executionId)).find(
+      (item) => item.stageInstanceId === parsed.stageInstanceId && item.iteration === parsed.iteration,
+    );
+    if (!stored) throw new Error(`Review ${parsed.stageInstanceId} #${parsed.iteration} was not stored`);
+    return stored;
+  }
+
+  async reviews(executionId: string): Promise<StageReviewRecord[]> {
+    const result = await this.pool.query<{
+      execution_id: string;
+      stage_instance_id: string;
+      iteration: number;
+      reviewer: string;
+      review_class: string;
+      artifact_type: string;
+      artifact_version: number;
+      verdict: string;
+      rule_verdict: string;
+      findings: unknown;
+      prior: unknown;
+      summary: string;
+      body: string;
+    }>(
+      `select execution_id, stage_instance_id, iteration, reviewer, review_class, artifact_type, artifact_version,
+              verdict, rule_verdict, findings, prior, summary, body
+       from execution_reviews where execution_id = $1 order by stage_instance_id, iteration`,
+      [executionId],
+    );
+    return result.rows.map((row) =>
+      stageReviewRecordSchema.parse({
+        executionId: row.execution_id,
+        stageInstanceId: row.stage_instance_id,
+        iteration: row.iteration,
+        reviewer: row.reviewer,
+        reviewClass: row.review_class,
+        artifactType: row.artifact_type,
+        artifactVersion: row.artifact_version,
+        verdict: row.verdict,
+        ruleVerdict: row.rule_verdict,
+        findings: row.findings,
+        prior: row.prior,
+        summary: row.summary,
+        body: row.body,
+      }),
+    );
   }
 
   async sensors(executionId: string): Promise<SensorRun[]> {

@@ -95,6 +95,24 @@ create table if not exists execution_outputs (
   primary key (execution_id, seq)
 );
 
+create table if not exists execution_reviews (
+  execution_id text not null references executions (id),
+  stage_instance_id text not null,
+  iteration integer not null check (iteration > 0),
+  reviewer text not null,
+  review_class text not null check (review_class in ('adversarial', 'advisory')),
+  artifact_type text not null,
+  artifact_version integer not null check (artifact_version > 0),
+  verdict text not null check (verdict in ('READY', 'NOT-READY')),
+  rule_verdict text not null check (rule_verdict in ('READY', 'NOT-READY')),
+  findings jsonb not null,
+  prior jsonb not null,
+  summary text not null,
+  body text not null,
+  recorded_at timestamptz not null default now(),
+  primary key (execution_id, stage_instance_id, iteration)
+);
+
 create table if not exists execution_sensors (
   execution_id text not null references executions (id),
   stage_instance_id text not null,

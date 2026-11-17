@@ -41,15 +41,16 @@ export function integrationWaits(input: {
   return waits;
 }
 
-/** `tracker: KEY` lines. A repeated key is one tracker. */
+/**
+ * `tracker: KEY` lines. A repeated key is one tracker. A line that names no issue key
+ * (`tracker: none`, prose) is skipped, as the unit and environment lines are: a stage summary
+ * must not be able to fail the run.
+ */
 export function trackersFromOutput(body: string): string[] {
   const keys: string[] = [];
   for (const line of body.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith("tracker:")) continue;
-    const match = /^tracker:\s+([A-Z][A-Z0-9]+-[1-9][0-9]*)\s*$/.exec(trimmed);
-    if (!match?.[1]) throw new Error("Tracker line is not readable");
-    if (!keys.includes(match[1])) keys.push(match[1]);
+    const match = /^tracker:\s+([A-Z][A-Z0-9]+-[1-9][0-9]*)\s*$/.exec(line.trim());
+    if (match?.[1] && !keys.includes(match[1])) keys.push(match[1]);
   }
   return keys;
 }

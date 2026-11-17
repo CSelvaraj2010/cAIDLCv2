@@ -36,9 +36,12 @@ export function GateCard(props: {
   options: Option[]
   laterStages: string[]
   canAnswer: boolean
+  /** A NOT-READY review's required actions, offered as change-request feedback. */
+  suggestedFeedback?: string | null
 }) {
   const [state, action, pending] = useActionState<GateFormState, FormData>(answerGateAction.bind(null, props.runId), {})
   const [skipTo, setSkipTo] = useState(props.laterStages[0] ?? "")
+  const [feedback, setFeedback] = useState("")
   const label = kindLabel[props.kind] ?? { title: "Question", ask: "Answer to continue." }
   const offers = (option: Option) => props.options.includes(option)
   const lastRevision = props.revision >= props.maxRevisions
@@ -86,12 +89,23 @@ export function GateCard(props: {
             </span>
             <textarea
               name="feedback"
+              value={feedback}
+              onChange={(event) => setFeedback(event.target.value)}
               rows={3}
               maxLength={4000}
               placeholder={offers("request-changes") ? "What should change? Be specific: the agent revises from this." : "Anything the next stages should know"}
               className="w-full rounded-md border bg-background p-2 text-sm"
             />
           </label>
+          {props.suggestedFeedback && offers("request-changes") ? (
+            <button
+              type="button"
+              onClick={() => setFeedback(props.suggestedFeedback ?? "")}
+              className="text-xs font-medium text-brand hover:underline"
+            >
+              Use the review&apos;s findings as feedback
+            </button>
+          ) : null}
           {offers("skip-to") ? <input type="hidden" name="skipTo" value={skipTo} /> : null}
           <div className="flex flex-wrap items-center gap-2">
             <Button type="submit" name="decision" value="approve" disabled={pending}>
