@@ -23,10 +23,18 @@ A slice that changes a workflow step ships with a version guard. Do not resume a
 The landed list in `docs/features.md` is what this tree already does, through the harness CLI selection and the read-only Composer. The workflow steps live in `packages/workflow/src/intent.ts`. The only caller is `apps/worker/src/compose.ts`. Worker commands live in `apps/worker/src/main.ts`:
 
 ```
+pnpm --filter @caidlc/worker dev serve
 pnpm --filter @caidlc/worker dev start "the intent" [scopeId]
+pnpm --filter @caidlc/worker dev status <runId>
 pnpm --filter @caidlc/worker dev answer <runId> "the answer"
 pnpm --filter @caidlc/worker dev learn <runId> <stageId> "<selections json>"
+pnpm --filter @caidlc/worker dev cancel <runId>
 pnpm --filter @caidlc/worker dev mcp
+```
+
+`serve` keeps one engine running and opens the control API on `127.0.0.1:4100` (`CAIDLC_WORKER_HOST`, `CAIDLC_WORKER_PORT`). It needs `CAIDLC_WORKER_TOKEN`, at least 32 characters. With `CAIDLC_WORKER_URL` and `CAIDLC_WORKER_TOKEN` set, `start`, `status`, `answer`, `learn`, and `cancel` call that running worker. Without them they run in their own process, as before. The routes are in `apps/worker/src/server.ts`.
+
+```
 ```
 
 The sensor, learnings, template, code-knowledge freshness, delivery, pause, and CLI slices were checked with the package tests and typechecks below. The pull-request checks create their own local git remote. Those checks did not migrate a live database, start a paid stage, or open a hosted pull request. `@caidlc/execution` has no test script. `@caidlc/memory` and `@caidlc/workflow` have check-types and no test script. Learning SQL is `create table if not exists` and was not applied to a live database in that check. This documentation pass did not migrate a database, start the worker, or start a paid stage. Do not invent a proof run, and do not resume an already-paused run: a resume would execute workflow steps that were added after that run parked.
@@ -69,6 +77,7 @@ pnpm --filter @caidlc/memory check-types
 pnpm --filter @caidlc/workflow check-types
 pnpm --filter @caidlc/mcp test
 pnpm --filter @caidlc/mcp check-types
+pnpm --filter @caidlc/worker test
 pnpm --filter @caidlc/worker check-types
 pnpm --filter @caidlc/plan test
 pnpm --filter @caidlc/graph test

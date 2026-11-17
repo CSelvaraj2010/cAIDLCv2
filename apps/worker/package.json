@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "check-types": "tsc --noEmit",
-    "dev": "tsx src/main.ts"
+    "dev": "tsx src/main.ts",
+    "test": "tsx --test src/*.test.ts"
   },
   "dependencies": {
     "@caidlc/artifact": "workspace:*",

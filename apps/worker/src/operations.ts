@@ -1,0 +1,225 @@
+import {
+  intentInputSchema,
+  learningAnswerSchema,
+  learningEventName,
+  learningGateId,
+  resumeTarget,
+  type ExecutionHeader,
+  type GateState,
+} from "@caidlc/core";
+import type { WorkflowRun } from "pg-workflows";
+
+/** A refusal the control API maps to an HTTP status. */
+export class OperationError extends Error {
+  constructor(
+    readonly status: 400 | 404 | 409,
+    message: string,
+  ) {
+    super(message);
+    this.name = "OperationError";
+  }
+}
+
+/** What the operations need from the worker. Narrow so tests can pass fakes. */
+export type OperationDeps = {
+  workflowId: string;
+  engine: {
+    startWorkflow(params: { workflowId: string; input: unknown }): Promise<WorkflowRun>;
+    triggerEvent(params: { runId: string; eventName: string; data?: Record<string, unknown> }): Promise<WorkflowRun>;
+    getRun(params: { runId: string }): Promise<WorkflowRun>;
+    cancelWorkflow(params: { runId: string }): Promise<WorkflowRun>;
+  };
+  execution: {
+    get(executionId: string): Promise<ExecutionHeader | undefined>;
+    gates(executionId: string): Promise<GateState[]>;
+    setStatus(executionId: string, status: ExecutionHeader["status"]): Promise<void>;
+    appendEvent(executionId: string, type: string, payload: unknown): Promise<unknown>;
+  };
+  memory: {
+    learningCandidates(
+      executionId: string,
+      stageInstanceId: string,
+    ): Promise<{ candidateId: string; heading: string; text: string }[]>;
+  };
+  session: { create(): Promise<string> };
+  space: { ensureDefault(): Promise<{ id: string }> };
+};
+
+export type PendingPause = { gateId: string; kind: string };
+
+export type PendingLearning = {
+  gateId: string;
+  stageId: string;
+  choices: ["project", "team", "no"];
+  questions: { candidateId: string; heading: string; text: string }[];
+};
+
+export type RunView = {
+  runId: string;
+  status: WorkflowRun["status"];
+  output?: unknown;
+  error?: string;
+  execution: ExecutionHeader | undefined;
+  pause?: PendingPause;
+  learning?: PendingLearning;
+};
+
+const terminal = new Set<ExecutionHeader["status"]>(["SUCCEEDED", "FAILED", "CANCELLED"]);
+
+/** Opens a session and starts the intent workflow. It does not wait for the run. */
+export async function startIntent(
+  deps: OperationDeps,
+  request: { text?: unknown; scopeId?: unknown },
+): Promise<{ sessionId: string; runId: string }> {
+  if (typeof request.text !== "string" || request.text.trim().length === 0) {
+    throw new OperationError(400, "start requires the intent text");
+  }
+  if (request.scopeId !== undefined && typeof request.scopeId !== "string") {
+    throw new OperationError(400, "scopeId must be a string");
+  }
+  const space = await deps.space.ensureDefault();
+  const sessionId = await deps.session.create();
+  const parsed = intentInputSchema.safeParse({
+    sessionId,
+    text: request.text,
+    spaceId: space.id,
+    ...(request.scopeId ? { scopeId: request.scopeId } : {}),
+  });
+  if (!parsed.success) {
+    throw new OperationError(400, parsed.error.issues.map((issue) => issue.message).join("; "));
+  }
+  const run = await deps.engine.startWorkflow({ workflowId: deps.workflowId, input: parsed.data });
+  return { sessionId, runId: run.id };
+}
+
+/** The engine run, the execution record, and whichever question is open. */
+export async function describeRun(deps: OperationDeps, runId: string): Promise<RunView> {
+  const run = await loadRun(deps, runId);
+  const execution = await deps.execution.get(runId);
+  const gates = await deps.execution.gates(runId);
+  const pause = pendingPause(gates);
+  const learning = await pendingLearning(deps, runId, gates);
+  return {
+    runId,
+    status: run.status,
+    ...(run.output !== undefined && run.output !== null ? { output: run.output } : {}),
+    ...(run.error ? { error: run.error } : {}),
+    execution,
+    ...(pause ? { pause } : {}),
+    ...(learning ? { learning } : {}),
+  };
+}
+
+/** Answers the open non-learning pause. Answering resumes that same run. */
+export async function answerPause(deps: OperationDeps, runId: string, text: unknown): Promise<void> {
+  if (typeof text !== "string" || text.trim().length === 0) {
+    throw new OperationError(400, "answer requires the answer text");
+  }
+  await assertOpenRun(deps, runId);
+  const gates = await deps.execution.gates(runId);
+  const learning = gates.find((gate) => gate.status === "PENDING" && gate.gateId.startsWith("learning:"));
+  if (learning) {
+    throw new OperationError(409, `Learning question ${learning.gateId} is open`);
+  }
+  const gate = gates.find((item) => item.status === "PENDING");
+  if (!gate) {
+    throw new OperationError(409, "No pause is open");
+  }
+  const target = resumeTarget(gate.gateId);
+  await deps.engine.triggerEvent({ runId, eventName: target.eventName, data: { text } });
+}
+
+/** Answers the open learning question for one stage. */
+export async function answerLearning(
+  deps: OperationDeps,
+  runId: string,
+  stageId: unknown,
+  selections: unknown,
+): Promise<void> {
+  if (typeof stageId !== "string" || stageId.length === 0) {
+    throw new OperationError(400, "learn requires a stage id");
+  }
+  await assertOpenRun(deps, runId);
+  const gateId = learningGateId(stageId);
+  const gates = await deps.execution.gates(runId);
+  if (!gates.some((gate) => gate.gateId === gateId && gate.status === "PENDING")) {
+    throw new OperationError(409, `Learning question ${gateId} is not open`);
+  }
+  const parsed = learningAnswerSchema.safeParse(selections);
+  if (!parsed.success) {
+    throw new OperationError(400, "Learning selections are not valid");
+  }
+  await deps.engine.triggerEvent({ runId, eventName: learningEventName(stageId), data: parsed.data });
+}
+
+/**
+ * Cancels a waiting or failed run, as the sample's Cancel run does.
+ * A running stage may hold a live sandbox, so a running run is refused.
+ */
+export async function cancelRun(deps: OperationDeps, runId: string): Promise<void> {
+  const run = await loadRun(deps, runId);
+  const execution = await deps.execution.get(runId);
+  if (!execution) {
+    throw new OperationError(404, `Run ${runId} has no execution record`);
+  }
+  if (execution.status === "CANCELLED") {
+    return;
+  }
+  if (execution.status !== "WAITING" && execution.status !== "FAILED") {
+    throw new OperationError(409, `Only a waiting or failed run can be cancelled; this run is ${execution.status}`);
+  }
+  if (run.status !== "completed" && run.status !== "cancelled") {
+    await deps.engine.cancelWorkflow({ runId });
+  }
+  await deps.execution.setStatus(runId, "CANCELLED");
+  await deps.execution.appendEvent(runId, "run-cancelled", { from: execution.status });
+}
+
+export function pendingPause(gates: readonly GateState[]): PendingPause | undefined {
+  const gate = gates.find((item) => item.status === "PENDING" && !item.gateId.startsWith("learning:"));
+  if (!gate) return undefined;
+  const target = resumeTarget(gate.gateId);
+  return { gateId: target.gateId, kind: target.kind };
+}
+
+async function pendingLearning(
+  deps: OperationDeps,
+  runId: string,
+  gates: readonly GateState[],
+): Promise<PendingLearning | undefined> {
+  const gate = gates.find((item) => item.status === "PENDING" && item.gateId.startsWith("learning:"));
+  if (!gate) return undefined;
+  const candidates = await deps.memory.learningCandidates(runId, gate.stageInstanceId);
+  return {
+    gateId: gate.gateId,
+    stageId: gate.gateId.slice("learning:".length),
+    choices: ["project", "team", "no"],
+    questions: candidates.map((candidate) => ({
+      candidateId: candidate.candidateId,
+      heading: candidate.heading,
+      text: candidate.text,
+    })),
+  };
+}
+
+async function loadRun(deps: OperationDeps, runId: string): Promise<WorkflowRun> {
+  try {
+    return await deps.engine.getRun({ runId });
+  } catch (error) {
+    if (error instanceof Error && error.name === "WorkflowRunNotFoundError") {
+      throw new OperationError(404, `Run ${runId} was not found`);
+    }
+    throw error;
+  }
+}
+
+async function assertOpenRun(deps: OperationDeps, runId: string): Promise<void> {
+  await loadRun(deps, runId);
+  const execution = await deps.execution.get(runId);
+  if (!execution) {
+    throw new OperationError(404, `Run ${runId} has no execution record`);
+  }
+  if (terminal.has(execution.status)) {
+    throw new OperationError(409, `Run ${runId} is ${execution.status}`);
+  }
+}

@@ -840,30 +840,20 @@ export function createIntentWorkflow(
         });
       };
 
-      let answer: unknown;
+      // pg-workflows rejects a step id that appears at two call sites, even in exclusive branches.
+      // One "human-gate" call site keeps the step ids that parked runs already recorded.
       if (release.when === "immediate") {
         await releasePark(0);
-        answer = await step.waitFor("human-gate", {
-          eventName: GATE_EVENT,
-          schema: gateAnswerSchema,
-        });
-      } else if (release.when === "after") {
-        const withinGrace = await step.waitFor("human-gate", {
-          eventName: GATE_EVENT,
-          timeout: release.seconds * 1000,
-          schema: gateAnswerSchema,
-        });
-        if (withinGrace === undefined) {
-          await releasePark(release.seconds);
-          answer = await step.waitFor("human-gate-hold", {
-            eventName: GATE_EVENT,
-            schema: gateAnswerSchema,
-          });
-        } else {
-          answer = withinGrace;
-        }
-      } else {
-        answer = await step.waitFor("human-gate", {
+      }
+      const first = await step.waitFor("human-gate", {
+        eventName: GATE_EVENT,
+        schema: gateAnswerSchema,
+        ...(release.when === "after" ? { timeout: release.seconds * 1000 } : {}),
+      });
+      let answer: unknown = first;
+      if (release.when === "after" && first === undefined) {
+        await releasePark(release.seconds);
+        answer = await step.waitFor("human-gate-hold", {
           eventName: GATE_EVENT,
           schema: gateAnswerSchema,
         });
