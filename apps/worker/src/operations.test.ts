@@ -15,6 +15,7 @@ import {
 } from "./operations.js";
 
 const RUN = "run-1";
+const PLANNED = ["requirements-analysis", "code-generation", "build-and-test"];
 const SPACE = "6f1d1b3e-7a52-4a1c-9d7e-2b8c4e1f0a11";
 const SESSION = "9b7e2c4a-1d3f-4e5a-8b6c-0f1e2d3c4b5a";
 
@@ -89,7 +90,10 @@ function fakeDeps(options: {
       async events() {
         return options.engineVersion === null
           ? [{ type: "workflow-pinned", payload: { owner: "SYSTEM" } }]
-          : [{ type: "workflow-pinned", payload: { engineVersion: options.engineVersion ?? ENGINE_VERSION } }];
+          : [
+              { type: "workflow-pinned", payload: { engineVersion: options.engineVersion ?? ENGINE_VERSION } },
+              { type: "stages-planned", payload: { stageIds: PLANNED } },
+            ];
       },
     },
     memory: {
@@ -144,7 +148,15 @@ test("describe reports the open pause and leaves learning out when none is open"
   const { deps } = fakeDeps({ gates: [gate("approve:requirements-analysis")] });
   const view = await describeRun(deps, RUN);
   assert.equal(view.status, "paused");
-  assert.deepEqual(view.pause, { gateId: "approve:requirements-analysis", kind: "stage-approval" });
+  assert.deepEqual(view.pause, {
+    gateId: "approve:requirements-analysis",
+    kind: "stage-approval",
+    stageId: "requirements-analysis",
+    revision: 0,
+    maxRevisions: 3,
+    options: ["approve", "request-changes", "skip-to"],
+    laterStages: ["code-generation", "build-and-test"],
+  });
   assert.equal(view.learning, undefined);
 });
 
@@ -176,6 +188,53 @@ test("answer is refused while a learning question is open, when nothing is open,
   const done = fakeDeps({ execution: "SUCCEEDED", gates: [gate("human-gate")] });
   assert.match(await refusal(answerPause(done.deps, RUN, "yes"), 409), /SUCCEEDED/);
   await refusal(answerPause(none.deps, RUN, ""), 400);
+});
+
+test("a structured decision resumes the gate with its text and decision", async () => {
+  const { deps, calls } = fakeDeps({ gates: [gate("approve:requirements-analysis")] });
+  await answerPause(deps, RUN, { decision: "request-changes", feedback: "Cover unicode input" });
+  assert.deepEqual(calls.triggered, [
+    {
+      eventName: "approve-answered:requirements-analysis",
+      data: {
+        text: "Changes requested: Cover unicode input",
+        decision: { decision: "request-changes", feedback: "Cover unicode input" },
+      },
+    },
+  ]);
+});
+
+test("a revision's gate resumes on its own event and reports what it offers", async () => {
+  const { deps, calls } = fakeDeps({ gates: [gate("approve:requirements-analysis", "ANSWERED"), gate("approve:requirements-analysis#r1")] });
+  const view = await describeRun(deps, RUN);
+  assert.equal(view.pause?.revision, 1);
+  assert.equal(view.pause?.stageId, "requirements-analysis");
+  assert.deepEqual(view.pause?.options, ["approve", "request-changes", "accept-as-is", "skip-to"]);
+  assert.deepEqual(view.pause?.laterStages, ["code-generation", "build-and-test"]);
+  await answerPause(deps, RUN, { decision: "accept-as-is" });
+  assert.equal(calls.triggered[0]?.eventName, "approve-answered:requirements-analysis#r1");
+});
+
+test("a decision the gate does not offer, or a skip to an earlier stage, is refused", async () => {
+  const third = fakeDeps({ gates: [gate("approve:code-generation#r3")] });
+  assert.match(await refusal(answerPause(third.deps, RUN, { decision: "request-changes", feedback: "again" }), 409), /does not offer/);
+  const first = fakeDeps({ gates: [gate("approve:code-generation")] });
+  assert.match(await refusal(answerPause(first.deps, RUN, { decision: "accept-as-is" }), 409), /does not offer/);
+  assert.match(
+    await refusal(answerPause(first.deps, RUN, { decision: "skip-to", skipTo: "requirements-analysis" }), 400),
+    /not a stage after/,
+  );
+  await refusal(answerPause(first.deps, RUN, { decision: "request-changes" }), 400);
+  await answerPause(first.deps, RUN, { decision: "skip-to", skipTo: "build-and-test" });
+  assert.equal(first.calls.triggered.length, 1);
+});
+
+test("plan approval offers approve with notes, or starting at a later stage", async () => {
+  const { deps } = fakeDeps({ gates: [gate("plan-approval")] });
+  const view = await describeRun(deps, RUN);
+  assert.deepEqual(view.pause?.options, ["approve", "skip-to"]);
+  assert.deepEqual(view.pause?.laterStages, ["code-generation", "build-and-test"]);
+  assert.equal(view.pause?.stageId, undefined);
 });
 
 test("learn sends the selections to that stage's learning event", async () => {

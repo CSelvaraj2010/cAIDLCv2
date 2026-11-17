@@ -42,8 +42,15 @@ export default async function OverviewPage() {
                 <span className="text-muted-foreground">
                   {item.kind}
                   {item.stageId ? `: ${item.stageId}` : ""}
+                  {item.revision > 0 ? ` · revision ${item.revision} of 3` : ""}
                 </span>
                 <span className="ml-auto text-xs text-muted-foreground">{item.spaceName}</span>
+                <Link
+                  href={`/intents/${item.runId}${item.stageId ? `?stage=${item.stageId}` : ""}#gate`}
+                  className="rounded-md bg-gate px-2.5 py-1 text-xs font-semibold text-gate-foreground hover:opacity-90"
+                >
+                  Answer
+                </Link>
               </li>
             ))}
             {attention.failed.map((card) => (

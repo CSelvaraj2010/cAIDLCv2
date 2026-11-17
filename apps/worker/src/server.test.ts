@@ -92,7 +92,9 @@ test("the client starts, describes, answers, and cancels through the API", async
   gates = [{ executionId: "run-1", gateId: "human-gate", stageInstanceId: "run-1:end", status: "PENDING", answer: null }];
   const view = await client.describe("run-1");
   assert.equal(view.status, "paused");
-  assert.deepEqual(view.pause, { gateId: "human-gate", kind: "human-gate" });
+  assert.equal(view.pause?.gateId, "human-gate");
+  assert.equal(view.pause?.kind, "human-gate");
+  assert.deepEqual(view.pause?.options, ["approve"]);
 
   await client.answer("run-1", "ship it");
   assert.deepEqual(triggered, ["gate-answered"]);

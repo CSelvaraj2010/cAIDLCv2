@@ -35,6 +35,10 @@ CAIDLC_BOOTSTRAP_ADMIN_EMAIL=<the email you sign in with>
 # Live updates (apps/realtime reads the same secret from the repo-root .env)
 CAIDLC_REALTIME_SECRET=<32 or more random characters, identical in both files>
 NEXT_PUBLIC_CAIDLC_REALTIME_URL=ws://127.0.0.1:4200/ws
+
+# Answering gates from the browser (the worker's control API; the same token as the worker's)
+CAIDLC_WORKER_URL=http://127.0.0.1:4100
+CAIDLC_WORKER_TOKEN=<the worker's CAIDLC_WORKER_TOKEN>
 ```
 
 Generate a password or secret with:
@@ -71,3 +75,5 @@ pnpm --filter @caidlc/realtime dev
 | Signed in but "not a member of this space" | The email is not the bootstrap email and has not been invited |
 | Sign out fails | The Sign-out redirect is not set in the dashboard |
 | The intent page says "Not live" | The realtime server is not running, or `CAIDLC_REALTIME_SECRET` differs between the two files |
+| A gate shows "The worker is not reachable" instead of buttons | The worker is not running (`worker serve`), or `CAIDLC_WORKER_URL` / `CAIDLC_WORKER_TOKEN` are missing from `apps/web/.env.local` or differ from the worker's |
+| Every page says "This page couldn't load" | Postgres is not running. Start it; the next request retries the migration |

@@ -126,3 +126,30 @@ test("stage usage reported twice for one stage is refused", () => {
   };
   assert.throws(() => executionMetrics([event, event]), /usage twice/);
 });
+
+test("a revised stage adds each attempt's duration and usage; the same attempt twice is still refused", () => {
+  const at = (second: number) => `2026-11-16T00:00:${String(second).padStart(2, "0")}.000Z`;
+  const started = (attempt: number, second: number) => ({
+    type: "stage-started",
+    at: at(second),
+    payload: { stageInstanceId: "run:code-generation", stageId: "code-generation", attempt },
+  });
+  const finished = (second: number) => ({ type: "stage-finished", at: at(second), payload: { stageInstanceId: "run:code-generation", outputSeq: 1 } });
+  const usage = (second: number, inputTokens: number) => ({
+    type: "stage-usage",
+    at: at(second),
+    payload: {
+      stageInstanceId: "run:code-generation",
+      stageId: "code-generation",
+      usage: { inputTokens, outputTokens: 10, cacheReadTokens: 0, costUsd: 0.5 },
+    },
+  });
+  const metrics = executionMetrics([started(1, 0), usage(4, 100), finished(5), started(2, 10), usage(17, 300), finished(18)]);
+  const value = (id: string) => metrics.find((metric) => metric.metricId === id)?.value;
+  assert.equal(value("duration:code-generation"), 13_000);
+  assert.equal(value("duration"), 13_000);
+  assert.equal(value("input-tokens:code-generation"), 400);
+  assert.equal(value("input-tokens"), 400);
+  assert.equal(value("cost:code-generation"), 1);
+  assert.throws(() => executionMetrics([started(1, 0), finished(5), started(1, 10), finished(18)]), /started twice/);
+});

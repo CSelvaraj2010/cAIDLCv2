@@ -23,8 +23,9 @@ export class ControlClient {
     return this.call("GET", `intents/${encodeURIComponent(runId)}`);
   }
 
-  async answer(runId: string, text: string): Promise<void> {
-    await this.call("POST", `intents/${encodeURIComponent(runId)}/answer`, { text });
+  /** Free text approves; a decision object can request changes, accept as-is, or skip ahead. */
+  async answer(runId: string, answer: string | { decision: string; feedback?: string; skipTo?: string }): Promise<void> {
+    await this.call("POST", `intents/${encodeURIComponent(runId)}/answer`, typeof answer === "string" ? { text: answer } : answer);
   }
 
   async learn(runId: string, stageId: string, selections: unknown): Promise<void> {

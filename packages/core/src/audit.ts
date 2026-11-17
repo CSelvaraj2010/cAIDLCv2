@@ -4,8 +4,11 @@
  * The Timeline, the Audit view, and the aidlc-state export read events through upstreamEvent().
  */
 
-/** The engine version a run starts under. A run parked under an older version is not resumed. */
-export const ENGINE_VERSION = 2;
+/**
+ * The engine version a run starts under. A run parked under an older version is not resumed.
+ * 3: structured gate decisions, the revision loop, and skip-to.
+ */
+export const ENGINE_VERSION = 3;
 
 /** The upstream event names this platform emits, by upstream category. */
 export const upstreamEvents = {
@@ -93,6 +96,8 @@ export function upstreamEvent(type: string, payload: unknown): UpstreamEvent | n
       const gateId = String(field(payload, "gateId") ?? "");
       if (gateId === "plan-approval") return named("PLAN_APPROVAL_RECORDED");
       if (gateId.startsWith("summary:")) return named("SUMMARY_CONFIRMATION_RECORDED");
+      // Upstream names no event for a change request; the platform's own record keeps it.
+      if (field(payload, "decision") === "request-changes") return null;
       return named("GATE_APPROVED");
     }
     case "sensor-verdict": {

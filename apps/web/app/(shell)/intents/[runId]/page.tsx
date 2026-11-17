@@ -17,6 +17,9 @@ import {
   type StageRow,
 } from "@/lib/session"
 import { pool } from "@/lib/db"
+import { roleAllows } from "@caidlc/core"
+import { GateCard } from "@/components/session/gate-card"
+import { openGate, WorkerUnavailable, type GateView } from "@/lib/worker"
 import { phaseTone } from "@/lib/phase"
 import { graphOf, observabilityOf } from "@/lib/observe"
 import { GraphView } from "@/components/session/graph-view"
@@ -65,7 +68,8 @@ export default async function SessionPage({
   const header = await sessionHeader(runId)
   if (!header) notFound()
   // A non-member learns nothing about the run.
-  if (!(await roleOn(person, header.spaceId))) notFound()
+  const role = await roleOn(person, header.spaceId)
+  if (!role) notFound()
 
   const selectedStage = one(search.stage)
   const tab = tabs.find((item) => item.id === one(search.tab))?.id ?? "products"
@@ -81,6 +85,22 @@ export default async function SessionPage({
       .query<{ gate_id: string }>("select gate_id from execution_gates where execution_id = $1 and status = 'PENDING'", [runId])
       .then((result) => result.rows.map((row) => row.gate_id)),
   ])
+  const answered = await pool()
+    .query<{ gate_id: string; answer: string; updated_at: Date }>(
+      "select gate_id, answer, updated_at from execution_gates where execution_id = $1 and status = 'ANSWERED' order by updated_at",
+      [runId],
+    )
+    .then((result) => result.rows)
+  // The open gate's choices come from the worker, which also checks every answer.
+  let gate: GateView | undefined
+  let gateUnavailable: string | null = null
+  if (pendingGates.some((gateId) => !gateId.startsWith("learning:"))) {
+    try {
+      gate = await openGate(runId)
+    } catch (error) {
+      gateUnavailable = error instanceof WorkerUnavailable ? error.message : "The worker could not describe this gate."
+    }
+  }
   const link = (next: Record<string, string | undefined>) => {
     const query = new URLSearchParams()
     const merged = { view: view === "session" ? undefined : view, stage: selectedStage, tab: tab === "products" ? undefined : tab, ...next }
@@ -244,7 +264,37 @@ export default async function SessionPage({
                 {item.kind === "raw" ? <pre className="whitespace-pre-wrap font-mono text-xs text-muted-foreground">{item.text}</pre> : null}
               </li>
             ))}
-            {pendingGates.map((gateId) => (
+            {followed
+              ? answered
+                  .filter((row) => gateLabel(row.gate_id).stageId === followed.stageId)
+                  .map((row) => (
+                    <li key={row.gate_id} className="rounded border border-l-4 border-l-muted-foreground/30 bg-muted/30 px-3 py-2 text-xs">
+                      <span className="font-medium">{gateLabel(row.gate_id).kind}</span>
+                      {gateLabel(row.gate_id).revision > 0 ? (
+                        <span className="text-muted-foreground"> · revision {gateLabel(row.gate_id).revision}</span>
+                      ) : null}
+                      <span className="text-muted-foreground"> · {row.updated_at.toISOString().slice(11, 16)}</span>
+                      <p className={cn("mt-1 whitespace-pre-wrap", row.answer.startsWith("Changes requested") && "text-gate-foreground dark:text-gate")}>
+                        {row.answer}
+                      </p>
+                    </li>
+                  ))
+              : null}
+            {gate ? (
+              <li key={gate.gateId}>
+                <GateCard
+                  runId={runId}
+                  kind={gate.kind}
+                  stageId={gate.stageId}
+                  revision={gate.revision}
+                  maxRevisions={gate.maxRevisions}
+                  options={gate.options}
+                  laterStages={gate.laterStages}
+                  canAnswer={roleAllows(role, "answer")}
+                />
+              </li>
+            ) : null}
+            {pendingGates.filter((gateId) => !gate || gateId.startsWith("learning:")).map((gateId) => (
               <li key={gateId} className="rounded border border-l-4 border-gate/50 border-l-gate bg-gate/10 p-3">
                 <div className="flex items-center gap-2">
                   <NeedsApproval />
@@ -252,8 +302,9 @@ export default async function SessionPage({
                   {gateLabel(gateId).stageId ? <span className="text-muted-foreground">{gateLabel(gateId).stageId}</span> : null}
                 </div>
                 <p className="mt-2 text-xs text-muted-foreground">
-                  Answer from the worker for now: <code>answer {runId} &quot;…&quot;</code>. Gate cards with Approve and Request
-                  changes arrive with slice 10.
+                  {gateId.startsWith("learning:")
+                    ? <>Answer learning questions from the worker for now: <code>learn {runId} …</code>.</>
+                    : <>{gateUnavailable ?? "This gate cannot be answered here."} You can still answer from the worker: <code>answer {runId} &quot;…&quot;</code>.</>}
                 </p>
               </li>
             ))}

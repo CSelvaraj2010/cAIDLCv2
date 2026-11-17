@@ -20,7 +20,7 @@ const RUN_ID = /^[A-Za-z0-9_-]{1,128}$/;
  * GET  /health                      no token
  * POST /intents                     { text, scopeId? }      -> 202 { sessionId, runId }
  * GET  /intents/:runId                                      -> 200 run view
- * POST /intents/:runId/answer       { text }               -> 202
+ * POST /intents/:runId/answer       { text } or { decision, feedback?, skipTo?, text? } -> 202
  * POST /intents/:runId/learn        { stageId, selections } -> 202
  * POST /intents/:runId/cancel                               -> 200
  * PUT  /repository                  { url, baseBranch?, name? } -> 200 binding
@@ -84,7 +84,7 @@ async function handle(
     if (parts.length === 3 && method === "POST") {
       if (parts[2] === "answer") {
         const body = await readJson(request);
-        await answerPause(deps, runId, body.text);
+        await answerPause(deps, runId, "decision" in body ? body : body.text);
         send(response, 202, { runId });
         return;
       }

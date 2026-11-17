@@ -1,5 +1,12 @@
 import {
   ENGINE_VERSION,
+  MAX_REVISIONS,
+  baseGateId,
+  decisionText,
+  gateDecisionSchema,
+  gateOptions,
+  gateRevision,
+  type GateDecisionKind,
   intentInputSchema,
   learningAnswerSchema,
   learningEventName,
@@ -54,7 +61,19 @@ export type OperationDeps = {
   };
 };
 
-export type PendingPause = { gateId: string; kind: string };
+export type PendingPause = {
+  gateId: string;
+  kind: string;
+  /** The stage the gate belongs to; absent for plan approval. */
+  stageId?: string;
+  /** 0 for a stage's first run; 1 to MAX_REVISIONS after change requests. */
+  revision: number;
+  maxRevisions: number;
+  /** The decisions this gate accepts. */
+  options: GateDecisionKind[];
+  /** Stages a skip-to may name: the planned stages after this one. */
+  laterStages: string[];
+};
 
 export type PendingLearning = {
   gateId: string;
@@ -136,7 +155,7 @@ export async function describeRun(deps: OperationDeps, runId: string): Promise<R
   const run = await loadRun(deps, runId);
   const execution = await deps.execution.get(runId);
   const gates = await deps.execution.gates(runId);
-  const pause = pendingPause(gates);
+  const pause = await describePause(deps, runId, gates);
   const learning = await pendingLearning(deps, runId, gates);
   return {
     runId,
@@ -149,9 +168,15 @@ export async function describeRun(deps: OperationDeps, runId: string): Promise<R
   };
 }
 
-/** Answers the open non-learning pause. Answering resumes that same run. */
-export async function answerPause(deps: OperationDeps, runId: string, text: unknown): Promise<void> {
-  if (typeof text !== "string" || text.trim().length === 0) {
+/**
+ * Answers the open non-learning pause. Answering resumes that same run.
+ * The answer is free text (which approves, as the CLI has always sent), or a structured decision:
+ * { decision, feedback?, skipTo?, text? }. A decision must be one the gate offers.
+ */
+export async function answerPause(deps: OperationDeps, runId: string, answer: unknown): Promise<void> {
+  const structured = answer !== null && typeof answer === "object" && "decision" in answer;
+  const freeText = typeof answer === "string" ? answer : structured ? undefined : (answer as { text?: unknown } | null)?.text;
+  if (!structured && (typeof freeText !== "string" || freeText.trim().length === 0)) {
     throw new OperationError(400, "answer requires the answer text");
   }
   await assertOpenRun(deps, runId);
@@ -166,7 +191,27 @@ export async function answerPause(deps: OperationDeps, runId: string, text: unkn
     throw new OperationError(409, "No pause is open");
   }
   const target = resumeTarget(gate.gateId);
-  await deps.engine.triggerEvent({ runId, eventName: target.eventName, data: { text } });
+  if (!structured) {
+    await deps.engine.triggerEvent({ runId, eventName: target.eventName, data: { text: freeText as string } });
+    return;
+  }
+  const parsed = gateDecisionSchema.safeParse(answer);
+  if (!parsed.success) {
+    throw new OperationError(400, parsed.error.issues.map((issue) => issue.message).join("; "));
+  }
+  const pause = await describePause(deps, runId, [gate]);
+  if (!pause || !pause.options.includes(parsed.data.decision)) {
+    throw new OperationError(
+      409,
+      `Gate ${gate.gateId} does not offer ${parsed.data.decision}; it offers ${pause?.options.join(", ") ?? "nothing"}`,
+    );
+  }
+  if (parsed.data.decision === "skip-to" && !pause.laterStages.includes(parsed.data.skipTo ?? "")) {
+    throw new OperationError(400, `${parsed.data.skipTo} is not a stage after this gate`);
+  }
+  const custom = (answer as { text?: unknown }).text;
+  const text = typeof custom === "string" && custom.trim().length > 0 ? custom : decisionText(parsed.data);
+  await deps.engine.triggerEvent({ runId, eventName: target.eventName, data: { text, decision: parsed.data } });
 }
 
 /** Answers the open learning question for one stage. */
@@ -216,11 +261,39 @@ export async function cancelRun(deps: OperationDeps, runId: string): Promise<voi
   await deps.execution.appendEvent(runId, "run-cancelled", { from: execution.status });
 }
 
-export function pendingPause(gates: readonly GateState[]): PendingPause | undefined {
+export function pendingPause(gates: readonly GateState[]): Pick<PendingPause, "gateId" | "kind"> | undefined {
   const gate = gates.find((item) => item.status === "PENDING" && !item.gateId.startsWith("learning:"));
   if (!gate) return undefined;
   const target = resumeTarget(gate.gateId);
   return { gateId: target.gateId, kind: target.kind };
+}
+
+/** The open pause with what it offers: its revision, its decisions, and the stages a skip may name. */
+export async function describePause(
+  deps: OperationDeps,
+  runId: string,
+  gates: readonly GateState[],
+): Promise<PendingPause | undefined> {
+  const open = pendingPause(gates);
+  if (!open) return undefined;
+  const base = baseGateId(open.gateId);
+  const stageId = base.includes(":") ? base.slice(base.indexOf(":") + 1) : undefined;
+  const revision = gateRevision(open.gateId);
+  const events = await deps.execution.events(runId);
+  const planned = [...events].reverse().find((event) => event.type === "stages-planned")?.payload as
+    | { stageIds?: unknown }
+    | undefined;
+  const order = Array.isArray(planned?.stageIds) ? planned.stageIds.filter((id): id is string => typeof id === "string") : [];
+  const laterStages =
+    open.kind === "plan-approval" ? order.slice(1) : stageId && order.includes(stageId) ? order.slice(order.indexOf(stageId) + 1) : [];
+  return {
+    ...open,
+    ...(stageId && open.kind !== "plan-approval" ? { stageId } : {}),
+    revision,
+    maxRevisions: MAX_REVISIONS,
+    options: gateOptions({ kind: open.kind as Parameters<typeof gateOptions>[0]["kind"], revision, laterStages }),
+    laterStages,
+  };
 }
 
 async function pendingLearning(

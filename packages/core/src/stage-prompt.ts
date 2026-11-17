@@ -75,6 +75,10 @@ export type StagePromptInput = {
     summaryConfirmation: boolean;
     stageApproval: boolean;
   };
+  /** Set when a person sent this stage back: which revision this is, of how many, and why. */
+  revision?: { number: number; of: number; feedback: string } | null;
+  /** Notes the person gave with plan approval; every stage reads them. */
+  planNotes?: string | null;
 };
 
 /**
@@ -127,6 +131,30 @@ export function assembleStagePrompt(input: StagePromptInput): string {
         input.gates.stageApproval
           ? "- The person approves this stage after it ends, and can ask for changes then."
           : "- Stage approval is off for this run.",
+      ].join("\n"),
+    );
+  }
+  if (input.planNotes?.trim()) {
+    sections.push("## Notes from plan approval", input.planNotes.trim());
+  }
+  if (input.revision) {
+    sections.push(
+      `## Revision ${input.revision.number} of ${input.revision.of}`,
+      [
+        "The person reviewed this stage's last result and asked for changes:",
+        "",
+        input.revision.feedback
+          .trim()
+          .split(/\r?\n/)
+          .map((line) => `> ${line}`)
+          .join("\n"),
+        "",
+        "- Revise the work this stage already produced; do not start over. Read the earlier artifacts through the caidlc MCP tools" +
+          (input.repository ? " and the files already on the branch" : "") +
+          ".",
+        "- Address every point above. If a point cannot be done, say so and why in the stage summary.",
+        "- Write the revised artifacts through the MCP tools as usual; they replace the earlier versions.",
+        "- Start the stage summary with what changed in this revision.",
       ].join("\n"),
     );
   }

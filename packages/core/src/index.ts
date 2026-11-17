@@ -222,6 +222,17 @@ export {
 } from "./pause.js";
 export type { PauseKind, PauseSpec, PauseState } from "./pause.js";
 export {
+  MAX_REVISIONS,
+  baseGateId,
+  decisionOf,
+  decisionText,
+  gateDecisionSchema,
+  gateDecisions,
+  gateOptions,
+  gateRevision,
+} from "./gate-decision.js";
+export type { GateDecision, GateDecisionKind } from "./gate-decision.js";
+export {
   buildDelivery,
   deliveryRecordSchema,
   emptyDelivery,
