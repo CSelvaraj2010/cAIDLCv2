@@ -83,7 +83,7 @@ export const baselinePlacementSchema = z.object({
   stageId: z.string().min(1),
   phaseId: phaseIdSchema,
   position: z.number().int().nonnegative(),
-  scopes: z.record(scopeMembershipSchema),
+  scopes: z.record(z.string(), scopeMembershipSchema),
 });
 
 export type BaselinePlacement = z.infer<typeof baselinePlacementSchema>;
