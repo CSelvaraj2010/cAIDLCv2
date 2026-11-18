@@ -26,7 +26,7 @@ export async function POST(_request: Request, context: { params: Promise<{ runId
   }
   try {
     const { person } = await authorize(spaceId, "read")
-    const token = signScopeToken({ sub: person.id, channel: `intent:${runId}` }, secret)
+    const token = signScopeToken({ sub: person.id, name: person.name ?? person.email.split("@")[0], channel: `intent:${runId}` }, secret)
     return NextResponse.json({ token, channel: `intent:${runId}` }, { headers: { "cache-control": "no-store" } })
   } catch (error) {
     if (error instanceof AccessDenied) {

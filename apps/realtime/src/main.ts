@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { Pool } from "pg";
-import { listenForNotices, postgresRowLoader } from "./postgres.js";
+import { listenForNotices, postgresDocStore, postgresRowLoader } from "./postgres.js";
+import { DraftDocs } from "./yjs.js";
 import { createRealtimeServer } from "./server.js";
 
 /**
@@ -37,12 +38,15 @@ async function main(): Promise<void> {
   const port = Number(process.env.CAIDLC_REALTIME_PORT ?? "4200");
   const pool = new Pool({ connectionString: databaseUrl, max: 4 });
   const source = await listenForNotices(databaseUrl);
-  const server = createRealtimeServer({ secret, source, loadRow: postgresRowLoader(pool) });
+  // A dropped idle connection is logged, not fatal.
+  pool.on("error", (error) => console.error(`[realtime] postgres connection error: ${error.message}`));
+  const docs = new DraftDocs(await postgresDocStore(pool));
+  const server = createRealtimeServer({ secret, source, loadRow: postgresRowLoader(pool), docs });
   await new Promise<void>((resolveListen, rejectListen) => {
     server.once("error", rejectListen);
     server.listen(port, host, () => resolveListen());
   });
-  console.log(JSON.stringify({ realtime: `ws://${host}:${port}/ws` }));
+  console.log(JSON.stringify({ realtime: `ws://${host}:${port}/ws`, drafts: `ws://${host}:${port}/yjs/<draft:id>` }));
   await new Promise<void>((resolveStop) => {
     process.once("SIGINT", () => resolveStop());
     process.once("SIGTERM", () => resolveStop());

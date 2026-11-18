@@ -1,6 +1,8 @@
 "use client"
 
+import { useRouter } from "next/navigation"
 import { useEffect, useRef, useState, useTransition } from "react"
+import type { RelativePosition } from "yjs"
 import { Button } from "@workspace/ui/components/button"
 import { cn } from "@workspace/ui/lib/utils"
 import {
@@ -11,6 +13,7 @@ import {
   type DraftActionState,
 } from "@/app/(shell)/intents/new/actions"
 import { phaseTone } from "@/lib/phase"
+import { useSharedDraft, type Peer } from "./use-shared-draft"
 
 type Level = "Minimal" | "Standard" | "Comprehensive"
 const levels: Level[] = ["Minimal", "Standard", "Comprehensive"]
@@ -29,16 +32,39 @@ export type ComposeDraft = {
 
 export type ComposeScope = { id: string; name: string; description: string; depth: Level; keywords: string[] }
 
+/** Who else is in a part of the form, as small coloured name tags. */
+function Here({ peers, me, field }: { peers: Peer[]; me: number | null; field: string }) {
+  const here = peers.filter((peer) => peer.clientId !== me && peer.field === field)
+  if (here.length === 0) return null
+  return (
+    <span className="flex items-center gap-1" aria-label={`Also here: ${here.map((peer) => peer.name).join(", ")}`}>
+      {here.map((peer) => (
+        <span key={peer.clientId} className="rounded px-1.5 py-0.5 text-[10px] font-medium text-white" style={{ backgroundColor: peer.color }}>
+          {peer.name}
+        </span>
+      ))}
+    </span>
+  )
+}
+
 /**
  * The Compose screen for a draft intent: the prompt, Compose with AI, the scope picker, the stage grid,
- * depth, test strategy, and attachments. Each change saves on its own; Start snapshots the draft onto a run.
+ * depth, test strategy, and attachments. With the realtime server, every member edits one shared Yjs
+ * document (slice 17) and sees who is where; without it, each change saves on its own. Start snapshots
+ * the draft onto a run.
  */
 export function ComposeForm(props: {
   draft: ComposeDraft
   scopes: ComposeScope[]
   stages: Record<string, { phaseId: string; stageIds: string[] }[]>
   canEdit: boolean
+  realtimeUrl: string | null
 }) {
+  const router = useRouter()
+  const shared = useSharedDraft(props.draft.id, props.realtimeUrl)
+  const textArea = useRef<HTMLTextAreaElement | null>(null)
+  const cursor = useRef<{ start: RelativePosition | null; end: RelativePosition | null }>({ start: null, end: null })
+  const seenVersion = useRef<number | null>(null)
   const [text, setText] = useState(props.draft.text)
   const [scopeId, setScopeId] = useState(props.draft.scopeId)
   const [depth, setDepth] = useState<Level | null>(props.draft.depth)
@@ -64,9 +90,42 @@ export function ComposeForm(props: {
   const save = (change: Parameters<typeof saveDraftAction>[1]) =>
     startTransition(async () => setStatus(await saveDraftAction(props.draft.id, change)))
 
+  // Shared document → form. A remote edit keeps the local cursor at the same place in the text.
+  useEffect(() => {
+    if (shared.text === null || shared.text === text) return
+    setText(shared.text)
+    const area = textArea.current
+    if (area && document.activeElement === area) {
+      const start = shared.resolve(cursor.current.start)
+      const end = shared.resolve(cursor.current.end)
+      requestAnimationFrame(() => {
+        if (start !== null && end !== null) area.setSelectionRange(start, end)
+      })
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shared.text])
+  useEffect(() => {
+    const fields = shared.fields
+    if (!fields) return
+    setScopeId(fields.scopeId)
+    setDepth(fields.depth as Level | null)
+    setTestStrategy(fields.testStrategy as Level | null)
+    setSkipStages(fields.skipStages)
+    // Another member changed the attachments: load them from the draft.
+    if (seenVersion.current !== null && fields.attachmentsVersion !== seenVersion.current) router.refresh()
+    seenVersion.current = fields.attachmentsVersion
+  }, [shared.fields, router])
+  useEffect(() => setAttachments(props.draft.attachments), [props.draft.attachments])
+
+  const remember = () => {
+    const area = textArea.current
+    if (!area || !shared.live) return
+    cursor.current = { start: shared.anchor(area.selectionStart), end: shared.anchor(area.selectionEnd) }
+  }
+
   // The prompt saves a moment after typing stops; every other field saves when it changes.
   useEffect(() => {
-    if (text === props.draft.text) return
+    if (shared.live || text === props.draft.text) return
     if (textTimer.current) clearTimeout(textTimer.current)
     textTimer.current = setTimeout(() => save({ text }), 700)
     return () => {
@@ -78,14 +137,33 @@ export function ComposeForm(props: {
   const pickScope = (id: string) => {
     setScopeId(id)
     setSkipStages([])
-    save({ scopeId: id, skipStages: [] })
+    if (shared.live) {
+      shared.setField("scopeId", id)
+      shared.setField("skipStages", [])
+    } else save({ scopeId: id, skipStages: [] })
   }
 
   const toggleStage = (stageId: string) => {
     const next = skipStages.includes(stageId) ? skipStages.filter((id) => id !== stageId) : [...skipStages, stageId]
     setSkipStages(next)
-    save({ skipStages: next })
+    if (shared.live) shared.setField("skipStages", next)
+    else save({ skipStages: next })
   }
+
+  const setLevel = (key: "depth" | "testStrategy", value: Level | null) => {
+    if (key === "depth") setDepth(value)
+    else setTestStrategy(value)
+    if (shared.live) shared.setField(key, value)
+    else save({ [key]: value })
+  }
+
+  const saveAttachments = (next: ComposeDraft["attachments"]) =>
+    startTransition(async () => {
+      const result = await saveDraftAction(props.draft.id, { attachments: next })
+      setStatus(result)
+      // Tell the other members to reload them; the files themselves stay on the draft row.
+      if (!result.error && shared.live) shared.setField("attachmentsVersion", (shared.fields?.attachmentsVersion ?? 0) + 1)
+    })
 
   const addFiles = async (files: FileList | null) => {
     if (!files) return
@@ -108,13 +186,13 @@ export function ComposeForm(props: {
       next.push({ name, body })
     }
     setAttachments(next)
-    save({ attachments: next })
+    saveAttachments(next)
   }
 
   const removeFile = (name: string) => {
     const next = attachments.filter((item) => item.name !== name)
     setAttachments(next)
-    save({ attachments: next })
+    saveAttachments(next)
   }
 
   const composeWithAi = () =>
@@ -129,11 +207,24 @@ export function ComposeForm(props: {
     setText(suggestion.text)
     setScopeId(suggestion.scopeId)
     setSkipStages([])
-    save({ text: suggestion.text, scopeId: suggestion.scopeId, skipStages: [] })
+    if (shared.live) {
+      shared.editText(suggestion.text)
+      shared.setField("scopeId", suggestion.scopeId)
+      shared.setField("skipStages", [])
+    } else save({ text: suggestion.text, scopeId: suggestion.scopeId, skipStages: [] })
     setSuggestion(undefined)
   }
 
-  const start = () => startTransition(async () => setStatus(await startDraftAction(props.draft.id)))
+  // The realtime server writes the shared document back to the draft a moment after edits settle;
+  // Start writes what this member sees first, so it never starts from a stale row.
+  const start = () =>
+    startTransition(async () => {
+      if (shared.live) {
+        const flushed = await saveDraftAction(props.draft.id, { text, scopeId, depth, testStrategy, skipStages })
+        if (flushed.error) return setStatus(flushed)
+      }
+      setStatus(await startDraftAction(props.draft.id))
+    })
   const discard = () => startTransition(async () => setStatus(await discardDraftAction(props.draft.id)))
 
   const disabled = !props.canEdit
@@ -146,13 +237,22 @@ export function ComposeForm(props: {
             <h2 id="intent-heading" className="text-sm font-semibold">
               Intent
             </h2>
+            <Here peers={shared.peers} me={shared.me} field="intent" />
             <span className="ml-auto text-xs text-muted-foreground" role="status">
-              {pending ? "Saving…" : status.saved ? "Saved" : ""}
+              {shared.live ? "Shared · changes sync live" : pending ? "Saving…" : status.saved ? "Saved" : ""}
             </span>
           </div>
           <textarea
+            ref={textArea}
             value={text}
-            onChange={(event) => setText(event.target.value)}
+            onChange={(event) => {
+              setText(event.target.value)
+              if (shared.live) shared.editText(event.target.value)
+              remember()
+            }}
+            onSelect={remember}
+            onKeyUp={remember}
+            onFocus={() => shared.setFocus("intent")}
             disabled={disabled}
             rows={7}
             maxLength={20_000}
@@ -187,10 +287,13 @@ export function ComposeForm(props: {
         </section>
 
         <section aria-labelledby="scope-heading" className="space-y-2">
-          <h2 id="scope-heading" className="text-sm font-semibold">
-            Scope
-          </h2>
-          <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3" role="radiogroup" aria-label="Scope">
+          <div className="flex items-center gap-2">
+            <h2 id="scope-heading" className="text-sm font-semibold">
+              Scope
+            </h2>
+            <Here peers={shared.peers} me={shared.me} field="scope" />
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3" role="radiogroup" aria-label="Scope" onFocus={() => shared.setFocus("scope")}>
             {props.scopes.map((item) => (
               <button
                 key={item.id}
@@ -223,8 +326,9 @@ export function ComposeForm(props: {
               <span className="text-xs text-muted-foreground">
                 {running} of {stageCount} on. Turn a stage off to skip it for this intent.
               </span>
+              <Here peers={shared.peers} me={shared.me} field="stages" />
             </div>
-            <div className="flex flex-wrap gap-3">
+            <div className="flex flex-wrap gap-3" onFocus={() => shared.setFocus("stages")}>
               {phases.map((phase) => {
                 const tone = phaseTone(phase.phaseId)
                 return (
@@ -252,20 +356,36 @@ export function ComposeForm(props: {
       </div>
 
       <aside className="space-y-5">
-        <section aria-labelledby="settings-heading" className="space-y-3 rounded-md border p-3">
-          <h2 id="settings-heading" className="text-sm font-semibold">
-            Settings
-          </h2>
+        {shared.peers.length > 0 ? (
+          <section aria-label="On this draft" className="space-y-1.5 rounded-md border p-3">
+            <h2 className="text-sm font-semibold">On this draft</h2>
+            <ul className="space-y-1 text-xs">
+              {shared.peers.map((peer) => (
+                <li key={peer.clientId} className="flex items-center gap-2">
+                  <span className="size-2 rounded-full" style={{ backgroundColor: peer.color }} aria-hidden />
+                  <span className="font-medium">
+                    {peer.name}
+                    {peer.clientId === shared.me ? " (you)" : ""}
+                  </span>
+                  <span className="text-muted-foreground">{peer.field ? `in ${peer.field}` : ""}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
+        <section aria-labelledby="settings-heading" className="space-y-3 rounded-md border p-3" onFocus={() => shared.setFocus("settings")}>
+          <div className="flex items-center gap-2">
+            <h2 id="settings-heading" className="text-sm font-semibold">
+              Settings
+            </h2>
+            <Here peers={shared.peers} me={shared.me} field="settings" />
+          </div>
           <label className="block space-y-1 text-xs">
             <span className="font-medium">Depth</span>
             <select
               value={depth ?? ""}
               disabled={disabled}
-              onChange={(event) => {
-                const value = (event.target.value || null) as Level | null
-                setDepth(value)
-                save({ depth: value })
-              }}
+              onChange={(event) => setLevel("depth", (event.target.value || null) as Level | null)}
               className="h-8 w-full rounded-md border bg-background px-2"
             >
               <option value="">{scope ? `Scope default (${scope.depth})` : "Scope default"}</option>
@@ -281,11 +401,7 @@ export function ComposeForm(props: {
             <select
               value={testStrategy ?? ""}
               disabled={disabled}
-              onChange={(event) => {
-                const value = (event.target.value || null) as Level | null
-                setTestStrategy(value)
-                save({ testStrategy: value })
-              }}
+              onChange={(event) => setLevel("testStrategy", (event.target.value || null) as Level | null)}
               className="h-8 w-full rounded-md border bg-background px-2"
             >
               <option value="">Same as depth</option>

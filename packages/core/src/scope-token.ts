@@ -8,12 +8,17 @@ import { z } from "zod";
  */
 export const SCOPE_TOKEN_SECONDS = 600;
 
-export const channelSchema = z.string().regex(/^intent:[A-Za-z0-9_:-]{1,128}$/);
+/** An intent's live channel, or a draft's co-editing document (slice 17). */
+export const channelSchema = z
+  .string()
+  .regex(/^intent:[A-Za-z0-9_:-]{1,128}$|^draft:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 
 export const scopeClaimsSchema = z.object({
   /** Who the token was issued to: a member id, or "operator" before membership lands. */
   sub: z.string().min(1).max(200),
   channel: channelSchema,
+  /** The member's display name, for presence. */
+  name: z.string().min(1).max(100).optional(),
   /** Expiry, seconds since the epoch. */
   exp: z.number().int().positive(),
 });
@@ -31,7 +36,7 @@ function assertSecret(secret: string): void {
 }
 
 export function signScopeToken(
-  input: { sub: string; channel: string; ttlSeconds?: number; now?: number },
+  input: { sub: string; channel: string; name?: string; ttlSeconds?: number; now?: number },
   secret: string,
 ): string {
   assertSecret(secret);
@@ -39,6 +44,7 @@ export function signScopeToken(
   const claims = scopeClaimsSchema.parse({
     sub: input.sub,
     channel: input.channel,
+    ...(input.name ? { name: input.name.slice(0, 100) } : {}),
     exp: now + (input.ttlSeconds ?? SCOPE_TOKEN_SECONDS),
   });
   const body = Buffer.from(JSON.stringify(claims), "utf8").toString("base64url");
