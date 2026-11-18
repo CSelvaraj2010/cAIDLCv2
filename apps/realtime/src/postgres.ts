@@ -1,3 +1,5 @@
+import { PostgresDrafts } from "@caidlc/space";
+import type { DocStore } from "./yjs.js";
 import { Client, type Pool } from "pg";
 import type { IntentNotice, NoticeSource, RowLoader } from "./server.js";
 
@@ -81,5 +83,62 @@ export function postgresRowLoader(pool: Pool): RowLoader {
       return result.rows[0];
     }
     return undefined;
+  };
+}
+
+const docSql = `
+create table if not exists draft_doc_updates (
+  seq bigserial primary key,
+  draft_id uuid not null,
+  update bytea not null,
+  at timestamptz not null default now()
+);
+create index if not exists draft_doc_updates_draft on draft_doc_updates (draft_id, seq);
+`;
+
+/** Draft documents: Yjs updates in Postgres, seeded from and written back to the draft row. */
+export async function postgresDocStore(pool: Pool): Promise<DocStore> {
+  const drafts = new PostgresDrafts(pool);
+  await drafts.migrate();
+  await pool.query(docSql);
+  return {
+    async load(draftId) {
+      const result = await pool.query<{ update: Buffer }>("select update from draft_doc_updates where draft_id = $1 order by seq", [draftId]);
+      return result.rows.map((row) => new Uint8Array(row.update));
+    },
+    async append(draftId, update) {
+      await pool.query("insert into draft_doc_updates (draft_id, update) values ($1, $2)", [draftId, Buffer.from(update)]);
+    },
+    async compact(draftId, merged) {
+      const client = await pool.connect();
+      try {
+        await client.query("begin");
+        const max = await client.query<{ seq: string | null }>("select max(seq) as seq from draft_doc_updates where draft_id = $1", [draftId]);
+        await client.query("delete from draft_doc_updates where draft_id = $1 and seq <= $2", [draftId, max.rows[0]?.seq ?? 0]);
+        await client.query("insert into draft_doc_updates (draft_id, update) values ($1, $2)", [draftId, Buffer.from(merged)]);
+        await client.query("commit");
+      } catch (error) {
+        await client.query("rollback").catch(() => undefined);
+        throw error;
+      } finally {
+        client.release();
+      }
+    },
+    async seed(draftId) {
+      const draft = await drafts.get(draftId).catch(() => undefined);
+      if (!draft || draft.status !== "DRAFT") return undefined;
+      return { text: draft.text, scopeId: draft.scopeId, depth: draft.depth, testStrategy: draft.testStrategy, skipStages: draft.skipStages };
+    },
+    async writeBack(draftId, fields) {
+      const level = (value: string | null) =>
+        value === "Minimal" || value === "Standard" || value === "Comprehensive" ? value : null;
+      await drafts.update(draftId, {
+        text: fields.text.slice(0, 20_000),
+        scopeId: fields.scopeId,
+        depth: level(fields.depth),
+        testStrategy: level(fields.testStrategy),
+        skipStages: fields.skipStages,
+      });
+    },
   };
 }

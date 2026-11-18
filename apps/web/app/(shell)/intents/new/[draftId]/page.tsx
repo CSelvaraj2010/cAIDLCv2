@@ -55,6 +55,7 @@ export default async function ComposePage({ params }: { params: Promise<{ draftI
           scopes={scopes}
           stages={stages}
           canEdit={roleAllows(role, "start-intent")}
+          realtimeUrl={process.env.NEXT_PUBLIC_CAIDLC_REALTIME_URL ?? null}
         />
       )}
     </main>

@@ -32,13 +32,20 @@ after(async () => {
 });
 
 /** Opens a socket and collects every message it receives. */
-function open(token: string): Promise<{ socket: WebSocket; messages: Record<string, unknown>[]; closed: Promise<number> }> {
+function open(
+  token: string,
+): Promise<{ socket: WebSocket; messages: Record<string, unknown>[]; presence: Record<string, unknown>[]; closed: Promise<number> }> {
   return new Promise((resolve, reject) => {
     const socket = new WebSocket(`${base}/ws?token=${encodeURIComponent(token)}`);
     const messages: Record<string, unknown>[] = [];
+    const presence: Record<string, unknown>[] = [];
     const closed = new Promise<number>((done) => socket.on("close", (code) => done(code)));
-    socket.on("message", (data) => messages.push(JSON.parse(String(data)) as Record<string, unknown>));
-    socket.on("open", () => resolve({ socket, messages, closed }));
+    socket.on("message", (data) => {
+      const message = JSON.parse(String(data)) as Record<string, unknown>;
+      // Viewer lists are checked in their own test.
+      (message.type === "presence" ? presence : messages).push(message);
+    });
+    socket.on("open", () => resolve({ socket, messages, presence, closed }));
     socket.on("unexpected-response", (_request, response) => reject(new Error(`HTTP ${response.statusCode}`)));
     socket.on("error", () => undefined);
   });
@@ -138,4 +145,20 @@ test("a status write on a real execution reaches its subscriber through the trig
     await source.close();
     await pool.end();
   }
+});
+
+test("everyone on an intent channel sees who is viewing it, one entry per member", async () => {
+  const a = await open(signScopeToken({ sub: "m1", name: "Ada", channel: "intent:run_p", now: clock }, secret));
+  await until(() => a.presence.length === 1);
+  const b = await open(signScopeToken({ sub: "m2", name: "Bo", channel: "intent:run_p", now: clock }, secret));
+  const twice = await open(signScopeToken({ sub: "m2", name: "Bo", channel: "intent:run_p", now: clock }, secret));
+  await until(() => a.presence.length === 3);
+  assert.deepEqual(a.presence.at(-1)?.viewers, [
+    { sub: "m1", name: "Ada" },
+    { sub: "m2", name: "Bo" },
+  ]);
+  b.socket.close();
+  twice.socket.close();
+  await until(() => (a.presence.at(-1)?.viewers as unknown[]).length === 1);
+  a.socket.close();
 });
