@@ -18,7 +18,7 @@ const cost = (usd: number | null) => (usd === null ? "unavailable" : usd < 0.01 
 const verdictMark: Record<SensorCell["verdict"], { mark: string; className: string; label: string }> = {
   passed: { mark: "✓", className: "bg-phase-operation/15 text-phase-operation", label: "passed" },
   failed: { mark: "✕", className: "bg-destructive/15 text-destructive", label: "failed" },
-  could_not_run: { mark: "?", className: "bg-muted text-muted-foreground", label: "could not run" },
+  could_not_run: { mark: "?", className: "bg-muted text-muted-foreground", label: "inconclusive" },
 }
 
 /** Studio-style metrics and traces for one run: where the time went, what it cost, which checks held. */

@@ -3,6 +3,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   MAX_REVISIONS,
+  readWriteSensor,
+  writeSensorCommand,
+  writeSensorsFor,
   MAX_QUESTION_ROUNDS,
   CLAUDE_CONFIG_DIR,
   answersPrompt,
@@ -780,16 +783,21 @@ export function createIntentWorkflow(
           let output = (executed as typeof executed | undefined)?.output ?? "";
           let sandboxId = (provisioned as typeof provisioned | undefined)?.id ?? "";
 
-          await step.run(id("commit"), async () => {
+          const touched: string[] = [];
+          const firstCommit = await step.run(id("commit"), async () => {
             if (!branch) return null;
             try {
               const saved = await commitStage(stageInstanceId, stageId, provisioned.id, "succeeded", output);
-              return saved ? { commit: saved.commit, files: saved.changes.length } : null;
+              return saved
+                ? { commit: saved.commit, files: saved.changes.length, paths: saved.changes.filter((change) => change.status !== "D").map((change) => change.path) }
+                : null;
             } catch (error) {
               await failStage(stageInstanceId, stageId, provisioned.id, error);
               throw error;
             }
           });
+
+          touched.push(...((firstCommit as { paths?: string[] } | null | undefined)?.paths ?? []));
 
           await step.run(id("record-usage"), async () => {
             const event = await execution.appendEvent(runId, "stage-usage", {
@@ -870,11 +878,13 @@ export function createIntentWorkflow(
               }
             });
             const resumed = await step.run(q("execute"), async () => runCli(resumedBox.id, restored.cliSessionId));
-            await step.run(q("commit"), async () => {
+            const roundCommit = await step.run(q("commit"), async () => {
               if (!branch) return null;
               try {
                 const saved = await commitStage(stageInstanceId, stageId, resumedBox.id, "succeeded", resumed.output);
-                return saved ? { commit: saved.commit, files: saved.changes.length } : null;
+                return saved
+                ? { commit: saved.commit, files: saved.changes.length, paths: saved.changes.filter((change) => change.status !== "D").map((change) => change.path) }
+                : null;
               } catch (error) {
                 await failStage(stageInstanceId, stageId, resumedBox.id, error);
                 throw error;
@@ -890,6 +900,7 @@ export function createIntentWorkflow(
               });
               return { seq: event.seq };
             });
+            touched.push(...((roundCommit as { paths?: string[] } | null | undefined)?.paths ?? []));
             output = (resumed as typeof resumed | undefined)?.output ?? output;
             sandboxId = (resumedBox as typeof resumedBox | undefined)?.id ?? sandboxId;
             openRound = (resumed as typeof resumed | undefined)?.round ?? null;
@@ -922,6 +933,69 @@ export function createIntentWorkflow(
           }
 
           const last = sandboxId;
+          const changed = [...new Set(touched)];
+          // Write-mode sensors (linter, type-check) check the files the stage changed, in its sandbox.
+          await step.run(id("sense-writes"), async () => {
+            try {
+              const pin = workflowPinSchema.parse(pinned);
+              const heads = await catalog.listBlocks(pin.owner);
+              const scopeHead = heads.find((block) => block.type === "scope" && block.id === input.scopeId);
+              const scopeBody = scopeHead
+                ? await catalog.getBlock({ owner: pin.owner, type: "scope", id: scopeHead.id, version: scopeHead.version })
+                : undefined;
+              if (!scopeBody || !scopeRunsSensors(scopeBody) || changed.length === 0) return { fired: [] };
+              const stageBody = await catalog.getBlock({
+                owner: planned.blockOwner,
+                type: "stage",
+                id: stageId,
+                version: planned.blockVersion,
+              });
+              if (stageBody === undefined) return { fired: [] };
+              const sensorIds = stageSensorIds(stageBody);
+              const sensorBodies: Record<string, string> = {};
+              const severities: Record<string, "advisory" | "blocking"> = {};
+              for (const sensorId of sensorIds) {
+                const head = heads.find((block) => block.type === "sensor" && block.id === sensorId);
+                if (!head) continue;
+                const body = await catalog.getBlock({ owner: pin.owner, type: "sensor", id: head.id, version: head.version });
+                if (body === undefined) continue;
+                sensorBodies[sensorId] = body;
+                severities[sensorId] = /^default_severity:\s*blocking\s*$/m.test(body) ? "blocking" : "advisory";
+              }
+              const fired = [];
+              for (const sensor of writeSensorsFor({ sensorIds, sensorBodies, severities, touched: changed })) {
+                let result;
+                try {
+                  result = readWriteSensor(sensor, await stage.sandbox.execute(last, writeSensorCommand(sensor), {}));
+                } catch (error) {
+                  result = { verdict: "could_not_run" as const, detail: `The check did not finish: ${error instanceof Error ? error.message : String(error)}`.slice(0, 2000) };
+                }
+                await execution.recordSensor({
+                  executionId: runId,
+                  stageInstanceId,
+                  sensorId: sensor.sensorId,
+                  verdict: result.verdict,
+                  severity: sensor.severity,
+                  detail: result.detail,
+                });
+                await execution.appendEvent(runId, "sensor-verdict", {
+                  stageInstanceId,
+                  sensorId: sensor.sensorId,
+                  verdict: result.verdict,
+                  severity: sensor.severity,
+                  fire: "write",
+                  files: sensor.files.length,
+                });
+                fired.push({ sensorId: sensor.sensorId, verdict: result.verdict, files: sensor.files.length });
+              }
+              const blocking = fired.find((item) => item.verdict === "failed" && severities[item.sensorId] === "blocking");
+              if (blocking) throw new Error(`Sensor ${blocking.sensorId} failed`);
+              return { fired };
+            } catch (error) {
+              await failStage(stageInstanceId, stageId, last, error);
+              throw error;
+            }
+          });
           await step.run(id("destroy"), async () => {
             await stage.sandbox.destroy(last);
             return { destroyed: last };

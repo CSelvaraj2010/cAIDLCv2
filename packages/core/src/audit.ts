@@ -10,8 +10,9 @@
  * 4: stage reviewers (review step in the stage loop).
  * 5: phase-boundary verification (verify-phase step and gate in the stage loop).
  * 6: stage questions (ask_question, question gates, and resuming the CLI conversation).
+ * 7: write-mode sensors (sense-writes step in the stage loop).
  */
-export const ENGINE_VERSION = 6;
+export const ENGINE_VERSION = 7;
 
 /** The upstream event names this platform emits, by upstream category. */
 export const upstreamEvents = {

@@ -24,7 +24,7 @@ consumes:
 `;
 
 function manifest(id: string, severity = "advisory"): string {
-  return `---\nid: ${id}\ndefault_severity: ${severity}\n---\n# ${id}\n`;
+  return `---\nid: ${id}\ndefault_severity: ${severity}\nfire_on: gate\n---\n# ${id}\n`;
 }
 
 const sensors = {

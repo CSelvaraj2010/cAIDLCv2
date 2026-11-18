@@ -1,4 +1,4 @@
-# Stage runtime: the three headless CLIs a settings snapshot can name, plus git.
+# Stage runtime: the three headless CLIs a settings snapshot can name, git, and the write-mode sensor tools.
 # Versions are pinned and were at least 14 days old when chosen (2026-11-16).
 FROM node:22-bookworm-slim
 
@@ -9,10 +9,16 @@ RUN apt-get update \
 ARG CLAUDE_CODE_VERSION=2.1.316
 ARG CODEX_VERSION=0.166.0
 ARG OPENCODE_VERSION=1.19.5
+# The write-mode sensors' tools (type-check, linter). A stage sandbox has no network to install them and a
+# checkout usually has no node_modules; a project's own tsc or eslint in node_modules is preferred when present.
+ARG TYPESCRIPT_VERSION=5.9.3
+ARG ESLINT_VERSION=9.39.1
 RUN npm install -g --omit=dev \
       "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
       "@openai/codex@${CODEX_VERSION}" \
       "opencode-ai@${OPENCODE_VERSION}" \
+      "typescript@${TYPESCRIPT_VERSION}" \
+      "eslint@${ESLINT_VERSION}" \
  && npm cache clean --force
 
 WORKDIR /opt/stage
