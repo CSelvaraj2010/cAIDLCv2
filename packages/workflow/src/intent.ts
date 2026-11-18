@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   MAX_REVISIONS,
+  ATTACHMENTS_DIR,
   readWriteSensor,
   writeSensorCommand,
   writeSensorsFor,
@@ -261,14 +262,16 @@ export function createIntentWorkflow(
           throw new Error(`Workflow ${pin.owner} ${pin.workflowId} version ${pin.version} has no composition`);
         }
         try {
-          const stages = stagesForScope(composition, input.scopeId);
+          // Stages turned off in the Compose stage grid are skipped like the scope's own skips.
+          const turnedOff = new Set(input.skipStages ?? []);
+          const stages = stagesForScope(composition, input.scopeId).filter((placement) => !turnedOff.has(placement.stageId));
           if (stages.length === 0) {
             throw new Error(`Scope ${input.scopeId} executes no stages`);
           }
           return {
             ruleRefs: composition.ruleRefs,
             skipped: composition.placements
-              .filter((placement) => placement.scopes[input.scopeId] === "SKIP")
+              .filter((placement) => placement.scopes[input.scopeId] === "SKIP" || turnedOff.has(placement.stageId))
               .map((placement) => placement.stageId),
             stages: stages.map((placement) => {
               if (!placement.blockOwner || placement.blockVersion === undefined) {
@@ -306,7 +309,11 @@ export function createIntentWorkflow(
             status: "SKIPPED",
             attempt: 1,
           });
-          await execution.appendEvent(runId, "stage-skipped", { stageInstanceId: `${runId}:${stageId}`, stageId });
+          await execution.appendEvent(runId, "stage-skipped", {
+            stageInstanceId: `${runId}:${stageId}`,
+            stageId,
+            ...((input.skipStages ?? []).includes(stageId) ? { reason: "compose" } : {}),
+          });
         }
         // The order stages run in; a gate's skip-to choices are the stages after its own.
         await execution.appendEvent(runId, "stages-planned", { stageIds: plan.stages.map((planned) => planned.stageId) });
@@ -644,6 +651,9 @@ export function createIntentWorkflow(
                 throw new Error(`Stage block ${stageId} version ${planned.blockVersion} is not in the catalog`);
               }
               await stage.sandbox.writeFile(provisioned.id, "stage.md", body);
+              for (const attachment of input.attachments ?? []) {
+                await stage.sandbox.writeFile(provisioned.id, `${ATTACHMENTS_DIR}/${attachment.name}`, attachment.body);
+              }
               // Agents and rules resolve to the latest heads for the stage's owner. With one imported commit
               // those are the pinned bytes; the versions used are returned so the run records what the prompt held.
               const heads = await catalog.listBlocks(planned.blockOwner);
@@ -685,6 +695,11 @@ export function createIntentWorkflow(
                 },
                 revision: feedback ? { number: revision, of: MAX_REVISIONS, feedback } : null,
                 planNotes,
+                settings: {
+                  depth: input.depth ?? null,
+                  testStrategy: input.testStrategy ?? input.depth ?? null,
+                  attachments: input.attachments ?? [],
+                },
                 answered: (await execution.questions(runId))
                   .filter((question) => question.answer !== null && question.stageInstanceId !== stageInstanceId)
                   .map((question) => ({
@@ -885,6 +900,9 @@ export function createIntentWorkflow(
                   await stage.sandbox.writeFile(resumedBox.id, file.path, file.body);
                 }
                 await stage.sandbox.writeFile(resumedBox.id, PROMPT_FILE, answersPrompt(asked, answer, roundOf));
+                for (const attachment of input.attachments ?? []) {
+                  await stage.sandbox.writeFile(resumedBox.id, `${ATTACHMENTS_DIR}/${attachment.name}`, attachment.body);
+                }
                 await execution.appendEvent(runId, "questions-answered", {
                   stageInstanceId,
                   stageId,

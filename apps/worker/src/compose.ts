@@ -1,3 +1,5 @@
+import Anthropic from "@anthropic-ai/sdk";
+import { suggestCompose, type ScopeChoice } from "./compose-ai.js";
 import { randomBytes } from "node:crypto";
 import { cliEgress, sandboxPolicySchema } from "@caidlc/core";
 import { PostgresArtifactStore } from "@caidlc/artifact";
@@ -169,6 +171,18 @@ export async function compose(databaseUrl: string) {
       sandbox,
       engine,
       workflowId: INTENT_WORKFLOW_ID,
+      // Compose with AI runs here with the worker's Anthropic credential, on the space's model.
+      ...(modelTokens.anthropic
+        ? {
+            suggest: (() => {
+              const client = new Anthropic({ apiKey: modelTokens.anthropic });
+              return async (spaceId: string, input: { text: string; scopes: readonly ScopeChoice[] }) => {
+                const chosen = (await space.get(spaceId)) ?? (await space.ensureDefault());
+                return suggestCompose(client, chosen.settings.model, input);
+              };
+            })(),
+          }
+        : {}),
     };
   } catch (error) {
     await sandbox.closeEgress().catch(() => undefined);

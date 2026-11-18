@@ -5,6 +5,7 @@ import {
   bindRepository,
   answerPause,
   cancelRun,
+  suggestForDraft,
   describeRun,
   OperationError,
   startIntent,
@@ -18,10 +19,11 @@ const RUN_ID = /^[A-Za-z0-9_-]{1,128}$/;
  * The worker control API. The web app calls it from its server, never from a browser.
  *
  * GET  /health                      no token
- * POST /intents                     { text, scopeId? }      -> 202 { sessionId, runId }
+ * POST /intents                     { text, scopeId?, spaceId?, depth?, testStrategy?, skipStages?, attachments?, draftId? } -> 202 { sessionId, runId }
  * GET  /intents/:runId                                      -> 200 run view
  * POST /intents/:runId/answer       { text } or { decision, feedback?, skipTo?, text? } or { questions } -> 202
  * POST /intents/:runId/learn        { stageId, selections } -> 202
+ * POST /compose                    { spaceId?, text, scopes } -> 200 { scopeId, why, text }
  * POST /intents/:runId/cancel                               -> 200
  * PUT  /repository                  { url, baseBranch?, name? } -> 200 binding
  */
@@ -63,13 +65,18 @@ async function handle(
       send(response, 200, await bindRepository(deps, { url: body.url, baseBranch: body.baseBranch, name: body.name }));
       return;
     }
+    if (parts[0] === "compose" && parts.length === 1 && method === "POST") {
+      const body = await readJson(request);
+      send(response, 200, await suggestForDraft(deps, body));
+      return;
+    }
     if (parts[0] !== "intents") {
       send(response, 404, { error: "Not found" });
       return;
     }
     if (parts.length === 1 && method === "POST") {
       const body = await readJson(request);
-      send(response, 202, await startIntent(deps, { text: body.text, scopeId: body.scopeId }));
+      send(response, 202, await startIntent(deps, body));
       return;
     }
     const runId = parts[1];

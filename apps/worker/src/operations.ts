@@ -1,3 +1,4 @@
+import { ComposeError, type ComposeSuggestion, type ScopeChoice } from "./compose-ai.js";
 import {
   ENGINE_VERSION,
   MAX_REVISIONS,
@@ -26,7 +27,7 @@ import type { WorkflowRun } from "pg-workflows";
 /** A refusal the control API maps to an HTTP status. */
 export class OperationError extends Error {
   constructor(
-    readonly status: 400 | 404 | 409,
+    readonly status: 400 | 404 | 409 | 422 | 503,
     message: string,
   ) {
     super(message);
@@ -58,6 +59,8 @@ export type OperationDeps = {
     ): Promise<{ candidateId: string; heading: string; text: string }[]>;
   };
   session: { create(): Promise<string> };
+  /** Compose with AI. Absent when the worker has no Anthropic credential. */
+  suggest?: (spaceId: string, input: { text: string; scopes: readonly ScopeChoice[] }) => Promise<ComposeSuggestion>;
   space: {
     ensureDefault(): Promise<{ id: string }>;
     bindRepository(spaceId: string, binding: RepositoryBinding): Promise<RepositoryBinding>;
@@ -108,7 +111,16 @@ const terminal = new Set<ExecutionHeader["status"]>(["SUCCEEDED", "FAILED", "CAN
 /** Opens a session and starts the intent workflow. It does not wait for the run. */
 export async function startIntent(
   deps: OperationDeps,
-  request: { text?: unknown; scopeId?: unknown },
+  request: {
+    text?: unknown;
+    scopeId?: unknown;
+    spaceId?: unknown;
+    depth?: unknown;
+    testStrategy?: unknown;
+    skipStages?: unknown;
+    attachments?: unknown;
+    draftId?: unknown;
+  },
 ): Promise<{ sessionId: string; runId: string }> {
   if (typeof request.text !== "string" || request.text.trim().length === 0) {
     throw new OperationError(400, "start requires the intent text");
@@ -116,13 +128,27 @@ export async function startIntent(
   if (request.scopeId !== undefined && typeof request.scopeId !== "string") {
     throw new OperationError(400, "scopeId must be a string");
   }
-  const space = await deps.space.ensureDefault();
+  // A composed intent names its space; a CLI start runs in the default space.
+  const spaceId = typeof request.spaceId === "string" && request.spaceId ? request.spaceId : (await deps.space.ensureDefault()).id;
+  const composed = intentInputSchema
+    .pick({ depth: true, testStrategy: true, skipStages: true, attachments: true, draftId: true })
+    .safeParse({
+      ...(request.depth !== undefined ? { depth: request.depth } : {}),
+      ...(request.testStrategy !== undefined ? { testStrategy: request.testStrategy } : {}),
+      ...(request.skipStages !== undefined ? { skipStages: request.skipStages } : {}),
+      ...(request.attachments !== undefined ? { attachments: request.attachments } : {}),
+      ...(request.draftId !== undefined ? { draftId: request.draftId } : {}),
+    });
+  if (!composed.success) {
+    throw new OperationError(400, composed.error.issues.map((issue) => issue.message).join("; "));
+  }
   const sessionId = await deps.session.create();
   const parsed = intentInputSchema.safeParse({
     sessionId,
     text: request.text,
-    spaceId: space.id,
+    spaceId,
     ...(request.scopeId ? { scopeId: request.scopeId } : {}),
+    ...composed.data,
   });
   if (!parsed.success) {
     throw new OperationError(400, parsed.error.issues.map((issue) => issue.message).join("; "));
@@ -411,4 +437,34 @@ function failureOf(events: readonly { type: string; payload?: unknown }[], stage
     .find((event) => event.type === "stage-attempt-failed" && (event.payload as { stageId?: unknown } | undefined)?.stageId === stageId);
   const message = (failed?.payload as { message?: unknown } | undefined)?.message;
   return typeof message === "string" ? message : "The stage failed.";
+}
+
+/** Compose with AI for a draft: the scope that fits and a clearer statement of the intent. */
+export async function suggestForDraft(
+  deps: OperationDeps,
+  request: { spaceId?: unknown; text?: unknown; scopes?: unknown },
+): Promise<ComposeSuggestion> {
+  if (!deps.suggest) throw new OperationError(503, "Compose with AI needs CAIDLC_MODEL_TOKEN on the worker");
+  if (typeof request.text !== "string" || request.text.trim().length === 0) {
+    throw new OperationError(400, "Describe the intent first");
+  }
+  if (request.text.length > 20_000) throw new OperationError(400, "The intent is too long to compose");
+  const scopes = Array.isArray(request.scopes)
+    ? request.scopes.filter(
+        (scope): scope is ScopeChoice =>
+          scope !== null &&
+          typeof scope === "object" &&
+          typeof (scope as ScopeChoice).id === "string" &&
+          typeof (scope as ScopeChoice).description === "string" &&
+          typeof (scope as ScopeChoice).depth === "string",
+      )
+    : [];
+  if (scopes.length === 0) throw new OperationError(400, "No scopes to choose from");
+  const spaceId = typeof request.spaceId === "string" && request.spaceId ? request.spaceId : (await deps.space.ensureDefault()).id;
+  try {
+    return await deps.suggest(spaceId, { text: request.text, scopes });
+  } catch (error) {
+    if (error instanceof ComposeError) throw new OperationError(422, error.message);
+    throw error;
+  }
 }

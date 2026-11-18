@@ -12,6 +12,11 @@ import { shellContext } from "@/lib/current-space"
 import { columns, intentsOf, type IntentCard } from "@/lib/runs"
 import { phaseKey, phaseTone } from "@/lib/phase"
 import { cn } from "@workspace/ui/lib/utils"
+import { Button } from "@workspace/ui/components/button"
+import { createDraftAction } from "@/app/(shell)/intents/new/actions"
+import { drafts as draftStore } from "@/lib/drafts"
+import { roleOn } from "@/lib/auth"
+import { roleAllows, type Draft } from "@caidlc/core"
 
 export const dynamic = "force-dynamic"
 
@@ -26,11 +31,16 @@ export default async function WorkPage({ searchParams }: { searchParams: Promise
   const params = await searchParams
   const view = one(params.view) === "list" ? "list" : "board"
   const q = one(params.q) ?? ""
-  const { space } = await shellContext()
+  const { space, person } = await shellContext()
   if (!space) {
     return <main className="p-6 text-sm text-muted-foreground">You are not a member of any space yet.</main>
   }
   const cards = await intentsOf(space.id, q)
+  const role = await roleOn(person, space.id)
+  const canStart = role ? roleAllows(role, "start-intent") : false
+  const allDrafts = await (await draftStore()).list(space.id)
+  const needle = q.toLowerCase()
+  const drafts = needle ? allDrafts.filter((draft) => draft.text.toLowerCase().includes(needle)) : allDrafts
   const link = (next: Record<string, string>) => {
     const query = new URLSearchParams({ ...(q ? { q } : {}), ...(view === "list" ? { view } : {}), ...next })
     for (const [key, value] of [...query.entries()]) if (!value) query.delete(key)
@@ -43,6 +53,13 @@ export default async function WorkPage({ searchParams }: { searchParams: Promise
         <h1 className="text-xl font-semibold">Work</h1>
         <span className="text-sm text-muted-foreground">{space.name}</span>
         <div className="ml-auto flex items-center gap-2 text-sm">
+          {canStart ? (
+            <form action={createDraftAction}>
+              <Button type="submit" size="sm">
+                + New intent
+              </Button>
+            </form>
+          ) : null}
           <div className="inline-flex rounded-md border p-0.5" role="group" aria-label="View">
             <Link href={link({ view: "" })} className={view === "board" ? "rounded bg-muted px-2 py-1 font-medium" : "px-2 py-1"}>
               Board
@@ -63,22 +80,64 @@ export default async function WorkPage({ searchParams }: { searchParams: Promise
           </form>
         </div>
       </header>
-      {cards.length === 0 ? (
+      {cards.length === 0 && drafts.length === 0 ? (
         <p className="rounded-md border border-dashed p-6 text-sm text-muted-foreground">
-          {q ? `No intent matches "${q}".` : "No intents in this space yet. Start one from the worker until New Intent arrives."}
+          {q ? `No intent matches "${q}".` : "No intents in this space yet. Use New intent to compose one."}
         </p>
       ) : view === "board" ? (
-        <Board cards={cards} />
+        <Board cards={cards} drafts={drafts} />
       ) : (
-        <List cards={cards} />
+        <>
+          {drafts.length > 0 ? <DraftList drafts={drafts} /> : null}
+          <List cards={cards} />
+        </>
       )}
     </main>
   )
 }
 
-function Board({ cards }: { cards: IntentCard[] }) {
+function draftTitle(draft: Draft): string {
+  const line = draft.text.trim().split(/\r?\n/)[0] ?? ""
+  return line ? (line.length > 90 ? `${line.slice(0, 87)}…` : line) : "Untitled draft"
+}
+
+function DraftCard({ draft }: { draft: Draft }) {
+  return (
+    <Link
+      href={`/intents/new/${draft.id}`}
+      className="space-y-1.5 rounded-md border border-l-4 border-dashed border-l-muted-foreground/40 bg-card p-3 text-sm shadow-sm transition-colors hover:bg-muted/40"
+    >
+      <div className="font-medium leading-snug">{draftTitle(draft)}</div>
+      <div className="flex flex-wrap gap-1 text-xs text-muted-foreground">
+        <span>{draft.scopeId ?? "no scope yet"}</span>
+        {draft.attachments.length > 0 ? <span>· {draft.attachments.length} attached</span> : null}
+      </div>
+      <StatusPill status="Draft" />
+    </Link>
+  )
+}
+
+function DraftList({ drafts }: { drafts: Draft[] }) {
+  return (
+    <section aria-label="Drafts" className="space-y-2">
+      <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Drafts</h2>
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+        {drafts.map((draft) => (
+          <DraftCard key={draft.id} draft={draft} />
+        ))}
+      </div>
+    </section>
+  )
+}
+
+function Board({ cards, drafts }: { cards: IntentCard[]; drafts: Draft[] }) {
   // Phase columns always show; Draft and Cancelled only when they hold a card.
-  const shown = columns.filter((column) => !["Draft", "Cancelled"].includes(column) || cards.some((card) => card.column === column))
+  const shown = columns.filter(
+    (column) =>
+      !["Draft", "Cancelled"].includes(column) ||
+      cards.some((card) => card.column === column) ||
+      (column === "Draft" && drafts.length > 0),
+  )
   return (
     <div className="flex gap-3 overflow-x-auto pb-2">
       {shown.map((column) => {
@@ -98,8 +157,11 @@ function Board({ cards }: { cards: IntentCard[] }) {
                 <span className={cn("size-2 rounded-full", tone.dot)} aria-hidden />
                 {column}
               </span>
-              <span className="rounded-full bg-muted px-1.5 tabular-nums text-muted-foreground">{inColumn.length}</span>
+              <span className="rounded-full bg-muted px-1.5 tabular-nums text-muted-foreground">
+                {inColumn.length + (column === "Draft" ? drafts.length : 0)}
+              </span>
             </h2>
+            {column === "Draft" ? drafts.map((draft) => <DraftCard key={draft.id} draft={draft} />) : null}
             {inColumn.map((card) => (
               <Link
                 key={card.runId}
