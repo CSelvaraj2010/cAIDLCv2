@@ -19,9 +19,10 @@ import {
   type StageRow,
 } from "@/lib/session"
 import { pool } from "@/lib/db"
-import { roleAllows } from "@caidlc/core"
+import { MAX_QUESTION_ROUNDS, questionsFile, roleAllows } from "@caidlc/core"
 import { GateCard } from "@/components/session/gate-card"
 import { PhaseCheckCard } from "@/components/session/phase-check-card"
+import { QuestionCard } from "@/components/session/question-card"
 import { ReviewCard } from "@/components/session/review-card"
 import { openGate, WorkerUnavailable, type GateView } from "@/lib/worker"
 import { phaseTone } from "@/lib/phase"
@@ -313,7 +314,19 @@ export default async function SessionPage({
                     </li>
                   ))
               : null}
-            {gate ? (
+            {gate?.kind === "question" ? (
+              <li key={gate.gateId}>
+                <QuestionCard
+                  runId={runId}
+                  stageId={gate.stageId}
+                  round={gate.round ?? 1}
+                  maxRounds={MAX_QUESTION_ROUNDS}
+                  questions={gate.questions ?? []}
+                  fileText={questionsFile((gate.questions ?? []).map((question) => ({ ...question, answer: null })))}
+                  canAnswer={roleAllows(role, "answer")}
+                />
+              </li>
+            ) : gate ? (
               <li key={gate.gateId}>
                 <GateCard
                   runId={runId}

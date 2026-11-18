@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { questionAnswerSchema } from "./question.js";
 import { gateDecisionSchema } from "./gate-decision.js";
 
 export const eventTypes = ["user", "assistant", "tool_call", "tool_result", "artifact", "plan"] as const;
@@ -30,6 +31,8 @@ export const gateAnswerSchema = z.object({
   text: z.string().min(1),
   /** The structured decision. Absent on free-text answers (the CLI, older runs), which approve. */
   decision: gateDecisionSchema.optional(),
+  /** A question gate's answers, in the mode the person chose. */
+  questions: questionAnswerSchema.optional(),
 });
 
 export type GateAnswer = z.infer<typeof gateAnswerSchema>;

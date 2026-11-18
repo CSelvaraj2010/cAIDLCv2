@@ -57,6 +57,8 @@ export async function compose(databaseUrl: string) {
     ]),
   ];
   const pool = new Pool({ connectionString: databaseUrl });
+  // A dropped idle connection is logged, not fatal: the pool opens a new one on the next query.
+  pool.on("error", (error) => console.error(`[worker] postgres connection error: ${error.message}`));
   const session = new PostgresSession(pool);
   await session.migrate();
   const space = new PostgresSpace(pool);
@@ -94,6 +96,19 @@ export async function compose(databaseUrl: string) {
             codekb,
             knowledge,
             memory,
+            ...(scope.questionRevision !== undefined && (scope.role ?? "author") === "author"
+              ? {
+                  questions: {
+                    ask: (questions) =>
+                      execution.askQuestions({
+                        executionId: scope.executionId,
+                        stageInstanceId: scope.stageInstanceId,
+                        revision: scope.questionRevision ?? 0,
+                        questions,
+                      }),
+                  },
+                }
+              : {}),
             scope,
             role: scope.role ?? "author",
             token,
@@ -132,9 +147,14 @@ export async function compose(databaseUrl: string) {
       process.env.WORKFLOW_RUN_WORKERS = "1";
     }
     const engine = new WorkflowEngine({
-      connectionString: databaseUrl,
+      pool,
       workflows: [intent],
     });
+    // pg-boss re-emits a failed poll (a reset connection) as an "error" event; with no listener Node
+    // exits the worker. Log it and let the next poll retry.
+    (engine as unknown as { boss: { on(event: "error", listener: (error: Error) => void): void } }).boss.on("error", (error) =>
+      console.error(`[worker] job queue error: ${error.message}`),
+    );
     await engine.start();
     return {
       pool,

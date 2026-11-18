@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { AskedQuestion, StageQuestion } from "./question.js";
 import { priorFindingSchema, reviewFindingSchema } from "./review.js";
 import { workflowPinSchema } from "./catalog.js";
 import type { DeliveryRecord } from "./delivery.js";
@@ -189,6 +190,23 @@ export interface ExecutionStore {
   /** First record per stage and iteration wins. */
   recordReview(review: StageReviewRecord): Promise<StageReviewRecord>;
   reviews(executionId: string): Promise<StageReviewRecord[]>;
+
+  /**
+   * Questions a stage asked while it ran. Questions asked before the open round is answered join that
+   * round; otherwise they open the next one. Past MAX_QUESTION_ROUNDS this refuses.
+   */
+  askQuestions(input: { executionId: string; stageInstanceId: string; revision: number; questions: readonly AskedQuestion[] }): Promise<StageQuestion[]>;
+  questions(executionId: string): Promise<StageQuestion[]>;
+  answerQuestions(input: {
+    executionId: string;
+    stageInstanceId: string;
+    revision: number;
+    round: number;
+    answers: readonly { questionId: string; answer: string }[];
+  }): Promise<void>;
+  /** The CLI conversation files a parked stage resumes from. */
+  saveCliSession(input: { executionId: string; stageInstanceId: string; cliSessionId: string; files: readonly { path: string; body: string }[] }): Promise<void>;
+  cliSession(executionId: string, stageInstanceId: string): Promise<{ cliSessionId: string; files: { path: string; body: string }[] } | undefined>;
   stages(executionId: string): Promise<StageState[]>;
   gates(executionId: string): Promise<GateState[]>;
   /** Replaces the delivery record for this execution. */

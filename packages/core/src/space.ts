@@ -64,12 +64,12 @@ export function assertHonoredSettings(settings: RuntimeSettings): void {
 }
 
 /** The stage command for a snapshot CLI, and the env names that command may receive. */
-export function stageHarness(cli: CliId): { command: string; env: readonly string[] } {
+export function stageHarness(cli: CliId, resume?: string): { command: string; env: readonly string[] } {
   assertHonoredSettings({ ...defaultRuntimeSettings, cli });
   if (cli === "kiro") {
     throw new Error("CLI kiro is not runnable in this loop");
   }
-  return { command: stageCommand(cli), env: harnessEnv };
+  return { command: stageCommand(cli, resume), env: harnessEnv };
 }
 
 /**
@@ -78,8 +78,9 @@ export function stageHarness(cli: CliId): { command: string; env: readonly strin
 export function stageEnv(
   cli: CliId,
   values: { modelToken: string; model: string; mcpUrl: string; mcpToken: string },
+  resume?: string,
 ): { command: string; env: Record<string, string> } {
-  const harness = stageHarness(cli);
+  const harness = stageHarness(cli, resume);
   const env: Record<string, string> = {
     CAIDLC_MODEL_TOKEN: values.modelToken,
     CAIDLC_MODEL: values.model,

@@ -7,6 +7,16 @@ import type { CliId } from "./space.js";
  */
 export const STAGE_DIR = ".caidlc";
 export const PROMPT_FILE = `${STAGE_DIR}/prompt.md`;
+/**
+ * Claude Code's config and session files, kept in the workspace (outside the repository checkout) so the
+ * engine can save a parked stage's conversation and restore it into a fresh sandbox to resume it.
+ */
+export const CLAUDE_CONFIG_DIR = `${STAGE_DIR}/claude`;
+
+/** CLIs whose conversation the engine can resume after a park. Only Claude Code has been checked. */
+export const resumableClis: readonly RunnableCli[] = ["claude"];
+
+const sessionIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const workspace = "/workspace";
 /** Where the host checks out the intent branch. A stage with no bound repository runs in the workspace. */
@@ -84,7 +94,10 @@ export function stageCliFiles(cli: RunnableCli, mcpUrl: string): { path: string;
  * The shell command for one stage. It reads CAIDLC_MODEL_TOKEN, CAIDLC_MODEL, CAIDLC_MCP_TOKEN,
  * CAIDLC_MCP_HOST, and CAIDLC_HTTPS_PROXY. Only the model API goes through the proxy; MCP is plain http on the stage network.
  */
-export function stageCommand(cli: RunnableCli): string {
+export function stageCommand(cli: RunnableCli, resume?: string): string {
+  if (resume !== undefined && (cli !== "claude" || !sessionIdPattern.test(resume))) {
+    throw new Error(`The ${cli} CLI cannot resume session ${resume}`);
+  }
   const prompt = `${workspace}/${PROMPT_FILE}`;
   // NO_PROXY keeps the MCP call on the stage network: the proxy allows only the model API.
   const proxy = 'HTTPS_PROXY="$CAIDLC_HTTPS_PROXY" NO_PROXY="$CAIDLC_MCP_HOST" no_proxy="$CAIDLC_MCP_HOST"';
@@ -92,8 +105,10 @@ export function stageCommand(cli: RunnableCli): string {
     return [
       enterWorkdir,
       'ANTHROPIC_API_KEY="$CAIDLC_MODEL_TOKEN"',
+      `CLAUDE_CONFIG_DIR=${workspace}/${CLAUDE_CONFIG_DIR}`,
       proxy,
       "claude -p --output-format stream-json --verbose",
+      ...(resume ? [`--resume ${resume}`] : []),
       '--model "$CAIDLC_MODEL"',
       `--mcp-config ${workspace}/${STAGE_DIR}/mcp.json --strict-mcp-config`,
       "--dangerously-skip-permissions",
@@ -135,6 +150,8 @@ export type StageResult = {
   usage: StageUsage | null;
   /** Set when the CLI reported that the stage did not finish. */
   error: string | null;
+  /** The CLI's conversation id, when it reports one (Claude Code). */
+  sessionId?: string | null;
 };
 
 /** Reads one CLI's JSON event stream. Lines that are not JSON objects are ignored. */
@@ -191,6 +208,7 @@ function parseClaude(events: Json[]): StageResult {
         }
       : null,
     error: failed ? `Claude Code ended with ${String(result.subtype ?? "an error")}` : null,
+    ...(typeof result.session_id === "string" && sessionIdPattern.test(result.session_id) ? { sessionId: result.session_id } : {}),
   };
 }
 

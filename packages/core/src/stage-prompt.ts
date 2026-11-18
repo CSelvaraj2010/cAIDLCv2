@@ -61,6 +61,8 @@ export type PromptBlock = { id: string; body: string };
 
 export type StagePromptInput = {
   stageId: string;
+  /** The stage can ask the person through ask_question and be resumed with the answers. */
+  questions?: boolean;
   scopeId: string;
   intentText: string;
   stageBody: string;
@@ -79,6 +81,8 @@ export type StagePromptInput = {
   revision?: { number: number; of: number; feedback: string } | null;
   /** Notes the person gave with plan approval; every stage reads them. */
   planNotes?: string | null;
+  /** Questions the person already answered earlier in this run. A later stage reads them instead of asking again. */
+  answered?: readonly { stageId: string; text: string; answer: string }[];
 };
 
 /**
@@ -106,7 +110,9 @@ export function assembleStagePrompt(input: StagePromptInput): string {
             "- There is no repository checkout. A file you leave in the working directory is not recorded.",
             "- For each source file a unit needs, add a block: a line `file: <unitId> <relative/path>`, the file body, then a line containing only `<<<`.",
           ]),
-      "- Do not ask the person questions in your reply; a gate after the stage collects their answer.",
+      input.questions
+        ? "- When the stage's question flow asks the person, or you need an answer that changes what you produce and cannot decide it yourself, call the ask_question tool with every question of this round (choices and your recommended answer for each), then end your reply. This conversation resumes with the answers. Never put questions in your reply text."
+        : "- Do not ask the person questions in your reply; a gate after the stage collects their answer.",
       "- When the stage is done, reply with a short stage summary.",
       "- If the stage defines units of work, list each as a line `unit: <id> <title>`, and each dependency as `depends: <unit> <other>`.",
       "- Name a deployment environment with a line `environment: <name>`, and a tracker issue with `tracker: <KEY-123>`.",
@@ -123,7 +129,9 @@ export function assembleStagePrompt(input: StagePromptInput): string {
       "## How this engine runs gates",
       [
         "- There is no aidlc engine CLI in this workspace. The engine records state, answers, and approvals itself.",
-        "- Never stop inside the stage to wait for an approval or an answer. Record open questions and the defaults you chose in the artifacts, then finish the stage's work.",
+        input.questions
+          ? "- Never stop inside the stage to wait for an approval. Questions for the person go through ask_question only; anything you can decide yourself, decide and record as an assumption in the artifacts."
+          : "- Never stop inside the stage to wait for an approval or an answer. Record open questions and the defaults you chose in the artifacts, then finish the stage's work.",
         plan,
         input.gates.summaryConfirmation
           ? "- The person confirms this stage's summary after the stage ends."
@@ -131,6 +139,15 @@ export function assembleStagePrompt(input: StagePromptInput): string {
         input.gates.stageApproval
           ? "- The person approves this stage after it ends, and can ask for changes then."
           : "- Stage approval is off for this run.",
+      ].join("\n"),
+    );
+  }
+  if (input.answered && input.answered.length > 0) {
+    sections.push(
+      "## Questions already answered in this run",
+      [
+        "The person answered these in earlier stages. Treat the answers as decided; do not ask them again.",
+        ...input.answered.map((item) => `- (${item.stageId}) ${item.text}\n  Answer: ${item.answer}`),
       ].join("\n"),
     );
   }

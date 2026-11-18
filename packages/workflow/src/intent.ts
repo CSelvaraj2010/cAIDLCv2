@@ -1,7 +1,14 @@
+import { readdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   MAX_REVISIONS,
+  MAX_QUESTION_ROUNDS,
+  CLAUDE_CONFIG_DIR,
+  answersPrompt,
+  questionAnswerText,
+  resumableClis,
+  type QuestionAnswer,
   checkPhase,
   phaseCheckFeedback,
   phaseCheckReport,
@@ -94,6 +101,8 @@ export type StageMcpScope = {
   learnings: boolean;
   /** reader for a reviewer, which reads the intent's documents and writes none. Defaults to author. */
   role?: "author" | "reader";
+  /** Present when the stage may ask the person questions: the stage revision they belong to. */
+  questionRevision?: number;
 };
 
 export type StageMcp = {
@@ -422,7 +431,7 @@ export function createIntentWorkflow(
         spec: PauseSpec,
         stageInstanceId: string,
         names: { open: string; wait: string; resume: string },
-      ): Promise<GateDecision | undefined> => {
+      ): Promise<(GateDecision & { questions?: QuestionAnswer }) | undefined> => {
         await step.run(names.open, async () => {
           await execution.setStatus(runId, "WAITING");
           await execution.openGate({
@@ -452,10 +461,14 @@ export function createIntentWorkflow(
             ...(decision.feedback ? { feedback: decision.feedback } : {}),
             ...(decision.skipTo ? { skipTo: decision.skipTo } : {}),
           });
-          return { gateId: spec.gateId, decision };
+          // A question gate answered with free text (the CLI) is a chat reply.
+          const questions = spec.kind === "question" ? (parsed.questions ?? { mode: "chat" as const, answers: [], message: parsed.text }) : undefined;
+          return { gateId: spec.gateId, decision, ...(questions ? { questions } : {}) };
         });
         // Runs recorded before engine version 3 stored no decision: their answers approved.
-        return (resumed as typeof resumed | undefined)?.decision ?? (resumed ? { decision: "approve" } : undefined);
+        const done = resumed as typeof resumed | undefined;
+        if (!done) return undefined;
+        return { ...(done.decision ?? { decision: "approve" }), ...(done.questions ? { questions: done.questions } : {}) };
       };
 
       let planNotes: string | null = null;
@@ -631,6 +644,7 @@ export function createIntentWorkflow(
               }
               const prompt = assembleStagePrompt({
                 stageId,
+                questions: resumableClis.includes(runnableCli()),
                 scopeId: input.scopeId,
                 intentText: input.text,
                 stageBody: body,
@@ -647,6 +661,13 @@ export function createIntentWorkflow(
                 },
                 revision: feedback ? { number: revision, of: MAX_REVISIONS, feedback } : null,
                 planNotes,
+                answered: (await execution.questions(runId))
+                  .filter((question) => question.answer !== null && question.stageInstanceId !== stageInstanceId)
+                  .map((question) => ({
+                    stageId: question.stageInstanceId.slice(runId.length + 1),
+                    text: question.text,
+                    answer: question.answer ?? "",
+                  })),
               });
               await stage.sandbox.writeFile(provisioned.id, PROMPT_FILE, prompt);
               return {
@@ -674,7 +695,11 @@ export function createIntentWorkflow(
             return { seq: event.seq };
           });
 
-          const executed = await step.run(id("execute"), async () => {
+          // Read only inside step bodies: while a run replays parked, step results after the pause are undefined.
+          const questionsOn = () => resumableClis.includes(runnableCli());
+          // Runs the stage CLI in one sandbox, or resumes its conversation there. When the agent asked the
+          // person questions, its conversation files are saved so a fresh sandbox can resume it.
+          const runCli = async (sandboxId: string, resume?: string) => {
             let mcp: StageMcp | undefined;
             try {
               const cli = runnableCli();
@@ -690,19 +715,24 @@ export function createIntentWorkflow(
                 stageId,
                 spaceId: input.spaceId,
                 learnings: ceremony.learnings && !ceremony.initialization.includes(stageId),
+                ...(questionsOn() ? { questionRevision: revision } : {}),
               });
               for (const file of stageCliFiles(cli, mcp.url)) {
-                await stage.sandbox.writeFile(provisioned.id, file.path, file.body);
+                await stage.sandbox.writeFile(sandboxId, file.path, file.body);
               }
-              const prepared = stageEnv(cli, {
-                modelToken,
-                model: selected.model,
-                mcpUrl: mcp.url,
-                mcpToken: mcp.token,
-              });
+              const prepared = stageEnv(
+                cli,
+                {
+                  modelToken,
+                  model: selected.model,
+                  mcpUrl: mcp.url,
+                  mcpToken: mcp.token,
+                },
+                resume,
+              );
               // Each JSON event is recorded as it arrives, in order. A failed write does not stop the stage.
               let written: Promise<unknown> = Promise.resolve();
-              const stdout = await stage.sandbox.execute(provisioned.id, prepared.command, prepared.env, (line) => {
+              const stdout = await stage.sandbox.execute(sandboxId, prepared.command, prepared.env, (line) => {
                 written = written
                   .then(() => execution.appendOutput({ executionId: runId, stageInstanceId, body: line }))
                   .catch(() => undefined);
@@ -715,22 +745,40 @@ export function createIntentWorkflow(
               if (result.summary.trim().length === 0) {
                 throw new Error(`The ${cli} CLI returned no stage summary`);
               }
-              return { output: result.summary, usage: result.usage };
+              const open = questionsOn()
+                ? (await execution.questions(runId)).filter(
+                    (question) =>
+                      question.stageInstanceId === stageInstanceId && question.revision === revision && question.answer === null,
+                  )
+                : [];
+              let round: number | null = null;
+              if (open.length > 0) {
+                if (!result.sessionId) {
+                  throw new Error(`The ${cli} CLI asked questions but reported no conversation to resume`);
+                }
+                const files = await conversationFiles(await stage.sandbox.hostWorkspace(sandboxId));
+                await execution.saveCliSession({ executionId: runId, stageInstanceId, cliSessionId: result.sessionId, files });
+                round = open[0]?.round ?? 1;
+              }
+              return { output: result.summary, usage: result.usage, round };
             } catch (error) {
-              await failStage(stageInstanceId, stageId, provisioned.id, error);
+              await failStage(stageInstanceId, stageId, sandboxId, error);
               throw error;
             } finally {
               if (mcp) {
                 try {
                   await mcp.close();
                 } catch (error) {
-                  await failStage(stageInstanceId, stageId, provisioned.id, error);
+                  await failStage(stageInstanceId, stageId, sandboxId, error);
                   throw error;
                 }
               }
             }
-          });
-          const output = (executed as typeof executed | undefined)?.output ?? "";
+          };
+
+          const executed = await step.run(id("execute"), async () => runCli(provisioned.id));
+          let output = (executed as typeof executed | undefined)?.output ?? "";
+          let sandboxId = (provisioned as typeof provisioned | undefined)?.id ?? "";
 
           await step.run(id("commit"), async () => {
             if (!branch) return null;
@@ -754,10 +802,103 @@ export function createIntentWorkflow(
             return { seq: event.seq };
           });
 
+          // The stage asked the person questions: release the sandbox, wait for the answers, and resume
+          // the same conversation in a fresh sandbox. A stage may ask up to MAX_QUESTION_ROUNDS rounds.
+          let openRound = (executed as typeof executed | undefined)?.round ?? null;
+          for (let asked = 1; openRound !== null && asked <= MAX_QUESTION_ROUNDS; asked++) {
+            const roundOf = openRound;
+            const q = (name: string) => id(`${name}@q${roundOf}`);
+            const released = sandboxId;
+            await step.run(q("release"), async () => {
+              await stage.sandbox.destroy(released);
+              return { destroyed: released };
+            });
+            const reply = await awaitPause(pauseSpec("question", stageId, revision, roundOf), stageInstanceId, {
+              open: q("open-question"),
+              wait: q("question"),
+              resume: q("resume-question"),
+            });
+            const resumedBox = await step.run(q("provision"), async () =>
+              stage.sandbox.provision(stage.resources, { ...stage.policy, allowedDomains: [...cliEgress[runnableCli()]] }),
+            );
+            await step.run(q("checkout"), async () => {
+              if (!branch) return null;
+              try {
+                const workspace = await stage.sandbox.hostWorkspace(resumedBox.id);
+                return await prepareCheckout({
+                  remote: branch.url,
+                  base: branch.base,
+                  branch: branch.name,
+                  dir: path.join(workspace, REPO_DIR),
+                });
+              } catch (error) {
+                await failStage(stageInstanceId, stageId, resumedBox.id, error);
+                throw error;
+              }
+            });
+            const restored = await step.run(q("restore"), async () => {
+              try {
+                const answer: QuestionAnswer = reply?.questions ?? { mode: "chat", answers: [], message: "" };
+                const asked = (await execution.questions(runId)).filter(
+                  (question) => question.stageInstanceId === stageInstanceId && question.revision === revision && question.round === roundOf,
+                );
+                const answers =
+                  answer.mode === "chat"
+                    ? asked.map((question) => ({ questionId: question.questionId, answer: `(chat) ${answer.message ?? ""}`.trim() }))
+                    : asked.map((question) => ({
+                        questionId: question.questionId,
+                        answer: answer.answers.find((item) => item.questionId === question.questionId)?.answer || "(recommended)",
+                      }));
+                await execution.answerQuestions({ executionId: runId, stageInstanceId, revision, round: roundOf, answers });
+                const saved = await execution.cliSession(runId, stageInstanceId);
+                if (!saved) throw new Error(`No saved conversation for ${stageId}`);
+                for (const file of saved.files) {
+                  await stage.sandbox.writeFile(resumedBox.id, file.path, file.body);
+                }
+                await stage.sandbox.writeFile(resumedBox.id, PROMPT_FILE, answersPrompt(asked, answer, roundOf));
+                await execution.appendEvent(runId, "questions-answered", {
+                  stageInstanceId,
+                  stageId,
+                  round: roundOf,
+                  mode: answer.mode,
+                  text: questionAnswerText(answer),
+                });
+                return { cliSessionId: saved.cliSessionId, files: saved.files.length };
+              } catch (error) {
+                await failStage(stageInstanceId, stageId, resumedBox.id, error);
+                throw error;
+              }
+            });
+            const resumed = await step.run(q("execute"), async () => runCli(resumedBox.id, restored.cliSessionId));
+            await step.run(q("commit"), async () => {
+              if (!branch) return null;
+              try {
+                const saved = await commitStage(stageInstanceId, stageId, resumedBox.id, "succeeded", resumed.output);
+                return saved ? { commit: saved.commit, files: saved.changes.length } : null;
+              } catch (error) {
+                await failStage(stageInstanceId, stageId, resumedBox.id, error);
+                throw error;
+              }
+            });
+            await step.run(q("record-usage"), async () => {
+              const event = await execution.appendEvent(runId, "stage-usage", {
+                stageInstanceId,
+                stageId: `${stageId}-answers-${roundOf}`,
+                cli: runnableCli(),
+                model: selected.model,
+                usage: resumed.usage,
+              });
+              return { seq: event.seq };
+            });
+            output = (resumed as typeof resumed | undefined)?.output ?? output;
+            sandboxId = (resumedBox as typeof resumedBox | undefined)?.id ?? sandboxId;
+            openRound = (resumed as typeof resumed | undefined)?.round ?? null;
+          }
+
           await step.run(id("record-tool-result"), async () => {
             const payload = toolResultPayloadSchema.parse({
               name: SHELL_TOOL,
-              sandboxId: provisioned.id,
+              sandboxId,
               output,
             });
             const event = await session.emitEvent(input.sessionId, "tool_result", payload);
@@ -768,7 +909,7 @@ export function createIntentWorkflow(
             try {
               return snapshotStageDelivery(stageId, output);
             } catch (error) {
-              await failStage(stageInstanceId, stageId, provisioned.id, error);
+              await failStage(stageInstanceId, stageId, sandboxId, error);
               throw error;
             }
           });
@@ -780,9 +921,10 @@ export function createIntentWorkflow(
             noted[at] = note;
           }
 
+          const last = sandboxId;
           await step.run(id("destroy"), async () => {
-            await stage.sandbox.destroy(provisioned.id);
-            return { destroyed: provisioned.id };
+            await stage.sandbox.destroy(last);
+            return { destroyed: last };
           });
 
           if (ceremony.summaryConfirmation) {
@@ -1490,4 +1632,27 @@ export function createIntentWorkflow(
     },
     { inputSchema: intentInputSchema },
   );
+}
+
+/** Claude Code's conversation files under the workspace, as workspace-relative paths, so a fresh sandbox can resume. */
+async function conversationFiles(workspace: string): Promise<{ path: string; body: string }[]> {
+  const root = path.join(workspace, CLAUDE_CONFIG_DIR, "projects");
+  const files: { path: string; body: string }[] = [];
+  let total = 0;
+  const walk = async (dir: string): Promise<void> => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full);
+      } else if (entry.isFile()) {
+        const body = await readFile(full, "utf8");
+        total += body.length;
+        if (total > 20_000_000) throw new Error("The stage conversation is too large to save");
+        files.push({ path: path.relative(workspace, full).split(path.sep).join("/"), body });
+      }
+    }
+  };
+  await walk(root);
+  if (files.length === 0) throw new Error("The stage conversation was not found in the workspace");
+  return files;
 }

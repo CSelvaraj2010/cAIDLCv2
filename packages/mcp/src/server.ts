@@ -16,7 +16,7 @@ import {
   type Memory,
 } from "@caidlc/core";
 import * as z from "zod/v4";
-import { buildToolHandlers, toolNames, type McpScope, type ToolHandler } from "./handlers.js";
+import { buildToolHandlers, toolNames, type McpScope, type QuestionAsker, type ToolHandler } from "./handlers.js";
 
 const maxBodyBytes = 4 * 1024 * 1024;
 const hopHeaders = new Set(["connection", "keep-alive", "transfer-encoding", "content-length"]);
@@ -282,6 +282,25 @@ const toolSpecs: Record<string, ToolSpec> = {
     }),
     annotations: { ...writeAnnotations, idempotentHint: true },
   },
+  ask_question: {
+    title: "Ask the Person",
+    description:
+      "Ask the person questions you cannot answer from the intent, the repository, or the documents, when the answer changes what you produce. Put every question of this round in one call, each with choices when there are clear options and your recommended answer. Then end your reply: the stage parks, and this conversation resumes with the answers. Do not ask about anything you can decide and record as an assumption.",
+    inputSchema: z.strictObject({
+      questions: z
+        .array(
+          z.strictObject({
+            text: z.string().min(1).describe("The question, standing on its own"),
+            choices: z.array(z.string().min(1)).max(8).optional().describe("Clear options, if any; the person can still answer in their own words"),
+            recommended: z.string().optional().describe("Your answer if the person has no preference"),
+            why: z.string().optional().describe("What the answer changes"),
+          }),
+        )
+        .min(1)
+        .max(10),
+    }),
+    annotations: { ...writeAnnotations, idempotentHint: false },
+  },
   propose_learning: {
     title: "Propose Learning",
     description:
@@ -316,6 +335,7 @@ export async function serveGraphHttp(input: {
   codekb?: Codekb;
   knowledge?: DomainKnowledge;
   memory?: Memory;
+  questions?: QuestionAsker;
   scope: McpScope;
   role: "reader" | "author";
   token: string;
@@ -376,6 +396,7 @@ export function createGraphServer(input: {
   codekb?: Codekb;
   knowledge?: DomainKnowledge;
   memory?: Memory;
+  questions?: QuestionAsker;
   scope: McpScope;
   role: "reader" | "author";
 }): McpServer {
@@ -386,6 +407,7 @@ export function createGraphServer(input: {
     knowledge: input.knowledge !== undefined,
     memory: input.memory !== undefined,
     learnings: input.scope.learnings === true,
+    questions: input.questions !== undefined && input.role === "author",
   })) {
     const spec = toolSpecs[name];
     const handler = handlers[name];

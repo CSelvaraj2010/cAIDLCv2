@@ -24,7 +24,13 @@ export class ControlClient {
   }
 
   /** Free text approves; a decision object can request changes, accept as-is, or skip ahead. */
-  async answer(runId: string, answer: string | { decision: string; feedback?: string; skipTo?: string }): Promise<void> {
+  async answer(
+    runId: string,
+    answer:
+      | string
+      | { decision: string; feedback?: string; skipTo?: string }
+      | { questions: { mode: "guide" | "file" | "chat"; answers?: { questionId: string; answer: string }[]; message?: string } },
+  ): Promise<void> {
     await this.call("POST", `intents/${encodeURIComponent(runId)}/answer`, typeof answer === "string" ? { text: answer } : answer);
   }
 

@@ -6,6 +6,9 @@ import {
   knowledgePathSchema,
   learningHeadingSchema,
   learningTextSchema,
+  askQuestionsSchema,
+  type AskedQuestion,
+  type StageQuestion,
   memoryFileSchema,
   memoryWriteFileSchema,
   type Artifact,
@@ -68,6 +71,8 @@ const MEMORY_WRITE_TOOLS = ["record_memory", "record_stage_diary"] as const;
 
 const LEARNING_WRITE_TOOLS = ["propose_learning"] as const;
 
+const QUESTION_TOOLS = ["ask_question"] as const;
+
 const HTML_ARTIFACT_TYPES = new Set(["wireframes", "user-flow", "mockups"]);
 
 const RESERVED_PROPS = new Set([
@@ -104,6 +109,11 @@ const RESERVED_PROPS = new Set([
   "verify_note",
 ]);
 
+/** Records a stage's questions for the person. Present only for an author whose CLI can be resumed. */
+export type QuestionAsker = {
+  ask(questions: readonly AskedQuestion[]): Promise<StageQuestion[]>;
+};
+
 type Deps = {
   artifacts: ArtifactStore;
   graph: Graph;
@@ -111,12 +121,13 @@ type Deps = {
   codekb?: Codekb;
   knowledge?: DomainKnowledge;
   memory?: Memory;
+  questions?: QuestionAsker;
 };
 
 /** Tool names for one role. Reader omits every write. Space stores add their tools only when open. */
 export function toolNames(
   role: "reader" | "author",
-  options?: { codekb?: boolean; knowledge?: boolean; memory?: boolean; learnings?: boolean },
+  options?: { codekb?: boolean; knowledge?: boolean; memory?: boolean; learnings?: boolean; questions?: boolean },
 ): readonly string[] {
   const reads = [
     ...READ_TOOLS,
@@ -131,6 +142,7 @@ export function toolNames(
     ...(options?.knowledge ? KNOWLEDGE_WRITE_TOOLS : []),
     ...(options?.memory ? MEMORY_WRITE_TOOLS : []),
     ...(options?.memory && options.learnings ? LEARNING_WRITE_TOOLS : []),
+    ...(options?.questions ? QUESTION_TOOLS : []),
   ];
   return [...reads, ...writes];
 }
@@ -178,6 +190,7 @@ export function buildToolHandlers(deps: Deps): Record<string, ToolHandler> {
           ...(deps.scope.learnings === true
             ? { propose_learning: call((args) => proposeLearning(deps, args)) }
             : {}),
+          ...(deps.questions ? { ask_question: call((args) => askQuestion(deps, args)) } : {}),
         }
       : {}),
   };
@@ -231,6 +244,17 @@ async function getDiary(deps: Deps, args: Record<string, unknown>): Promise<unkn
     content: diary.body,
     executionId: diary.executionId,
     stageInstanceId: diary.stageInstanceId,
+  };
+}
+
+async function askQuestion(deps: Deps, args: Record<string, unknown>): Promise<unknown> {
+  if (!deps.questions) throw new Error("Questions are not open for this stage");
+  const parsed = askQuestionsSchema.parse(args);
+  const recorded = await deps.questions.ask(parsed.questions);
+  return {
+    round: recorded[0]?.round ?? 1,
+    questions: recorded.map((question) => ({ id: question.questionId, text: question.text })),
+    next: "Recorded. End your reply now with one line saying you are waiting for answers. The engine parks this stage and resumes this conversation with the person's answers.",
   };
 }
 
