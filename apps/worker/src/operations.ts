@@ -79,6 +79,8 @@ export type PendingPause = {
   laterStages: string[];
   /** A phase-boundary gate: the phase it closes. Its stageId is the stage that closed the phase. */
   phase?: string;
+  /** A stage-failed gate: why the attempt failed. */
+  error?: string;
   /** A question gate: its round and the questions the stage asked in it. */
   round?: number;
   questions?: { questionId: string; text: string; choices: string[]; recommended: string | null; why: string | null }[];
@@ -332,7 +334,8 @@ export async function describePause(
     revision,
     maxRevisions: MAX_REVISIONS,
     options: gateOptions({ kind: open.kind as Parameters<typeof gateOptions>[0]["kind"], revision, laterStages }),
-    laterStages: open.kind === "phase-boundary" || open.kind === "question" ? [] : laterStages,
+    laterStages: open.kind === "phase-boundary" || open.kind === "question" || open.kind === "stage-failed" ? [] : laterStages,
+    ...(open.kind === "stage-failed" ? { error: failureOf(events, stageId) } : {}),
     ...(phase ? { phase } : {}),
     ...(round !== undefined ? { round, questions: questions ?? [] } : {}),
   };
@@ -399,4 +402,13 @@ async function assertOpenRun(deps: OperationDeps, runId: string): Promise<void> 
   if (terminal.has(execution.status)) {
     throw new OperationError(409, `Run ${runId} is ${execution.status}`);
   }
+}
+
+/** The latest failure message recorded for a stage's attempt. */
+function failureOf(events: readonly { type: string; payload?: unknown }[], stageId: string | undefined): string {
+  const failed = [...events]
+    .reverse()
+    .find((event) => event.type === "stage-attempt-failed" && (event.payload as { stageId?: unknown } | undefined)?.stageId === stageId);
+  const message = (failed?.payload as { message?: unknown } | undefined)?.message;
+  return typeof message === "string" ? message : "The stage failed.";
 }

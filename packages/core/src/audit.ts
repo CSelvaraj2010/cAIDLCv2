@@ -11,8 +11,9 @@
  * 5: phase-boundary verification (verify-phase step and gate in the stage loop).
  * 6: stage questions (ask_question, question gates, and resuming the CLI conversation).
  * 7: write-mode sensors (sense-writes step in the stage loop).
+ * 8: a failed stage holds at a stage-failed gate (retry or skip) instead of failing the run.
  */
-export const ENGINE_VERSION = 7;
+export const ENGINE_VERSION = 8;
 
 /** The upstream event names this platform emits, by upstream category. */
 export const upstreamEvents = {

@@ -9,6 +9,7 @@ export const pauseKinds = [
   "human-gate",
   "phase-boundary",
   "question",
+  "stage-failed",
 ] as const;
 
 export type PauseKind = (typeof pauseKinds)[number];
@@ -48,6 +49,9 @@ function basePauseSpec(kind: PauseKind, stageId?: string, round = 1): PauseSpec 
     return { gateId: "human-gate", eventName: "gate-answered", kind };
   }
   const id = requireStage(stageId, kind);
+  if (kind === "stage-failed") {
+    return { gateId: `failed:${id}`, eventName: `failed-answered:${id}`, kind };
+  }
   if (kind === "question") {
     // A stage may ask several rounds; each round is its own gate.
     return { gateId: `question:${id}@${round}`, eventName: `question-answered:${id}@${round}`, kind };
@@ -73,6 +77,7 @@ export function resumeTarget(revisionedGateId: string): PauseSpec {
     if (gateId.startsWith("approve:")) return pauseSpec("stage-approval", gateId.slice("approve:".length), revision);
     if (gateId.startsWith("phase:")) return pauseSpec("phase-boundary", gateId.slice("phase:".length), revision);
     if (gateId.startsWith("question:")) return questionTarget(gateId, revision);
+    if (gateId.startsWith("failed:")) return pauseSpec("stage-failed", gateId.slice("failed:".length), revision);
     throw new Error(`Gate ${revisionedGateId} is not a pause`);
   }
   if (gateId === "plan-approval") return pauseSpec("plan-approval");
@@ -82,6 +87,7 @@ export function resumeTarget(revisionedGateId: string): PauseSpec {
   if (gateId.startsWith("learning:")) return pauseSpec("learning", gateId.slice("learning:".length));
   if (gateId.startsWith("phase:")) return pauseSpec("phase-boundary", gateId.slice("phase:".length));
   if (gateId.startsWith("question:")) return questionTarget(gateId, 0);
+  if (gateId.startsWith("failed:")) return pauseSpec("stage-failed", gateId.slice("failed:".length));
   throw new Error(`Gate ${gateId} is not a pause`);
 }
 

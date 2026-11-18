@@ -101,3 +101,19 @@ test("a revision prompt quotes the feedback and asks to revise, not restart", ()
   });
   assert.doesNotMatch(first, /## Revision/);
 });
+
+test("a failed stage holds at a stage-failed gate offering retry (within the cap) or skip", async () => {
+  const { pauseSpec, resumeTarget } = await import("./pause.js");
+  assert.deepEqual(pauseSpec("stage-failed", "code-generation"), {
+    gateId: "failed:code-generation",
+    eventName: "failed-answered:code-generation",
+    kind: "stage-failed",
+  });
+  assert.equal(pauseSpec("stage-failed", "code-generation", 2).gateId, "failed:code-generation#r2");
+  assert.deepEqual(resumeTarget("failed:code-generation#r2"), pauseSpec("stage-failed", "code-generation", 2));
+  assert.deepEqual(gateOptions({ kind: "stage-failed", revision: 0, laterStages: ["x"] }), ["retry", "skip"]);
+  assert.deepEqual(gateOptions({ kind: "stage-failed", revision: 3, laterStages: [] }), ["skip"]);
+  assert.equal(decisionText({ decision: "retry" }), "Retry the stage.");
+  assert.equal(decisionText({ decision: "skip", feedback: "flaky" }), "Skip the failed stage. flaky");
+  assert.equal(gateDecisionSchema.parse({ decision: "retry" }).decision, "retry");
+});
