@@ -363,3 +363,12 @@ export {
   verdictFor,
 } from "./review.js";
 export type { ParsedReview, PriorFinding, ReviewClass, ReviewFinding, ReviewSeverity, StageReview } from "./review.js";
+export {
+  checkPhase,
+  phaseCheckFeedback,
+  phaseCheckFindingSchema,
+  phaseCheckReport,
+  phaseCheckSchema,
+  phaseCoverageSchema,
+} from "./phase-check.js";
+export type { PhaseCheck, PhaseCheckFinding, PhaseCheckInput, PhaseCheckStage, PhaseCoverage } from "./phase-check.js";

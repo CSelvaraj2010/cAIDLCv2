@@ -21,6 +21,10 @@ const kindLabel: Record<string, { title: string; ask: string }> = {
     ask: "Approve the stage's work, or ask for changes and it runs again with your feedback.",
   },
   "human-gate": { title: "Final approval", ask: "Approve to finish the run." },
+  "phase-boundary": {
+    title: "Phase check",
+    ask: "The phase check found blocking gaps, so the next phase has not started. Send the stage that closed the phase back with the findings, or carry on and record them.",
+  },
 }
 
 /**
@@ -103,14 +107,16 @@ export function GateCard(props: {
               onClick={() => setFeedback(props.suggestedFeedback ?? "")}
               className="text-xs font-medium text-brand hover:underline"
             >
-              Use the review&apos;s findings as feedback
+              {props.kind === "phase-boundary" ? "Use the phase check's findings as feedback" : "Use the review’s findings as feedback"}
             </button>
           ) : null}
           {offers("skip-to") ? <input type="hidden" name="skipTo" value={skipTo} /> : null}
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="submit" name="decision" value="approve" disabled={pending}>
-              {props.kind === "plan-approval" ? "Approve plan" : "Approve"}
-            </Button>
+            {offers("approve") ? (
+              <Button type="submit" name="decision" value="approve" disabled={pending}>
+                {props.kind === "plan-approval" ? "Approve plan" : "Approve"}
+              </Button>
+            ) : null}
             {offers("request-changes") ? (
               <Button type="submit" name="decision" value="request-changes" variant="outline" disabled={pending}>
                 Request changes
@@ -118,7 +124,7 @@ export function GateCard(props: {
             ) : null}
             {offers("accept-as-is") ? (
               <Button type="submit" name="decision" value="accept-as-is" variant="outline" disabled={pending}>
-                Accept as-is
+                {props.kind === "phase-boundary" ? "Carry on anyway" : "Accept as-is"}
               </Button>
             ) : null}
             {offers("skip-to") && props.laterStages.length > 0 ? (

@@ -73,6 +73,8 @@ export type PendingPause = {
   options: GateDecisionKind[];
   /** Stages a skip-to may name: the planned stages after this one. */
   laterStages: string[];
+  /** A phase-boundary gate: the phase it closes. Its stageId is the stage that closed the phase. */
+  phase?: string;
 };
 
 export type PendingLearning = {
@@ -277,7 +279,13 @@ export async function describePause(
   const open = pendingPause(gates);
   if (!open) return undefined;
   const base = baseGateId(open.gateId);
-  const stageId = base.includes(":") ? base.slice(base.indexOf(":") + 1) : undefined;
+  const named = base.includes(":") ? base.slice(base.indexOf(":") + 1) : undefined;
+  const gate = gates.find((item) => item.gateId === open.gateId);
+  const phase = open.kind === "phase-boundary" ? named : undefined;
+  const stageId =
+    open.kind === "phase-boundary" && gate?.stageInstanceId.startsWith(`${runId}:`)
+      ? gate.stageInstanceId.slice(runId.length + 1)
+      : named;
   const revision = gateRevision(open.gateId);
   const events = await deps.execution.events(runId);
   const planned = [...events].reverse().find((event) => event.type === "stages-planned")?.payload as
@@ -292,7 +300,8 @@ export async function describePause(
     revision,
     maxRevisions: MAX_REVISIONS,
     options: gateOptions({ kind: open.kind as Parameters<typeof gateOptions>[0]["kind"], revision, laterStages }),
-    laterStages,
+    laterStages: open.kind === "phase-boundary" ? [] : laterStages,
+    ...(phase ? { phase } : {}),
   };
 }
 

@@ -2,6 +2,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   MAX_REVISIONS,
+  checkPhase,
+  phaseCheckFeedback,
+  phaseCheckReport,
   assembleReviewPrompt,
   effectiveReviewClass,
   parseReview,
@@ -511,7 +514,7 @@ export function createIntentWorkflow(
         let skipTo: string | null = null;
         let finalAttempt = 1;
         // Revision 0 is the stage's first run. A change request runs it again, up to MAX_REVISIONS times.
-        const revise = async (next: number, reason: string, gate: "summary-confirmation" | "stage-approval" | "review") => {
+        const revise = async (next: number, reason: string, gate: "summary-confirmation" | "stage-approval" | "review" | "phase-boundary") => {
           await step.run(`revise:${stageId}~r${next}`, async () => {
             await execution.putStage({ executionId: runId, stageInstanceId, stageId, status: "REVISING", attempt: next + 1 });
             const event = await execution.appendEvent(runId, "stage-revision-requested", {
@@ -1213,6 +1216,64 @@ export function createIntentWorkflow(
                 });
                 return { seq: event.seq };
               });
+            }
+          }
+          // Phase-boundary verification: the stage that closes a phase checks the phase before the next one starts.
+          const nextStageId = skipTo ?? laterStages[0] ?? null;
+          const nextPhase = nextStageId ? (plan.stages.find((item) => item.stageId === nextStageId)?.phaseId ?? null) : null;
+          if (phase && nextPhase !== phase) {
+            const check = await step.run(id("verify-phase"), async () => {
+              const states = await execution.stages(runId);
+              const stored = new Set((await artifacts.listCurrent(input.sessionId)).map((artifact) => artifact.stage));
+              const sensorRuns = await execution.sensors(runId);
+              const reviewRuns = await execution.reviews(runId);
+              const events = await execution.events(runId);
+              const current = await graph.current(input.sessionId);
+              const stages = plan.stages
+                .filter((item) => item.phaseId === phase)
+                .map((item) => {
+                  const instance = `${runId}:${item.stageId}`;
+                  const state = states.find((candidate) => candidate.stageInstanceId === instance);
+                  const latestSensors = new Map<string, { sensorId: string; verdict: string; severity: string }>();
+                  for (const sensor of sensorRuns.filter((candidate) => candidate.stageInstanceId === instance)) {
+                    latestSensors.set(sensor.sensorId, sensor);
+                  }
+                  const latestReview = reviewRuns
+                    .filter((candidate) => candidate.stageInstanceId === instance)
+                    .sort((left, right) => right.iteration - left.iteration)[0];
+                  return {
+                    stageId: item.stageId,
+                    skipped: !state || state.status === "SKIPPED",
+                    hasArtifact: stored.has(item.stageId),
+                    sensors: [...latestSensors.values()],
+                    review: latestReview?.verdict ?? null,
+                    acceptedAsIs: events.some(
+                      (event) =>
+                        event.type === "stage-accepted-as-is" &&
+                        (event.payload as { stageId?: unknown } | null)?.stageId === item.stageId,
+                    ),
+                  };
+                });
+              const result = checkPhase({ phase, nextPhase, stages, items: current.items });
+              const event = await execution.appendEvent(runId, "phase-verified", {
+                ...result,
+                stageInstanceId,
+                revision,
+                report: phaseCheckReport(result),
+              });
+              return { ...result, seq: event.seq };
+            });
+            if (check?.verdict === "FAIL") {
+              const boundary = await awaitPause(pauseSpec("phase-boundary", phase, revision), stageInstanceId, {
+                open: id("open-phase"),
+                wait: id("phase"),
+                resume: id("resume-phase"),
+              });
+              if (boundary?.decision === "request-changes" && revision < MAX_REVISIONS) {
+                feedback = [phaseCheckFeedback(check), boundary.feedback ?? ""].filter(Boolean).join("\n\n");
+                await revise(revision + 1, feedback, "phase-boundary");
+                continue;
+              }
             }
           }
           finalAttempt = revision + 1;

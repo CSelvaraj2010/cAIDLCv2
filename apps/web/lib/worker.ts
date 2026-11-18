@@ -3,8 +3,10 @@ import "server-only"
 /** What the worker reports about a run's open gate (apps/worker PendingPause). */
 export type GateView = {
   gateId: string
-  kind: "plan-approval" | "summary-confirmation" | "stage-approval" | "learning" | "human-gate"
+  kind: "plan-approval" | "summary-confirmation" | "stage-approval" | "learning" | "human-gate" | "phase-boundary"
   stageId?: string
+  /** A phase-boundary gate: the phase it closes. */
+  phase?: string
   revision: number
   maxRevisions: number
   options: ("approve" | "request-changes" | "accept-as-is" | "skip-to")[]

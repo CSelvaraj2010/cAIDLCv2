@@ -1,4 +1,5 @@
 import "server-only"
+import type { PhaseCheckView } from "@/components/session/phase-check-card"
 import type { ReviewView } from "@/components/session/review-card"
 
 import { execFile } from "node:child_process"
@@ -371,5 +372,24 @@ export async function reviewsOf(runId: string): Promise<(ReviewView & { stageIns
     findings: row.findings,
     prior: row.prior,
     summary: row.summary,
+  }))
+}
+
+/** Every phase-boundary check of a run, oldest first, with the stage that closed the phase. */
+export async function phaseChecksOf(runId: string): Promise<(PhaseCheckView & { stageInstanceId: string })[]> {
+  const result = await pool()
+    .query<{ payload: PhaseCheckView & { stageInstanceId: string } }>(
+      "select payload from execution_events where execution_id = $1 and type = 'phase-verified' order by seq",
+      [runId],
+    )
+    .catch(() => ({ rows: [] }))
+  return result.rows.map(({ payload }) => ({
+    stageInstanceId: payload.stageInstanceId,
+    phase: payload.phase,
+    nextPhase: payload.nextPhase ?? null,
+    verdict: payload.verdict,
+    revision: payload.revision ?? 0,
+    coverage: payload.coverage ?? [],
+    findings: payload.findings ?? [],
   }))
 }

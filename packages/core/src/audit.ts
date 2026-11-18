@@ -8,13 +8,14 @@
  * The engine version a run starts under. A run parked under an older version is not resumed.
  * 3: structured gate decisions, the revision loop, and skip-to.
  * 4: stage reviewers (review step in the stage loop).
+ * 5: phase-boundary verification (verify-phase step and gate in the stage loop).
  */
-export const ENGINE_VERSION = 4;
+export const ENGINE_VERSION = 5;
 
 /** The upstream event names this platform emits, by upstream category. */
 export const upstreamEvents = {
   "Workflow Lifecycle": ["WORKFLOW_STARTED", "WORKFLOW_COMPLETED", "WORKFLOW_PARKED", "INTENT_CHECKOUTS_CHANGED"],
-  "Phase Lifecycle": ["PHASE_STARTED", "PHASE_COMPLETED"],
+  "Phase Lifecycle": ["PHASE_STARTED", "PHASE_COMPLETED", "PHASE_VERIFIED"],
   "Stage Lifecycle": ["STAGE_STARTED", "STAGE_AWAITING_APPROVAL", "STAGE_COMPLETED", "STAGE_SKIPPED"],
   Interaction: [
     "GATE_APPROVED",
@@ -70,6 +71,8 @@ export function upstreamEvent(type: string, payload: unknown): UpstreamEvent | n
       return named("PHASE_STARTED");
     case "phase-completed":
       return named("PHASE_COMPLETED");
+    case "phase-verified":
+      return named("PHASE_VERIFIED");
     case "stage-started":
       return named("STAGE_STARTED");
     case "stage-completed":
