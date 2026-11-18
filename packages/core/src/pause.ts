@@ -7,6 +7,7 @@ export const pauseKinds = [
   "stage-approval",
   "learning",
   "human-gate",
+  "phase-boundary",
 ] as const;
 
 export type PauseKind = (typeof pauseKinds)[number];
@@ -25,13 +26,16 @@ export type PauseState = {
 const stageIdPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 /**
- * Gate id and resume event for one pause. The five kinds do not share an event.
+ * Gate id and resume event for one pause. The kinds do not share an event.
+ * A phase-boundary gate takes the phase it closes in place of a stage id.
  * A revision after the first run of a stage gets its own gate and event (`#r1`, `#r2`, ...), so an
  * earlier answer can never resume a later revision; revision 0 keeps the ids parked runs recorded.
  */
 export function pauseSpec(kind: PauseKind, stageId?: string, revision = 0): PauseSpec {
   const base = basePauseSpec(kind, stageId);
-  if (revision === 0 || (kind !== "summary-confirmation" && kind !== "stage-approval")) return base;
+  if (revision === 0 || (kind !== "summary-confirmation" && kind !== "stage-approval" && kind !== "phase-boundary")) {
+    return base;
+  }
   return { ...base, gateId: `${base.gateId}#r${revision}`, eventName: `${base.eventName}#r${revision}` };
 }
 
@@ -43,6 +47,9 @@ function basePauseSpec(kind: PauseKind, stageId?: string): PauseSpec {
     return { gateId: "human-gate", eventName: "gate-answered", kind };
   }
   const id = requireStage(stageId, kind);
+  if (kind === "phase-boundary") {
+    return { gateId: `phase:${id}`, eventName: `phase-answered:${id}`, kind };
+  }
   if (kind === "summary-confirmation") {
     return { gateId: `summary:${id}`, eventName: `summary-answered:${id}`, kind };
   }
@@ -59,6 +66,7 @@ export function resumeTarget(revisionedGateId: string): PauseSpec {
   if (revision > 0) {
     if (gateId.startsWith("summary:")) return pauseSpec("summary-confirmation", gateId.slice("summary:".length), revision);
     if (gateId.startsWith("approve:")) return pauseSpec("stage-approval", gateId.slice("approve:".length), revision);
+    if (gateId.startsWith("phase:")) return pauseSpec("phase-boundary", gateId.slice("phase:".length), revision);
     throw new Error(`Gate ${revisionedGateId} is not a pause`);
   }
   if (gateId === "plan-approval") return pauseSpec("plan-approval");
@@ -66,6 +74,7 @@ export function resumeTarget(revisionedGateId: string): PauseSpec {
   if (gateId.startsWith("summary:")) return pauseSpec("summary-confirmation", gateId.slice("summary:".length));
   if (gateId.startsWith("approve:")) return pauseSpec("stage-approval", gateId.slice("approve:".length));
   if (gateId.startsWith("learning:")) return pauseSpec("learning", gateId.slice("learning:".length));
+  if (gateId.startsWith("phase:")) return pauseSpec("phase-boundary", gateId.slice("phase:".length));
   throw new Error(`Gate ${gateId} is not a pause`);
 }
 

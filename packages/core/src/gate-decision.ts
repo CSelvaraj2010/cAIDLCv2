@@ -52,6 +52,10 @@ export function gateOptions(input: {
     if (input.laterStages.length > 0) options.push("skip-to");
     return options;
   }
+  if (input.kind === "phase-boundary") {
+    // The check failed: a person sends the closing stage back, or carries on with the findings recorded.
+    return input.revision < MAX_REVISIONS ? ["request-changes", "accept-as-is"] : ["accept-as-is"];
+  }
   return ["approve"];
 }
 

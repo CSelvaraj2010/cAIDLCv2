@@ -10,6 +10,7 @@ import {
   changesOf,
   itemsOf,
   sessionHeader,
+  phaseChecksOf,
   reviewsOf,
   stageDetail,
   stagesOf,
@@ -20,6 +21,7 @@ import {
 import { pool } from "@/lib/db"
 import { roleAllows } from "@caidlc/core"
 import { GateCard } from "@/components/session/gate-card"
+import { PhaseCheckCard } from "@/components/session/phase-check-card"
 import { ReviewCard } from "@/components/session/review-card"
 import { openGate, WorkerUnavailable, type GateView } from "@/lib/worker"
 import { phaseTone } from "@/lib/phase"
@@ -98,6 +100,15 @@ export default async function SessionPage({
   const suggestedFeedback =
     latestReview && latestReview.verdict === "NOT-READY"
       ? latestReview.findings.map((finding) => `- ${finding.location}: ${finding.requiredAction}`).join("\n")
+      : null
+  const phaseChecks = followed ? (await phaseChecksOf(runId)).filter((item) => item.stageInstanceId === followed.stageInstanceId) : []
+  const latestPhaseCheck = phaseChecks.at(-1)
+  const phaseFeedback =
+    latestPhaseCheck && latestPhaseCheck.verdict === "FAIL"
+      ? latestPhaseCheck.findings
+          .filter((finding) => finding.severity === "blocking")
+          .map((finding) => `- ${finding.message}`)
+          .join("\n")
       : null
   // The open gate's choices come from the worker, which also checks every answer.
   let gate: GateView | undefined
@@ -277,9 +288,18 @@ export default async function SessionPage({
                 <ReviewCard review={latestReview} earlier={reviews.length - 1} />
               </li>
             ) : null}
+            {latestPhaseCheck ? (
+              <li key="phase-check">
+                <PhaseCheckCard check={latestPhaseCheck} earlier={phaseChecks.length - 1} />
+              </li>
+            ) : null}
             {followed
               ? answered
-                  .filter((row) => gateLabel(row.gate_id).stageId === followed.stageId)
+                  .filter(
+                    (row) =>
+                      gateLabel(row.gate_id).stageId === followed.stageId ||
+                      (row.gate_id.startsWith("phase:") && gateLabel(row.gate_id).stageId === latestPhaseCheck?.phase),
+                  )
                   .map((row) => (
                     <li key={row.gate_id} className="rounded border border-l-4 border-l-muted-foreground/30 bg-muted/30 px-3 py-2 text-xs">
                       <span className="font-medium">{gateLabel(row.gate_id).kind}</span>
@@ -304,7 +324,9 @@ export default async function SessionPage({
                   options={gate.options}
                   laterStages={gate.laterStages}
                   canAnswer={roleAllows(role, "answer")}
-                  suggestedFeedback={gate.stageId === followed?.stageId ? suggestedFeedback : null}
+                  suggestedFeedback={
+                    gate.stageId !== followed?.stageId ? null : gate.kind === "phase-boundary" ? phaseFeedback : suggestedFeedback
+                  }
                 />
               </li>
             ) : null}

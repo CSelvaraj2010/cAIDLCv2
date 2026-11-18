@@ -184,6 +184,7 @@ export function gateLabel(gateId: string): { kind: string; stageId: string | nul
     approve: "Stage review",
     summary: "Summary confirmation",
     learning: "Keep that for next time?",
+    phase: "Phase check",
   }
   return { kind: kinds[prefix] ?? "Question", stageId: stageId ?? null, revision }
 }
