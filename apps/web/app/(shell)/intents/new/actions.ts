@@ -1,0 +1,123 @@
+"use server"
+
+import { revalidatePath } from "next/cache"
+import { redirect } from "next/navigation"
+import {
+  MAX_ATTACHMENTS,
+  attachmentSchema,
+  depthSchema,
+  draftProblems,
+  testStrategySchema,
+  type Draft,
+  type DraftUpdate,
+} from "@caidlc/core"
+import { AccessDenied, authorize } from "@/lib/auth"
+import { shellContext } from "@/lib/current-space"
+import { composeCatalog, drafts } from "@/lib/drafts"
+import { startRun, suggestCompose, WorkerUnavailable, type ComposeSuggestion } from "@/lib/worker"
+
+export type DraftActionState = { error?: string; saved?: string; suggestion?: ComposeSuggestion }
+
+/** Opens a new draft in the space the shell is showing, and goes to its Compose screen. */
+export async function createDraftAction(): Promise<void> {
+  const { space } = await shellContext()
+  if (!space) redirect("/")
+  const { person } = await authorize(space.id, "start-intent")
+  const draft = await (await drafts()).create(space.id, person.id)
+  redirect(`/intents/new/${draft.id}`)
+}
+
+async function ownDraft(draftId: string): Promise<Draft> {
+  const draft = await (await drafts()).get(draftId)
+  if (!draft) throw new AccessDenied(403)
+  await authorize(draft.spaceId, "start-intent")
+  return draft
+}
+
+/**
+ * Saves one change to a draft. Fields not in the change keep their saved values, so two members editing
+ * different fields do not undo each other (live co-editing of the same field is slice 17).
+ */
+export async function saveDraftAction(draftId: string, change: DraftUpdate): Promise<DraftActionState> {
+  try {
+    await ownDraft(draftId)
+    const parsed: DraftUpdate = {}
+    if (change.text !== undefined) parsed.text = String(change.text).slice(0, 20_000)
+    if (change.scopeId !== undefined) parsed.scopeId = change.scopeId ? String(change.scopeId) : null
+    if (change.depth !== undefined) parsed.depth = change.depth === null ? null : depthSchema.parse(change.depth)
+    if (change.testStrategy !== undefined) parsed.testStrategy = change.testStrategy === null ? null : testStrategySchema.parse(change.testStrategy)
+    if (change.skipStages !== undefined) parsed.skipStages = change.skipStages.map(String)
+    if (change.attachments !== undefined) {
+      if (change.attachments.length > MAX_ATTACHMENTS) return { error: `Attach at most ${MAX_ATTACHMENTS} files.` }
+      parsed.attachments = change.attachments.map((attachment) => attachmentSchema.parse(attachment))
+    }
+    await (await drafts()).update(draftId, parsed)
+    return { saved: new Date().toISOString() }
+  } catch (error) {
+    if (error instanceof AccessDenied) return { error: "Your role in this space cannot compose intents." }
+    return { error: error instanceof Error ? error.message.split("\n")[0] : "The draft could not be saved." }
+  }
+}
+
+/** Compose with AI: suggests the scope and a clearer statement. Nothing changes until the person applies it. */
+export async function composeWithAiAction(draftId: string, text: string): Promise<DraftActionState> {
+  try {
+    const draft = await ownDraft(draftId)
+    if (text.trim().length === 0) return { error: "Describe the intent first." }
+    const { scopes } = await composeCatalog()
+    const suggestion = await suggestCompose({
+      spaceId: draft.spaceId,
+      text,
+      scopes: scopes.map((scope) => ({ id: scope.id, description: scope.description, depth: scope.depth })),
+    })
+    return { suggestion }
+  } catch (error) {
+    if (error instanceof AccessDenied) return { error: "Your role in this space cannot compose intents." }
+    if (error instanceof WorkerUnavailable) return { error: error.message }
+    return { error: error instanceof Error ? error.message : "Compose with AI failed." }
+  }
+}
+
+/** Starts the draft: snapshots it onto a new run and opens the run. */
+export async function startDraftAction(draftId: string): Promise<DraftActionState> {
+  let runId: string
+  try {
+    const draft = await ownDraft(draftId)
+    const { stages } = await composeCatalog()
+    const scopeStages = draft.scopeId ? (stages[draft.scopeId] ?? []).flatMap((phase) => phase.stageIds) : []
+    const skipStages = draft.skipStages.filter((stageId) => scopeStages.includes(stageId))
+    const problems = draftProblems(draft, scopeStages.length, skipStages.length)
+    if (problems.length > 0) return { error: problems.join(" ") }
+    const started = await startRun({
+      text: draft.text,
+      scopeId: draft.scopeId as string,
+      spaceId: draft.spaceId,
+      ...(draft.depth ? { depth: draft.depth } : {}),
+      ...(draft.testStrategy ? { testStrategy: draft.testStrategy } : {}),
+      skipStages,
+      attachments: draft.attachments,
+      draftId: draft.id,
+    })
+    await (await drafts()).markStarted(draft.id, started.runId)
+    runId = started.runId
+  } catch (error) {
+    if (error instanceof AccessDenied) return { error: "Your role in this space cannot start intents." }
+    if (error instanceof WorkerUnavailable) return { error: error.message }
+    return { error: error instanceof Error ? error.message : "The run did not start." }
+  }
+  revalidatePath("/work")
+  revalidatePath("/")
+  redirect(`/intents/${runId}`)
+}
+
+export async function discardDraftAction(draftId: string): Promise<DraftActionState> {
+  try {
+    await ownDraft(draftId)
+    await (await drafts()).discard(draftId)
+  } catch (error) {
+    if (error instanceof AccessDenied) return { error: "Your role in this space cannot discard drafts." }
+    return { error: error instanceof Error ? error.message : "The draft was not discarded." }
+  }
+  revalidatePath("/work")
+  redirect("/work")
+}

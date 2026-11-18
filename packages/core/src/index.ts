@@ -390,3 +390,19 @@ export {
 export type { AskedQuestion, QuestionAnswer, QuestionMode, StageQuestion } from "./question.js";
 export { globRegExp, readWriteSensor, sensorFiresOn, sensorMatches, writeSensorCommand, writeSensorsFor } from "./write-sensor.js";
 export type { WriteSensor } from "./write-sensor.js";
+export {
+  ATTACHMENTS_DIR,
+  MAX_ATTACHMENTS,
+  MAX_ATTACHMENT_BYTES,
+  attachmentSchema,
+  depthLevels,
+  depthSchema,
+  draftProblems,
+  draftSchema,
+  draftStatuses,
+  draftUpdateSchema,
+  intentSettingsLines,
+  scopeDepth,
+  testStrategySchema,
+} from "./draft.js";
+export type { Attachment, Depth, Draft, DraftStore, DraftUpdate, TestStrategy } from "./draft.js";

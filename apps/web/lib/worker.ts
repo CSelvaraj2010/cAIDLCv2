@@ -29,7 +29,7 @@ function settings(): { url: string; token: string } {
   return { url: url.replace(/\/+$/, ""), token }
 }
 
-async function call<T>(method: "GET" | "POST", route: string, body?: unknown): Promise<T> {
+async function call<T>(method: "GET" | "POST", route: string, body?: unknown, timeoutMs = 10_000): Promise<T> {
   const { url, token } = settings()
   let response: Response
   try {
@@ -38,7 +38,7 @@ async function call<T>(method: "GET" | "POST", route: string, body?: unknown): P
       headers: { authorization: `Bearer ${token}`, ...(body ? { "content-type": "application/json" } : {}) },
       body: body ? JSON.stringify(body) : undefined,
       cache: "no-store",
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(timeoutMs),
     })
   } catch {
     throw new WorkerUnavailable("The worker is not reachable. Start it with `worker serve`.")
@@ -70,4 +70,32 @@ export async function cancelRun(runId: string): Promise<void> {
 
 export async function answerGate(runId: string, answer: GateAnswer): Promise<void> {
   await call("POST", `intents/${encodeURIComponent(runId)}/answer`, answer)
+}
+
+export type StartRequest = {
+  text: string
+  scopeId: string
+  spaceId: string
+  depth?: string
+  testStrategy?: string
+  skipStages?: string[]
+  attachments?: { name: string; body: string }[]
+  draftId?: string
+}
+
+/** Starts a composed intent's run. */
+export async function startRun(request: StartRequest): Promise<{ sessionId: string; runId: string }> {
+  return call<{ sessionId: string; runId: string }>("POST", "intents", request)
+}
+
+export type ComposeSuggestion = { scopeId: string; why: string; text: string }
+
+/** Compose with AI: the worker holds the model credential. */
+export async function suggestCompose(request: {
+  spaceId: string
+  text: string
+  scopes: { id: string; description: string; depth: string }[]
+}): Promise<ComposeSuggestion> {
+  // A model call: allow it longer than the control calls.
+  return call<ComposeSuggestion>("POST", "compose", request, 120_000)
 }

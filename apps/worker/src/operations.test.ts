@@ -136,7 +136,33 @@ test("start opens a session in the default space and starts the intent workflow"
   const { deps, calls } = fakeDeps();
   const started = await startIntent(deps, { text: "fix the login 500", scopeId: "poc" });
   assert.deepEqual(started, { sessionId: SESSION, runId: RUN });
-  assert.deepEqual(calls.started, [{ sessionId: SESSION, text: "fix the login 500", scopeId: "poc", spaceId: SPACE }]);
+  assert.deepEqual(calls.started, [{ sessionId: SESSION, text: "fix the login 500", scopeId: "poc", spaceId: SPACE, skipStages: [], attachments: [] }]);
+
+  calls.started.length = 0;
+  const otherSpace = "0a7c3e1d-5b2f-4c8a-9d6e-1f2a3b4c5d6e";
+  await startIntent(deps, {
+    text: "add slug options",
+    scopeId: "feature",
+    spaceId: otherSpace,
+    depth: "Comprehensive",
+    testStrategy: "Standard",
+    skipStages: ["ci-pipeline"],
+    attachments: [{ name: "notes.md", body: "Keep URLs stable." }],
+  });
+  assert.deepEqual(calls.started, [
+    {
+      sessionId: SESSION,
+      text: "add slug options",
+      scopeId: "feature",
+      spaceId: otherSpace,
+      depth: "Comprehensive",
+      testStrategy: "Standard",
+      skipStages: ["ci-pipeline"],
+      attachments: [{ name: "notes.md", body: "Keep URLs stable." }],
+    },
+  ]);
+  await assert.rejects(startIntent(deps, { text: "x", depth: "Deep" }), /depth|Invalid/i);
+  await assert.rejects(startIntent(deps, { text: "x", attachments: [{ name: "../etc/passwd", body: "" }] }), /attachment names/);
 });
 
 test("start defaults the scope to bugfix and refuses empty text", async () => {

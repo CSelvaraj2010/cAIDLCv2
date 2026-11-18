@@ -1,0 +1,116 @@
+import { randomUUID } from "node:crypto";
+import type { Pool } from "pg";
+import { draftSchema, draftUpdateSchema, type Draft, type DraftStore, type DraftUpdate } from "@caidlc/core";
+
+const draftSql = `
+create table if not exists intent_drafts (
+  id uuid primary key,
+  space_id uuid not null references spaces (id),
+  text text not null default '',
+  scope_id text,
+  depth text check (depth in ('Minimal', 'Standard', 'Comprehensive')),
+  test_strategy text check (test_strategy in ('Minimal', 'Standard', 'Comprehensive')),
+  skip_stages jsonb not null default '[]'::jsonb,
+  attachments jsonb not null default '[]'::jsonb,
+  status text not null default 'DRAFT' check (status in ('DRAFT', 'STARTED', 'DISCARDED')),
+  run_id text,
+  created_by text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists intent_drafts_space on intent_drafts (space_id, status, updated_at desc);
+`;
+
+type Row = {
+  id: string;
+  space_id: string;
+  text: string;
+  scope_id: string | null;
+  depth: string | null;
+  test_strategy: string | null;
+  skip_stages: unknown;
+  attachments: unknown;
+  status: string;
+  run_id: string | null;
+  created_by: string | null;
+  updated_at: Date;
+};
+
+const columns = "id, space_id, text, scope_id, depth, test_strategy, skip_stages, attachments, status, run_id, created_by, updated_at";
+
+/** Draft intents (ADR 0002): what members compose before a run starts. */
+export class PostgresDrafts implements DraftStore {
+  constructor(private readonly pool: Pool) {}
+
+  async migrate(): Promise<void> {
+    await this.pool.query(draftSql);
+  }
+
+  async create(spaceId: string, createdBy: string | null): Promise<Draft> {
+    const id = randomUUID();
+    await this.pool.query("insert into intent_drafts (id, space_id, created_by) values ($1, $2, $3)", [id, spaceId, createdBy]);
+    const draft = await this.get(id);
+    if (!draft) throw new Error(`Draft ${id} was not stored`);
+    return draft;
+  }
+
+  async get(id: string): Promise<Draft | undefined> {
+    const result = await this.pool.query<Row>(`select ${columns} from intent_drafts where id = $1`, [id]);
+    const row = result.rows[0];
+    return row ? toDraft(row) : undefined;
+  }
+
+  async list(spaceId: string): Promise<Draft[]> {
+    const result = await this.pool.query<Row>(
+      `select ${columns} from intent_drafts where space_id = $1 and status = 'DRAFT' order by updated_at desc`,
+      [spaceId],
+    );
+    return result.rows.map(toDraft);
+  }
+
+  async update(id: string, change: DraftUpdate): Promise<Draft> {
+    const parsed = draftUpdateSchema.parse(change);
+    const current = await this.get(id);
+    if (!current) throw new Error(`Draft ${id} does not exist`);
+    if (current.status !== "DRAFT") throw new Error("A started or discarded draft cannot change");
+    const next = draftSchema.parse({ ...current, ...parsed });
+    await this.pool.query(
+      `update intent_drafts set text = $2, scope_id = $3, depth = $4, test_strategy = $5, skip_stages = $6::jsonb,
+         attachments = $7::jsonb, updated_at = now()
+       where id = $1 and status = 'DRAFT'`,
+      [id, next.text, next.scopeId, next.depth, next.testStrategy, JSON.stringify(next.skipStages), JSON.stringify(next.attachments)],
+    );
+    const saved = await this.get(id);
+    if (!saved) throw new Error(`Draft ${id} does not exist`);
+    return saved;
+  }
+
+  async markStarted(id: string, runId: string): Promise<void> {
+    const result = await this.pool.query(
+      "update intent_drafts set status = 'STARTED', run_id = $2, updated_at = now() where id = $1 and status = 'DRAFT'",
+      [id, runId],
+    );
+    if (result.rowCount !== 1) throw new Error("This draft has already started or was discarded");
+  }
+
+  async discard(id: string): Promise<void> {
+    await this.pool.query("update intent_drafts set status = 'DISCARDED', updated_at = now() where id = $1 and status = 'DRAFT'", [id]);
+  }
+}
+
+function toDraft(row: Row): Draft {
+  return draftSchema.parse({
+    id: row.id,
+    spaceId: row.space_id,
+    text: row.text,
+    scopeId: row.scope_id,
+    depth: row.depth,
+    testStrategy: row.test_strategy,
+    skipStages: row.skip_stages,
+    attachments: row.attachments,
+    status: row.status,
+    runId: row.run_id,
+    createdBy: row.created_by,
+    updatedAt: row.updated_at.toISOString(),
+  });
+}

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MAX_ATTACHMENTS, attachmentSchema, depthSchema, testStrategySchema } from "./draft.js";
 import { questionAnswerSchema } from "./question.js";
 import { gateDecisionSchema } from "./gate-decision.js";
 
@@ -23,6 +24,14 @@ export const intentInputSchema = z.object({
   text: z.string().min(1),
   scopeId: z.string().min(1).default("bugfix"),
   spaceId: z.string().uuid(),
+  /** From the Compose screen (slice 16). Absent on CLI starts. */
+  depth: depthSchema.optional(),
+  testStrategy: testStrategySchema.optional(),
+  /** Stages the scope runs that this intent turned off in the stage grid. */
+  skipStages: z.array(z.string()).default([]),
+  attachments: z.array(attachmentSchema).max(MAX_ATTACHMENTS).default([]),
+  /** The draft this run started from. */
+  draftId: z.string().uuid().optional(),
 });
 
 export type IntentInput = z.infer<typeof intentInputSchema>;

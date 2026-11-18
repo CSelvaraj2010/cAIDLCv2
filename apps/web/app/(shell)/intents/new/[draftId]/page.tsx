@@ -1,0 +1,62 @@
+import Link from "next/link"
+import { notFound, redirect } from "next/navigation"
+import { roleAllows } from "@caidlc/core"
+import { ComposeForm } from "@/components/compose/compose-form"
+import { requireViewer, roleOn } from "@/lib/auth"
+import { composeCatalog, drafts } from "@/lib/drafts"
+
+export const dynamic = "force-dynamic"
+
+/** Compose: a draft intent's prompt, scope, stages, settings, and attachments, before it starts. */
+export default async function ComposePage({ params }: { params: Promise<{ draftId: string }> }) {
+  const { draftId } = await params
+  if (!/^[0-9a-f-]{36}$/i.test(draftId)) notFound()
+  const person = await requireViewer()
+  const draft = await (await drafts()).get(draftId)
+  if (!draft) notFound()
+  // A non-member learns nothing about the draft.
+  const role = await roleOn(person, draft.spaceId)
+  if (!role) notFound()
+  if (draft.status === "STARTED" && draft.runId) redirect(`/intents/${draft.runId}`)
+  if (draft.status === "DISCARDED") {
+    return (
+      <main className="space-y-2 p-6 text-sm">
+        <p>This draft was discarded.</p>
+        <Link href="/work" className="text-brand hover:underline">
+          Back to Work
+        </Link>
+      </main>
+    )
+  }
+  const { scopes, stages } = await composeCatalog()
+  return (
+    <main className="space-y-4 p-6">
+      <header className="flex flex-wrap items-center gap-2 text-sm">
+        <Link href="/work" className="text-muted-foreground hover:underline">
+          Work
+        </Link>
+        <span className="text-muted-foreground">/</span>
+        <h1 className="font-semibold">New intent</h1>
+        <span className="rounded-full border border-dashed px-2 py-0.5 text-xs text-muted-foreground">Draft</span>
+      </header>
+      {scopes.length === 0 ? (
+        <p className="text-sm text-muted-foreground">The catalog has no pinned workflow, so there is no scope to pick.</p>
+      ) : (
+        <ComposeForm
+          draft={{
+            id: draft.id,
+            text: draft.text,
+            scopeId: draft.scopeId,
+            depth: draft.depth,
+            testStrategy: draft.testStrategy,
+            skipStages: draft.skipStages,
+            attachments: draft.attachments,
+          }}
+          scopes={scopes}
+          stages={stages}
+          canEdit={roleAllows(role, "start-intent")}
+        />
+      )}
+    </main>
+  )
+}

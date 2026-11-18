@@ -12,8 +12,9 @@
  * 6: stage questions (ask_question, question gates, and resuming the CLI conversation).
  * 7: write-mode sensors (sense-writes step in the stage loop).
  * 8: a failed stage holds at a stage-failed gate (retry or skip) instead of failing the run.
+ * 9: composed intents (depth, test strategy, stages turned off, attachments in the run input).
  */
-export const ENGINE_VERSION = 8;
+export const ENGINE_VERSION = 9;
 
 /** The upstream event names this platform emits, by upstream category. */
 export const upstreamEvents = {

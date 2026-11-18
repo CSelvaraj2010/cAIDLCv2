@@ -1,0 +1,362 @@
+"use client"
+
+import { useEffect, useRef, useState, useTransition } from "react"
+import { Button } from "@workspace/ui/components/button"
+import { cn } from "@workspace/ui/lib/utils"
+import {
+  composeWithAiAction,
+  discardDraftAction,
+  saveDraftAction,
+  startDraftAction,
+  type DraftActionState,
+} from "@/app/(shell)/intents/new/actions"
+import { phaseTone } from "@/lib/phase"
+
+type Level = "Minimal" | "Standard" | "Comprehensive"
+const levels: Level[] = ["Minimal", "Standard", "Comprehensive"]
+const MAX_FILES = 5
+const MAX_BYTES = 256 * 1024
+
+export type ComposeDraft = {
+  id: string
+  text: string
+  scopeId: string | null
+  depth: Level | null
+  testStrategy: Level | null
+  skipStages: string[]
+  attachments: { name: string; body: string }[]
+}
+
+export type ComposeScope = { id: string; name: string; description: string; depth: Level; keywords: string[] }
+
+/**
+ * The Compose screen for a draft intent: the prompt, Compose with AI, the scope picker, the stage grid,
+ * depth, test strategy, and attachments. Each change saves on its own; Start snapshots the draft onto a run.
+ */
+export function ComposeForm(props: {
+  draft: ComposeDraft
+  scopes: ComposeScope[]
+  stages: Record<string, { phaseId: string; stageIds: string[] }[]>
+  canEdit: boolean
+}) {
+  const [text, setText] = useState(props.draft.text)
+  const [scopeId, setScopeId] = useState(props.draft.scopeId)
+  const [depth, setDepth] = useState<Level | null>(props.draft.depth)
+  const [testStrategy, setTestStrategy] = useState<Level | null>(props.draft.testStrategy)
+  const [skipStages, setSkipStages] = useState<string[]>(props.draft.skipStages)
+  const [attachments, setAttachments] = useState(props.draft.attachments)
+  const [status, setStatus] = useState<DraftActionState>({})
+  const [suggestion, setSuggestion] = useState<DraftActionState["suggestion"]>()
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
+  const [pending, startTransition] = useTransition()
+  const [composing, startComposing] = useTransition()
+  const textTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const scope = props.scopes.find((item) => item.id === scopeId) ?? null
+  const phases = scopeId ? (props.stages[scopeId] ?? []) : []
+  const stageCount = phases.reduce((sum, phase) => sum + phase.stageIds.length, 0)
+  const running = stageCount - skipStages.filter((id) => phases.some((phase) => phase.stageIds.includes(id))).length
+  const problems = [
+    ...(text.trim().length === 0 ? ["Describe the intent."] : []),
+    ...(!scopeId ? ["Pick a scope."] : running <= 0 ? ["Leave at least one stage on."] : []),
+  ]
+
+  const save = (change: Parameters<typeof saveDraftAction>[1]) =>
+    startTransition(async () => setStatus(await saveDraftAction(props.draft.id, change)))
+
+  // The prompt saves a moment after typing stops; every other field saves when it changes.
+  useEffect(() => {
+    if (text === props.draft.text) return
+    if (textTimer.current) clearTimeout(textTimer.current)
+    textTimer.current = setTimeout(() => save({ text }), 700)
+    return () => {
+      if (textTimer.current) clearTimeout(textTimer.current)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [text])
+
+  const pickScope = (id: string) => {
+    setScopeId(id)
+    setSkipStages([])
+    save({ scopeId: id, skipStages: [] })
+  }
+
+  const toggleStage = (stageId: string) => {
+    const next = skipStages.includes(stageId) ? skipStages.filter((id) => id !== stageId) : [...skipStages, stageId]
+    setSkipStages(next)
+    save({ skipStages: next })
+  }
+
+  const addFiles = async (files: FileList | null) => {
+    if (!files) return
+    const next = [...attachments]
+    for (const file of Array.from(files)) {
+      if (next.length >= MAX_FILES) {
+        setStatus({ error: `Attach at most ${MAX_FILES} files.` })
+        break
+      }
+      if (file.size > MAX_BYTES) {
+        setStatus({ error: `${file.name} is larger than 256 KB.` })
+        continue
+      }
+      const body = await file.text()
+      if (body.includes("\u0000")) {
+        setStatus({ error: `${file.name} is not a text file.` })
+        continue
+      }
+      const name = file.name.replace(/[^A-Za-z0-9._ -]/g, "_").replace(/^[^A-Za-z0-9]+/, "") || "attachment.txt"
+      next.push({ name, body })
+    }
+    setAttachments(next)
+    save({ attachments: next })
+  }
+
+  const removeFile = (name: string) => {
+    const next = attachments.filter((item) => item.name !== name)
+    setAttachments(next)
+    save({ attachments: next })
+  }
+
+  const composeWithAi = () =>
+    startComposing(async () => {
+      const result = await composeWithAiAction(props.draft.id, text)
+      if (result.suggestion) setSuggestion(result.suggestion)
+      else setStatus(result)
+    })
+
+  const useSuggestion = () => {
+    if (!suggestion) return
+    setText(suggestion.text)
+    setScopeId(suggestion.scopeId)
+    setSkipStages([])
+    save({ text: suggestion.text, scopeId: suggestion.scopeId, skipStages: [] })
+    setSuggestion(undefined)
+  }
+
+  const start = () => startTransition(async () => setStatus(await startDraftAction(props.draft.id)))
+  const discard = () => startTransition(async () => setStatus(await discardDraftAction(props.draft.id)))
+
+  const disabled = !props.canEdit
+
+  return (
+    <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_300px]">
+      <div className="space-y-6">
+        <section aria-labelledby="intent-heading" className="space-y-2">
+          <div className="flex items-center gap-2">
+            <h2 id="intent-heading" className="text-sm font-semibold">
+              Intent
+            </h2>
+            <span className="ml-auto text-xs text-muted-foreground" role="status">
+              {pending ? "Saving…" : status.saved ? "Saved" : ""}
+            </span>
+          </div>
+          <textarea
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+            disabled={disabled}
+            rows={7}
+            maxLength={20_000}
+            placeholder="What should change, where, and how will you know it is done?"
+            className="w-full rounded-md border bg-background p-3 text-sm"
+            aria-label="Intent"
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={composeWithAi} disabled={disabled || composing || text.trim().length === 0}>
+              {composing ? "Composing…" : "✦ Compose with AI"}
+            </Button>
+            <span className="text-xs text-muted-foreground">Suggests a scope and a clearer statement. You choose whether to use it.</span>
+          </div>
+          {suggestion ? (
+            <div className="rounded-md border border-l-4 border-l-brand bg-brand/5 p-3 text-sm" aria-label="Compose with AI suggestion">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="rounded-full bg-brand/15 px-2 py-0.5 text-xs font-semibold text-brand">Suggestion</span>
+                <span className="font-medium">{props.scopes.find((item) => item.id === suggestion.scopeId)?.name ?? suggestion.scopeId}</span>
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">{suggestion.why}</p>
+              <p className="mt-2 whitespace-pre-wrap">{suggestion.text}</p>
+              <div className="mt-2 flex gap-2">
+                <Button type="button" size="sm" onClick={useSuggestion}>
+                  Use this
+                </Button>
+                <Button type="button" size="sm" variant="ghost" onClick={() => setSuggestion(undefined)}>
+                  Dismiss
+                </Button>
+              </div>
+            </div>
+          ) : null}
+        </section>
+
+        <section aria-labelledby="scope-heading" className="space-y-2">
+          <h2 id="scope-heading" className="text-sm font-semibold">
+            Scope
+          </h2>
+          <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3" role="radiogroup" aria-label="Scope">
+            {props.scopes.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                role="radio"
+                aria-checked={item.id === scopeId}
+                disabled={disabled}
+                onClick={() => pickScope(item.id)}
+                className={cn(
+                  "rounded-md border p-3 text-left text-sm transition-colors",
+                  item.id === scopeId ? "border-brand bg-brand/5 ring-1 ring-brand" : "hover:bg-muted/50",
+                )}
+              >
+                <div className="flex items-center gap-2">
+                  <span className="font-medium">{item.name}</span>
+                  <span className="ml-auto rounded bg-muted px-1.5 text-[10px] text-muted-foreground">{item.depth}</span>
+                </div>
+                <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{item.description}</p>
+              </button>
+            ))}
+          </div>
+        </section>
+
+        {scope ? (
+          <section aria-labelledby="stages-heading" className="space-y-2">
+            <div className="flex items-baseline gap-2">
+              <h2 id="stages-heading" className="text-sm font-semibold">
+                Stages
+              </h2>
+              <span className="text-xs text-muted-foreground">
+                {running} of {stageCount} on. Turn a stage off to skip it for this intent.
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-3">
+              {phases.map((phase) => {
+                const tone = phaseTone(phase.phaseId)
+                return (
+                  <div key={phase.phaseId} className={cn("min-w-40 flex-1 rounded-md border border-t-4 p-2", tone.top)}>
+                    <div className={cn("mb-1.5 text-xs font-semibold capitalize", tone.text)}>{phase.phaseId}</div>
+                    <ul className="space-y-1">
+                      {phase.stageIds.map((stageId) => {
+                        const on = !skipStages.includes(stageId)
+                        return (
+                          <li key={stageId}>
+                            <label className={cn("flex items-center gap-2 rounded px-1.5 py-1 text-xs", on ? "" : "text-muted-foreground line-through")}>
+                              <input type="checkbox" checked={on} disabled={disabled} onChange={() => toggleStage(stageId)} />
+                              {stageId}
+                            </label>
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  </div>
+                )
+              })}
+            </div>
+          </section>
+        ) : null}
+      </div>
+
+      <aside className="space-y-5">
+        <section aria-labelledby="settings-heading" className="space-y-3 rounded-md border p-3">
+          <h2 id="settings-heading" className="text-sm font-semibold">
+            Settings
+          </h2>
+          <label className="block space-y-1 text-xs">
+            <span className="font-medium">Depth</span>
+            <select
+              value={depth ?? ""}
+              disabled={disabled}
+              onChange={(event) => {
+                const value = (event.target.value || null) as Level | null
+                setDepth(value)
+                save({ depth: value })
+              }}
+              className="h-8 w-full rounded-md border bg-background px-2"
+            >
+              <option value="">{scope ? `Scope default (${scope.depth})` : "Scope default"}</option>
+              {levels.map((level) => (
+                <option key={level} value={level}>
+                  {level}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="block space-y-1 text-xs">
+            <span className="font-medium">Test strategy</span>
+            <select
+              value={testStrategy ?? ""}
+              disabled={disabled}
+              onChange={(event) => {
+                const value = (event.target.value || null) as Level | null
+                setTestStrategy(value)
+                save({ testStrategy: value })
+              }}
+              className="h-8 w-full rounded-md border bg-background px-2"
+            >
+              <option value="">Same as depth</option>
+              {levels.map((level) => (
+                <option key={level} value={level}>
+                  {level}
+                </option>
+              ))}
+            </select>
+          </label>
+        </section>
+
+        <section aria-labelledby="files-heading" className="space-y-2 rounded-md border p-3">
+          <h2 id="files-heading" className="text-sm font-semibold">
+            Attachments
+          </h2>
+          <p className="text-xs text-muted-foreground">Text files the stages read: specs, logs, notes. Up to {MAX_FILES}, 256 KB each.</p>
+          {attachments.length > 0 ? (
+            <ul className="space-y-1 text-xs">
+              {attachments.map((item) => (
+                <li key={item.name} className="flex items-center gap-2 rounded bg-muted/50 px-2 py-1">
+                  <span className="truncate font-mono">{item.name}</span>
+                  <span className="text-muted-foreground">{Math.max(1, Math.round(item.body.length / 1024))} KB</span>
+                  <button type="button" disabled={disabled} onClick={() => removeFile(item.name)} className="ml-auto text-muted-foreground hover:text-destructive" aria-label={`Remove ${item.name}`}>
+                    ✕
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <input
+            type="file"
+            multiple
+            disabled={disabled || attachments.length >= MAX_FILES}
+            accept=".md,.txt,.json,.yaml,.yml,.csv,.log,.ts,.js,.py,.sql,.xml,.html,text/*"
+            onChange={(event) => {
+              void addFiles(event.target.files)
+              event.target.value = ""
+            }}
+            className="block w-full text-xs"
+            aria-label="Attach files"
+          />
+        </section>
+
+        <section className="space-y-2">
+          {problems.length > 0 ? <p className="text-xs text-muted-foreground">{problems.join(" ")}</p> : null}
+          <Button type="button" className="w-full" onClick={start} disabled={disabled || pending || problems.length > 0}>
+            Start intent
+          </Button>
+          {confirmDiscard ? (
+            <div className="flex items-center gap-2 text-xs">
+              <span className="text-muted-foreground">Discard this draft?</span>
+              <Button type="button" size="sm" variant="destructive" onClick={discard} disabled={pending}>
+                Discard
+              </Button>
+              <Button type="button" size="sm" variant="ghost" onClick={() => setConfirmDiscard(false)}>
+                Keep
+              </Button>
+            </div>
+          ) : (
+            <Button type="button" variant="ghost" size="sm" className="w-full" disabled={disabled} onClick={() => setConfirmDiscard(true)}>
+              Discard draft
+            </Button>
+          )}
+          {status.error ? (
+            <p className="text-xs font-medium text-destructive" role="alert">
+              {status.error}
+            </p>
+          ) : null}
+        </section>
+      </aside>
+    </div>
+  )
+}
