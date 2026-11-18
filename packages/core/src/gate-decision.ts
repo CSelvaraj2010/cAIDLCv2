@@ -4,7 +4,7 @@ import type { PauseKind } from "./pause.js";
 /** AI-DLC's revision cap: a stage can be sent back for changes this many times. */
 export const MAX_REVISIONS = 3;
 
-export const gateDecisions = ["approve", "request-changes", "accept-as-is", "skip-to"] as const;
+export const gateDecisions = ["approve", "request-changes", "accept-as-is", "skip-to", "retry", "skip"] as const;
 export type GateDecisionKind = (typeof gateDecisions)[number];
 
 const stageIdPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -15,6 +15,8 @@ const stageIdPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
  * - request-changes: run the stage again with this feedback (revision N of 3).
  * - accept-as-is: carry on although changes were asked for or a check failed; recorded as such.
  * - skip-to: carry on from a later stage; the stages between are skipped.
+ * - retry: a stage failed; run it again as its next attempt (shares the revision cap).
+ * - skip: a stage failed; mark it skipped and carry on with the next stage.
  */
 export const gateDecisionSchema = z
   .object({
@@ -52,6 +54,10 @@ export function gateOptions(input: {
     if (input.laterStages.length > 0) options.push("skip-to");
     return options;
   }
+  if (input.kind === "stage-failed") {
+    // Cancel is the run's own action (Cancel run), not a gate decision.
+    return input.revision < MAX_REVISIONS ? ["retry", "skip"] : ["skip"];
+  }
   if (input.kind === "question") {
     // Answered with the question modes, not a decision; approve carries the answers.
     return ["approve"];
@@ -74,6 +80,10 @@ export function decisionText(decision: GateDecision): string {
       return decision.feedback ? `Accepted as-is. ${decision.feedback}` : "Accepted as-is.";
     case "skip-to":
       return `Skip to ${decision.skipTo}.${decision.feedback ? ` ${decision.feedback}` : ""}`;
+    case "retry":
+      return decision.feedback ? `Retry. ${decision.feedback}` : "Retry the stage.";
+    case "skip":
+      return decision.feedback ? `Skip the failed stage. ${decision.feedback}` : "Skip the failed stage.";
   }
 }
 

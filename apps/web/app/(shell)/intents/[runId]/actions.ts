@@ -4,11 +4,11 @@ import { revalidatePath } from "next/cache"
 import { AccessDenied, authorize } from "@/lib/auth"
 import { sessionHeader } from "@/lib/session"
 import { parseQuestionsFile } from "@caidlc/core"
-import { answerGate, answerQuestions, openGate, WorkerUnavailable, type GateAnswer, type QuestionsAnswer } from "@/lib/worker"
+import { answerGate, answerQuestions, cancelRun, openGate, WorkerUnavailable, type GateAnswer, type QuestionsAnswer } from "@/lib/worker"
 
 export type GateFormState = { error?: string; answered?: string }
 
-const decisions = new Set(["approve", "request-changes", "accept-as-is", "skip-to"])
+const decisions = new Set(["approve", "request-changes", "accept-as-is", "skip-to", "retry", "skip"])
 
 /** Answers a run's open gate. Any member who may answer in the run's space can; the worker checks the rest. */
 export async function answerGateAction(runId: string, _previous: GateFormState, form: FormData): Promise<GateFormState> {
@@ -90,4 +90,25 @@ export async function answerQuestionsAction(runId: string, _previous: GateFormSt
   revalidatePath(`/intents/${runId}`)
   revalidatePath("/")
   return { answered: mode }
+}
+
+/** Cancels a waiting or failed run. Any member who may answer its gates may cancel it; the worker refuses a running one. */
+export async function cancelRunAction(runId: string, _previous: GateFormState, _form: FormData): Promise<GateFormState> {
+  const header = await sessionHeader(runId)
+  if (!header) return { error: "This run no longer exists." }
+  try {
+    await authorize(header.spaceId, "answer")
+  } catch (error) {
+    if (error instanceof AccessDenied) return { error: "Your role in this space cannot cancel runs." }
+    throw error
+  }
+  try {
+    await cancelRun(runId)
+  } catch (error) {
+    if (error instanceof WorkerUnavailable) return { error: error.message }
+    return { error: error instanceof Error ? error.message : "The worker refused to cancel." }
+  }
+  revalidatePath(`/intents/${runId}`)
+  revalidatePath("/")
+  return { answered: "cancelled" }
 }

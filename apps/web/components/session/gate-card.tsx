@@ -5,7 +5,7 @@ import { Button } from "@workspace/ui/components/button"
 import { cn } from "@workspace/ui/lib/utils"
 import { answerGateAction, type GateFormState } from "@/app/(shell)/intents/[runId]/actions"
 
-type Option = "approve" | "request-changes" | "accept-as-is" | "skip-to"
+type Option = "approve" | "request-changes" | "accept-as-is" | "skip-to" | "retry" | "skip"
 
 const kindLabel: Record<string, { title: string; ask: string }> = {
   "plan-approval": {
@@ -21,6 +21,10 @@ const kindLabel: Record<string, { title: string; ask: string }> = {
     ask: "Approve the stage's work, or ask for changes and it runs again with your feedback.",
   },
   "human-gate": { title: "Final approval", ask: "Approve to finish the run." },
+  "stage-failed": {
+    title: "Stage failed",
+    ask: "This attempt failed, so the run is holding here. Retry runs the stage again as its next attempt; Skip marks it skipped and carries on. Cancel run stops the whole run.",
+  },
   "phase-boundary": {
     title: "Phase check",
     ask: "The phase check found blocking gaps, so the next phase has not started. Send the stage that closed the phase back with the findings, or carry on and record them.",
@@ -40,6 +44,8 @@ export function GateCard(props: {
   options: Option[]
   laterStages: string[]
   canAnswer: boolean
+  /** A stage-failed gate: the error the attempt ended with. */
+  error?: string
   /** A NOT-READY review's required actions, offered as change-request feedback. */
   suggestedFeedback?: string | null
 }) {
@@ -73,6 +79,11 @@ export function GateCard(props: {
         ) : null}
       </header>
       <p className="mt-2 text-muted-foreground">{label.ask}</p>
+      {props.error ? (
+        <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded border border-destructive/30 bg-destructive/5 p-2 font-mono text-xs text-destructive">
+          {props.error}
+        </pre>
+      ) : null}
       {lastRevision && offers("accept-as-is") ? (
         <p className="mt-1 text-xs text-muted-foreground">
           This stage has used all {props.maxRevisions} revisions. Approve it, or accept it as-is with a note on what is still open.
@@ -115,6 +126,16 @@ export function GateCard(props: {
             {offers("approve") ? (
               <Button type="submit" name="decision" value="approve" disabled={pending}>
                 {props.kind === "plan-approval" ? "Approve plan" : "Approve"}
+              </Button>
+            ) : null}
+            {offers("retry") ? (
+              <Button type="submit" name="decision" value="retry" disabled={pending}>
+                Retry stage
+              </Button>
+            ) : null}
+            {offers("skip") ? (
+              <Button type="submit" name="decision" value="skip" variant="outline" disabled={pending}>
+                Skip stage
               </Button>
             ) : null}
             {offers("request-changes") ? (

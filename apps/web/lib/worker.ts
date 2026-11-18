@@ -3,8 +3,10 @@ import "server-only"
 /** What the worker reports about a run's open gate (apps/worker PendingPause). */
 export type GateView = {
   gateId: string
-  kind: "plan-approval" | "summary-confirmation" | "stage-approval" | "learning" | "human-gate" | "phase-boundary" | "question"
+  kind: "plan-approval" | "summary-confirmation" | "stage-approval" | "learning" | "human-gate" | "phase-boundary" | "question" | "stage-failed"
   stageId?: string
+  /** A stage-failed gate: why the attempt failed. */
+  error?: string
   /** A phase-boundary gate: the phase it closes. */
   phase?: string
   /** A question gate: its round and the stage's questions. */
@@ -12,7 +14,7 @@ export type GateView = {
   questions?: { questionId: string; text: string; choices: string[]; recommended: string | null; why: string | null }[]
   revision: number
   maxRevisions: number
-  options: ("approve" | "request-changes" | "accept-as-is" | "skip-to")[]
+  options: ("approve" | "request-changes" | "accept-as-is" | "skip-to" | "retry" | "skip")[]
   laterStages: string[]
 }
 
@@ -60,6 +62,10 @@ export type QuestionsAnswer = {
 
 export async function answerQuestions(runId: string, questions: QuestionsAnswer): Promise<void> {
   await call("POST", `intents/${encodeURIComponent(runId)}/answer`, { questions })
+}
+
+export async function cancelRun(runId: string): Promise<void> {
+  await call("POST", `intents/${encodeURIComponent(runId)}/cancel`, {})
 }
 
 export async function answerGate(runId: string, answer: GateAnswer): Promise<void> {

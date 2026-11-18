@@ -23,6 +23,7 @@ import { MAX_QUESTION_ROUNDS, questionsFile, roleAllows } from "@caidlc/core"
 import { GateCard } from "@/components/session/gate-card"
 import { PhaseCheckCard } from "@/components/session/phase-check-card"
 import { QuestionCard } from "@/components/session/question-card"
+import { CancelRun } from "@/components/session/cancel-run"
 import { ReviewCard } from "@/components/session/review-card"
 import { openGate, WorkerUnavailable, type GateView } from "@/lib/worker"
 import { phaseTone } from "@/lib/phase"
@@ -149,7 +150,8 @@ export default async function SessionPage({
             </span>
           ) : null}
           {pendingGates.length > 0 ? <NeedsApproval /> : <StatusPill status={header.status} />}
-          <span className="ml-auto">
+          <span className="ml-auto flex items-center gap-3">
+            {(pendingGates.length > 0 || header.status === "Failed") && roleAllows(role, "answer") ? <CancelRun runId={runId} /> : null}
             <Live runId={runId} realtimeUrl={realtimeUrl} />
           </span>
         </div>
@@ -336,6 +338,7 @@ export default async function SessionPage({
                   maxRevisions={gate.maxRevisions}
                   options={gate.options}
                   laterStages={gate.laterStages}
+                  error={gate.error}
                   canAnswer={roleAllows(role, "answer")}
                   suggestedFeedback={
                     gate.stageId !== followed?.stageId ? null : gate.kind === "phase-boundary" ? phaseFeedback : suggestedFeedback

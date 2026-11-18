@@ -474,6 +474,25 @@ export function createIntentWorkflow(
         return { ...(done.decision ?? { decision: "approve" }), ...(done.questions ? { questions: done.questions } : {}) };
       };
 
+      /**
+       * A stage-loop step. A step body that throws is recorded as the stage's failure (its result is cached,
+       * so a replay never runs it again) and raised as StageFailure, which holds the stage at a stage-failed
+       * gate instead of failing the run.
+       */
+      const guard = async <T,>(name: string, fn: () => Promise<T>): Promise<T> => {
+        const result = (await step.run(name, async () => {
+          try {
+            return await fn();
+          } catch (error) {
+            return { [FAILURE_KEY]: error instanceof Error ? error.message : String(error) };
+          }
+        })) as T | { [FAILURE_KEY]: string } | undefined;
+        if (result !== null && typeof result === "object" && FAILURE_KEY in result) {
+          throw new StageFailure((result as { [FAILURE_KEY]: string })[FAILURE_KEY]);
+        }
+        return result as T;
+      };
+
       let planNotes: string | null = null;
       let skipUntil: string | null = null;
       if (ceremony.planApproval) {
@@ -529,8 +548,9 @@ export function createIntentWorkflow(
         let feedback: string | null = null;
         let skipTo: string | null = null;
         let finalAttempt = 1;
+        let skippedAfterFailure = false;
         // Revision 0 is the stage's first run. A change request runs it again, up to MAX_REVISIONS times.
-        const revise = async (next: number, reason: string, gate: "summary-confirmation" | "stage-approval" | "review" | "phase-boundary") => {
+        const revise = async (next: number, reason: string, gate: "summary-confirmation" | "stage-approval" | "review" | "phase-boundary" | "retry") => {
           await step.run(`revise:${stageId}~r${next}`, async () => {
             await execution.putStage({ executionId: runId, stageInstanceId, stageId, status: "REVISING", attempt: next + 1 });
             const event = await execution.appendEvent(runId, "stage-revision-requested", {
@@ -546,7 +566,8 @@ export function createIntentWorkflow(
         };
         for (let revision = 0; revision <= MAX_REVISIONS; revision++) {
           const id = (name: string) => (revision === 0 ? `${name}:${stageId}` : `${name}:${stageId}~r${revision}`);
-          await step.run(id("start"), async () => {
+          try {
+          await guard(id("start"), async () => {
             if (revision === 0 && phaseChange?.from) {
               await execution.appendEvent(runId, "phase-completed", { phase: phaseChange.from });
             }
@@ -568,7 +589,7 @@ export function createIntentWorkflow(
             return { seq: event.seq };
           });
 
-          const selected = await step.run(id("select-cli"), async () => {
+          const selected = await guard(id("select-cli"), async () => {
             try {
               const current = await execution.get(runId);
               const chosen = current?.settings;
@@ -587,7 +608,7 @@ export function createIntentWorkflow(
           // after the pause returns undefined, so code outside a step must not read step results.
           const runnableCli = () => cliIdSchema.exclude(["kiro"]).parse(selected.cli);
 
-          const provisioned = await step.run(id("provision"), async () => {
+          const provisioned = await guard(id("provision"), async () => {
             // The sandbox may reach only the model API of the CLI it runs.
             return stage.sandbox.provision(stage.resources, {
               ...stage.policy,
@@ -595,7 +616,7 @@ export function createIntentWorkflow(
             });
           });
 
-          await step.run(id("checkout"), async () => {
+          await guard(id("checkout"), async () => {
             if (!branch) return null;
             try {
               const workspace = await stage.sandbox.hostWorkspace(provisioned.id);
@@ -611,7 +632,7 @@ export function createIntentWorkflow(
             }
           });
 
-          await step.run(id("place-stage"), async () => {
+          await guard(id("place-stage"), async () => {
             try {
               const body = await catalog.getBlock({
                 owner: planned.blockOwner,
@@ -688,7 +709,7 @@ export function createIntentWorkflow(
             }
           });
 
-          await step.run(id("record-tool-call"), async () => {
+          await guard(id("record-tool-call"), async () => {
             const payload = toolCallPayloadSchema.parse({
               name: SHELL_TOOL,
               sandboxId: provisioned.id,
@@ -779,12 +800,12 @@ export function createIntentWorkflow(
             }
           };
 
-          const executed = await step.run(id("execute"), async () => runCli(provisioned.id));
+          const executed = await guard(id("execute"), async () => runCli(provisioned.id));
           let output = (executed as typeof executed | undefined)?.output ?? "";
           let sandboxId = (provisioned as typeof provisioned | undefined)?.id ?? "";
 
           const touched: string[] = [];
-          const firstCommit = await step.run(id("commit"), async () => {
+          const firstCommit = await guard(id("commit"), async () => {
             if (!branch) return null;
             try {
               const saved = await commitStage(stageInstanceId, stageId, provisioned.id, "succeeded", output);
@@ -799,7 +820,7 @@ export function createIntentWorkflow(
 
           touched.push(...((firstCommit as { paths?: string[] } | null | undefined)?.paths ?? []));
 
-          await step.run(id("record-usage"), async () => {
+          await guard(id("record-usage"), async () => {
             const event = await execution.appendEvent(runId, "stage-usage", {
               stageInstanceId,
               stageId,
@@ -817,7 +838,7 @@ export function createIntentWorkflow(
             const roundOf = openRound;
             const q = (name: string) => id(`${name}@q${roundOf}`);
             const released = sandboxId;
-            await step.run(q("release"), async () => {
+            await guard(q("release"), async () => {
               await stage.sandbox.destroy(released);
               return { destroyed: released };
             });
@@ -826,10 +847,10 @@ export function createIntentWorkflow(
               wait: q("question"),
               resume: q("resume-question"),
             });
-            const resumedBox = await step.run(q("provision"), async () =>
+            const resumedBox = await guard(q("provision"), async () =>
               stage.sandbox.provision(stage.resources, { ...stage.policy, allowedDomains: [...cliEgress[runnableCli()]] }),
             );
-            await step.run(q("checkout"), async () => {
+            await guard(q("checkout"), async () => {
               if (!branch) return null;
               try {
                 const workspace = await stage.sandbox.hostWorkspace(resumedBox.id);
@@ -844,7 +865,7 @@ export function createIntentWorkflow(
                 throw error;
               }
             });
-            const restored = await step.run(q("restore"), async () => {
+            const restored = await guard(q("restore"), async () => {
               try {
                 const answer: QuestionAnswer = reply?.questions ?? { mode: "chat", answers: [], message: "" };
                 const asked = (await execution.questions(runId)).filter(
@@ -877,8 +898,8 @@ export function createIntentWorkflow(
                 throw error;
               }
             });
-            const resumed = await step.run(q("execute"), async () => runCli(resumedBox.id, restored.cliSessionId));
-            const roundCommit = await step.run(q("commit"), async () => {
+            const resumed = await guard(q("execute"), async () => runCli(resumedBox.id, restored.cliSessionId));
+            const roundCommit = await guard(q("commit"), async () => {
               if (!branch) return null;
               try {
                 const saved = await commitStage(stageInstanceId, stageId, resumedBox.id, "succeeded", resumed.output);
@@ -890,7 +911,7 @@ export function createIntentWorkflow(
                 throw error;
               }
             });
-            await step.run(q("record-usage"), async () => {
+            await guard(q("record-usage"), async () => {
               const event = await execution.appendEvent(runId, "stage-usage", {
                 stageInstanceId,
                 stageId: `${stageId}-answers-${roundOf}`,
@@ -906,7 +927,7 @@ export function createIntentWorkflow(
             openRound = (resumed as typeof resumed | undefined)?.round ?? null;
           }
 
-          await step.run(id("record-tool-result"), async () => {
+          await guard(id("record-tool-result"), async () => {
             const payload = toolResultPayloadSchema.parse({
               name: SHELL_TOOL,
               sandboxId,
@@ -916,7 +937,7 @@ export function createIntentWorkflow(
             return { seq: event.seq };
           });
 
-          const note = await step.run(id("note-delivery"), async () => {
+          const note = await guard(id("note-delivery"), async () => {
             try {
               return snapshotStageDelivery(stageId, output);
             } catch (error) {
@@ -935,7 +956,7 @@ export function createIntentWorkflow(
           const last = sandboxId;
           const changed = [...new Set(touched)];
           // Write-mode sensors (linter, type-check) check the files the stage changed, in its sandbox.
-          await step.run(id("sense-writes"), async () => {
+          await guard(id("sense-writes"), async () => {
             try {
               const pin = workflowPinSchema.parse(pinned);
               const heads = await catalog.listBlocks(pin.owner);
@@ -996,7 +1017,7 @@ export function createIntentWorkflow(
               throw error;
             }
           });
-          await step.run(id("destroy"), async () => {
+          await guard(id("destroy"), async () => {
             await stage.sandbox.destroy(last);
             return { destroyed: last };
           });
@@ -1014,7 +1035,7 @@ export function createIntentWorkflow(
             }
           }
 
-          await step.run(id("record-artifact"), async () => {
+          await guard(id("record-artifact"), async () => {
             await execution.putStage({
               executionId: runId,
               stageInstanceId,
@@ -1062,7 +1083,7 @@ export function createIntentWorkflow(
           });
 
           if (stageId === "reverse-engineering") {
-            await step.run(revision === 0 ? "publish-codekb" : `publish-codekb~r${revision}`, async () => {
+            await guard(revision === 0 ? "publish-codekb" : `publish-codekb~r${revision}`, async () => {
               try {
                 const published = await codekb.publish({
                   spaceId: input.spaceId,
@@ -1085,7 +1106,7 @@ export function createIntentWorkflow(
             });
           }
 
-          await step.run(id("sense"), async () => {
+          await guard(id("sense"), async () => {
             try {
               const pin = workflowPinSchema.parse(pinned);
               const heads = await catalog.listBlocks(pin.owner);
@@ -1180,7 +1201,7 @@ export function createIntentWorkflow(
 
           // The stage's declared reviewer reads its artifact with fresh eyes. Advisory informs the gate;
           // adversarial sends a NOT-READY back to the author with the findings, as a revision.
-          const reviewed = await step.run(id("review"), async () => {
+          const reviewed = await guard(id("review"), async () => {
             const stageBody = await catalog.getBlock({
               owner: planned.blockOwner,
               type: "stage",
@@ -1317,7 +1338,7 @@ export function createIntentWorkflow(
           }
 
           // A correction the person stated is the only question. Initialization keeps a diary and does not ask.
-          const learned = await step.run(id("learn"), async () => {
+          const learned = await guard(id("learn"), async () => {
             try {
               if (revision > 0 || !ceremony.learnings || ceremony.initialization.includes(stageId)) {
                 return { enabled: ceremony.learnings, pending: false };
@@ -1354,7 +1375,7 @@ export function createIntentWorkflow(
               eventName: learningEventName(stageId),
               schema: learningAnswerSchema,
             });
-            await step.run(id("keep"), async () => {
+            await guard(id("keep"), async () => {
               try {
                 const selections = learningAnswerSchema.parse(answered).selections;
                 const candidates = await memory.learningCandidates(runId, stageInstanceId);
@@ -1424,7 +1445,7 @@ export function createIntentWorkflow(
               skipTo = approval.skipTo ?? null;
             }
             if (approval?.decision === "accept-as-is") {
-              await step.run(id("accept-as-is"), async () => {
+              await guard(id("accept-as-is"), async () => {
                 const event = await execution.appendEvent(runId, "stage-accepted-as-is", {
                   stageInstanceId,
                   stageId,
@@ -1438,7 +1459,7 @@ export function createIntentWorkflow(
           const nextStageId = skipTo ?? laterStages[0] ?? null;
           const nextPhase = nextStageId ? (plan.stages.find((item) => item.stageId === nextStageId)?.phaseId ?? null) : null;
           if (phase && nextPhase !== phase) {
-            const check = await step.run(id("verify-phase"), async () => {
+            const check = await guard(id("verify-phase"), async () => {
               const states = await execution.stages(runId);
               const stored = new Set((await artifacts.listCurrent(input.sessionId)).map((artifact) => artifact.stage));
               const sensorRuns = await execution.sensors(runId);
@@ -1494,6 +1515,41 @@ export function createIntentWorkflow(
           }
           finalAttempt = revision + 1;
           break;
+          } catch (error) {
+            if (!(error instanceof StageFailure)) throw error;
+            // The stage failed. Hold it at a gate: retry it as its next attempt, or skip it and carry on.
+            const failure = error.message;
+            await step.run(id("hold-failure"), async () => {
+              await execution.putStage({ executionId: runId, stageInstanceId, stageId, status: "FAILED", attempt: revision + 1 });
+              const event = await execution.appendEvent(runId, "stage-attempt-failed", {
+                stageInstanceId,
+                stageId,
+                revision,
+                message: failure,
+              });
+              return { seq: event.seq };
+            });
+            const held = await awaitPause(pauseSpec("stage-failed", stageId, revision), stageInstanceId, {
+              open: id("open-failed"),
+              wait: id("failed"),
+              resume: id("resume-failed"),
+            });
+            if (held?.decision === "retry" && revision < MAX_REVISIONS) {
+              feedback = `The previous attempt failed: ${failure}${held.feedback ? `\n\n${held.feedback}` : ""}`;
+              await revise(revision + 1, feedback, "retry");
+              continue;
+            }
+            skippedAfterFailure = true;
+            break;
+          }
+        }
+        if (skippedAfterFailure) {
+          await step.run(`skip-failed:${stageId}`, async () => {
+            await execution.putStage({ executionId: runId, stageInstanceId, stageId, status: "SKIPPED", attempt: finalAttempt });
+            const event = await execution.appendEvent(runId, "stage-skipped", { stageInstanceId, stageId, reason: "failed" });
+            return { seq: event.seq };
+          });
+          continue;
         }
         await step.run(`complete:${stageId}`, async () => {
           await execution.putStage({ executionId: runId, stageInstanceId, stageId, status: "SUCCEEDED", attempt: finalAttempt });
@@ -1730,3 +1786,8 @@ async function conversationFiles(workspace: string): Promise<{ path: string; bod
   if (files.length === 0) throw new Error("The stage conversation was not found in the workspace");
   return files;
 }
+
+const FAILURE_KEY = "__stageFailure";
+
+/** A stage step failed; the stage loop holds the stage at a stage-failed gate. */
+class StageFailure extends Error {}
