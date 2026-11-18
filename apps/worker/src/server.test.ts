@@ -33,6 +33,20 @@ const deps: OperationDeps = {
     cancelWorkflow: async ({ runId }) => ({ id: runId, status: "cancelled" }) as WorkflowRun,
   },
   execution: {
+    questions: async () => [
+      {
+        executionId: "run-1",
+        stageInstanceId: "run-1:requirements-analysis",
+        revision: 0,
+        round: 1,
+        questionId: "Q1",
+        text: "Transliterate or strip accents?",
+        choices: ["Transliterate", "Strip"],
+        recommended: "Transliterate",
+        why: null,
+        answer: null,
+      },
+    ],
     get: async () => ({
       executionId: "run-1",
       intentId: SESSION,
@@ -100,6 +114,42 @@ test("the client starts, describes, answers, and cancels through the API", async
   assert.deepEqual(triggered, ["gate-answered"]);
 
   await client.cancel("run-1");
+});
+
+test("a question gate is described with its questions and answered over HTTP in a question mode", async () => {
+  const client = new ControlClient(base, TOKEN);
+  triggered.length = 0;
+  gates = [
+    {
+      executionId: "run-1",
+      gateId: "question:requirements-analysis@1",
+      stageInstanceId: "run-1:requirements-analysis",
+      status: "PENDING",
+      answer: null,
+    },
+  ];
+  const view = await client.describe("run-1");
+  assert.equal(view.pause?.kind, "question");
+  assert.equal(view.pause?.stageId, "requirements-analysis");
+  assert.equal((view.pause as { round?: number }).round, 1);
+  assert.deepEqual(
+    (view.pause as { questions?: { questionId: string }[] }).questions?.map((question) => question.questionId),
+    ["Q1"],
+  );
+  const raw = await fetch(`${base}/intents/run-1/answer`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
+    body: JSON.stringify({ questions: { mode: "guide", answers: [{ questionId: "Q1", answer: "Transliterate" }] } }),
+  });
+  assert.equal(raw.status, 202);
+  assert.deepEqual(triggered, ["question-answered:requirements-analysis@1"]);
+  const empty = await fetch(`${base}/intents/run-1/answer`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
+    body: JSON.stringify({ questions: { mode: "chat" } }),
+  });
+  assert.equal(empty.status, 400);
+  gates = [];
 });
 
 test("operation refusals carry their status and message", async () => {

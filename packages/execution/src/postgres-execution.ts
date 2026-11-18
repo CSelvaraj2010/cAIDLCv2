@@ -14,7 +14,12 @@ import {
   emptyDelivery,
   sensorRunSchema,
   stageReviewRecordSchema,
+  stageQuestionSchema,
   stageStateSchema,
+  askedQuestionSchema,
+  MAX_QUESTION_ROUNDS,
+  type AskedQuestion,
+  type StageQuestion,
   type ConstructionLane,
   type ConstructionLaneInput,
   type ExecutionMetric,
@@ -469,6 +474,124 @@ export class PostgresExecution implements ExecutionStore {
         body: row.body,
       }),
     );
+  }
+
+  async askQuestions(input: {
+    executionId: string;
+    stageInstanceId: string;
+    revision: number;
+    questions: readonly AskedQuestion[];
+  }): Promise<StageQuestion[]> {
+    const asked = input.questions.map((question) => askedQuestionSchema.parse(question));
+    const mine = (await this.questions(input.executionId)).filter(
+      (item) => item.stageInstanceId === input.stageInstanceId && item.revision === input.revision,
+    );
+    const latest = mine.reduce((max, item) => Math.max(max, item.round), 0);
+    const open = latest > 0 && mine.some((item) => item.round === latest && item.answer === null);
+    const round = open ? latest : latest + 1;
+    if (round > MAX_QUESTION_ROUNDS) {
+      throw new Error(
+        `This stage has asked ${MAX_QUESTION_ROUNDS} rounds of questions. Decide what is still open, record the assumption in the artifact, and finish.`,
+      );
+    }
+    let next = mine.filter((item) => item.round === round).length;
+    for (const question of asked) {
+      next += 1;
+      await this.pool.query(
+        `insert into execution_questions (execution_id, stage_instance_id, revision, round, question_id, text, choices, recommended, why)
+         values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9)`,
+        [
+          input.executionId,
+          input.stageInstanceId,
+          input.revision,
+          round,
+          `Q${next}`,
+          question.text,
+          JSON.stringify(question.choices),
+          question.recommended ?? null,
+          question.why ?? null,
+        ],
+      );
+    }
+    return (await this.questions(input.executionId)).filter(
+      (item) => item.stageInstanceId === input.stageInstanceId && item.revision === input.revision && item.round === round,
+    );
+  }
+
+  async questions(executionId: string): Promise<StageQuestion[]> {
+    const result = await this.pool.query<{
+      stage_instance_id: string;
+      revision: number;
+      round: number;
+      question_id: string;
+      text: string;
+      choices: string[];
+      recommended: string | null;
+      why: string | null;
+      answer: string | null;
+    }>(
+      `select stage_instance_id, revision, round, question_id, text, choices, recommended, why, answer
+       from execution_questions where execution_id = $1
+       order by stage_instance_id, revision, round, length(question_id), question_id`,
+      [executionId],
+    );
+    return result.rows.map((row) =>
+      stageQuestionSchema.parse({
+        executionId,
+        stageInstanceId: row.stage_instance_id,
+        revision: row.revision,
+        round: row.round,
+        questionId: row.question_id,
+        text: row.text,
+        choices: row.choices,
+        recommended: row.recommended,
+        why: row.why,
+        answer: row.answer,
+      }),
+    );
+  }
+
+  async answerQuestions(input: {
+    executionId: string;
+    stageInstanceId: string;
+    revision: number;
+    round: number;
+    answers: readonly { questionId: string; answer: string }[];
+  }): Promise<void> {
+    for (const item of input.answers) {
+      await this.pool.query(
+        `update execution_questions set answer = $6, answered_at = now()
+         where execution_id = $1 and stage_instance_id = $2 and revision = $3 and round = $4 and question_id = $5`,
+        [input.executionId, input.stageInstanceId, input.revision, input.round, item.questionId, item.answer],
+      );
+    }
+  }
+
+  async saveCliSession(input: {
+    executionId: string;
+    stageInstanceId: string;
+    cliSessionId: string;
+    files: readonly { path: string; body: string }[];
+  }): Promise<void> {
+    await this.pool.query(
+      `insert into execution_cli_sessions (execution_id, stage_instance_id, cli_session_id, files)
+       values ($1, $2, $3, $4::jsonb)
+       on conflict (execution_id, stage_instance_id)
+       do update set cli_session_id = excluded.cli_session_id, files = excluded.files, saved_at = now()`,
+      [input.executionId, input.stageInstanceId, input.cliSessionId, JSON.stringify(input.files)],
+    );
+  }
+
+  async cliSession(
+    executionId: string,
+    stageInstanceId: string,
+  ): Promise<{ cliSessionId: string; files: { path: string; body: string }[] } | undefined> {
+    const result = await this.pool.query<{ cli_session_id: string; files: { path: string; body: string }[] }>(
+      "select cli_session_id, files from execution_cli_sessions where execution_id = $1 and stage_instance_id = $2",
+      [executionId, stageInstanceId],
+    );
+    const row = result.rows[0];
+    return row ? { cliSessionId: row.cli_session_id, files: row.files } : undefined;
   }
 
   async sensors(executionId: string): Promise<SensorRun[]> {

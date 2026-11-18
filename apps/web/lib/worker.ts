@@ -3,10 +3,13 @@ import "server-only"
 /** What the worker reports about a run's open gate (apps/worker PendingPause). */
 export type GateView = {
   gateId: string
-  kind: "plan-approval" | "summary-confirmation" | "stage-approval" | "learning" | "human-gate" | "phase-boundary"
+  kind: "plan-approval" | "summary-confirmation" | "stage-approval" | "learning" | "human-gate" | "phase-boundary" | "question"
   stageId?: string
   /** A phase-boundary gate: the phase it closes. */
   phase?: string
+  /** A question gate: its round and the stage's questions. */
+  round?: number
+  questions?: { questionId: string; text: string; choices: string[]; recommended: string | null; why: string | null }[]
   revision: number
   maxRevisions: number
   options: ("approve" | "request-changes" | "accept-as-is" | "skip-to")[]
@@ -47,6 +50,16 @@ async function call<T>(method: "GET" | "POST", route: string, body?: unknown): P
 export async function openGate(runId: string): Promise<GateView | undefined> {
   const view = await call<{ pause?: GateView }>("GET", `intents/${encodeURIComponent(runId)}`)
   return view.pause
+}
+
+export type QuestionsAnswer = {
+  mode: "guide" | "file" | "chat"
+  answers: { questionId: string; answer: string }[]
+  message?: string
+}
+
+export async function answerQuestions(runId: string, questions: QuestionsAnswer): Promise<void> {
+  await call("POST", `intents/${encodeURIComponent(runId)}/answer`, { questions })
 }
 
 export async function answerGate(runId: string, answer: GateAnswer): Promise<void> {

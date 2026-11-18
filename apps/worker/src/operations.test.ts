@@ -64,6 +64,9 @@ function fakeDeps(options: {
       },
     },
     execution: {
+      async questions() {
+        return [];
+      },
       async get() {
         if (executionStatus === "missing") return undefined;
         return {

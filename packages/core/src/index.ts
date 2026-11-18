@@ -324,7 +324,9 @@ export {
   cliEgress,
   cliProvider,
   parseStageStream,
+  CLAUDE_CONFIG_DIR,
   PROMPT_FILE,
+  resumableClis,
   REPO_DIR,
   STAGE_DIR,
   stageCliFiles,
@@ -372,3 +374,17 @@ export {
   phaseCoverageSchema,
 } from "./phase-check.js";
 export type { PhaseCheck, PhaseCheckFinding, PhaseCheckInput, PhaseCheckStage, PhaseCoverage } from "./phase-check.js";
+export {
+  MAX_QUESTION_ROUNDS,
+  answersPrompt,
+  askQuestionsSchema,
+  askedQuestionSchema,
+  numberQuestions,
+  parseQuestionsFile,
+  questionAnswerSchema,
+  questionAnswerText,
+  questionModes,
+  questionsFile,
+  stageQuestionSchema,
+} from "./question.js";
+export type { AskedQuestion, QuestionAnswer, QuestionMode, StageQuestion } from "./question.js";

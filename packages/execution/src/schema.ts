@@ -113,6 +113,31 @@ create table if not exists execution_reviews (
   primary key (execution_id, stage_instance_id, iteration)
 );
 
+create table if not exists execution_questions (
+  execution_id text not null references executions (id),
+  stage_instance_id text not null,
+  revision integer not null check (revision >= 0),
+  round integer not null check (round > 0),
+  question_id text not null,
+  text text not null,
+  choices jsonb not null,
+  recommended text,
+  why text,
+  answer text,
+  asked_at timestamptz not null default now(),
+  answered_at timestamptz,
+  primary key (execution_id, stage_instance_id, revision, round, question_id)
+);
+
+create table if not exists execution_cli_sessions (
+  execution_id text not null references executions (id),
+  stage_instance_id text not null,
+  cli_session_id text not null,
+  files jsonb not null,
+  saved_at timestamptz not null default now(),
+  primary key (execution_id, stage_instance_id)
+);
+
 create table if not exists execution_sensors (
   execution_id text not null references executions (id),
   stage_instance_id text not null,

@@ -9,8 +9,9 @@
  * 3: structured gate decisions, the revision loop, and skip-to.
  * 4: stage reviewers (review step in the stage loop).
  * 5: phase-boundary verification (verify-phase step and gate in the stage loop).
+ * 6: stage questions (ask_question, question gates, and resuming the CLI conversation).
  */
-export const ENGINE_VERSION = 5;
+export const ENGINE_VERSION = 6;
 
 /** The upstream event names this platform emits, by upstream category. */
 export const upstreamEvents = {
@@ -23,6 +24,7 @@ export const upstreamEvents = {
     "REVIEW_REQUESTED",
     "REVIEW_COMPLETED",
     "QUESTION_ASKED",
+    "QUESTION_ANSWERED",
     "SUMMARY_CONFIRMATION_RECORDED",
     "PLAN_APPROVAL_RECORDED",
   ],
@@ -103,6 +105,7 @@ export function upstreamEvent(type: string, payload: unknown): UpstreamEvent | n
       const gateId = String(field(payload, "gateId") ?? "");
       if (gateId === "plan-approval") return named("PLAN_APPROVAL_RECORDED");
       if (gateId.startsWith("summary:")) return named("SUMMARY_CONFIRMATION_RECORDED");
+      if (gateId.startsWith("question:")) return named("QUESTION_ANSWERED");
       if (field(payload, "decision") === "request-changes") return named("GATE_REJECTED");
       return named("GATE_APPROVED");
     }

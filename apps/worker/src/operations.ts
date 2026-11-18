@@ -5,6 +5,9 @@ import {
   decisionText,
   gateDecisionSchema,
   gateOptions,
+  questionAnswerSchema,
+  questionAnswerText,
+  type StageQuestion,
   gateRevision,
   type GateDecisionKind,
   intentInputSchema,
@@ -46,6 +49,7 @@ export type OperationDeps = {
     setStatus(executionId: string, status: ExecutionHeader["status"]): Promise<void>;
     appendEvent(executionId: string, type: string, payload: unknown): Promise<unknown>;
     events(executionId: string): Promise<{ type: string; payload?: unknown }[]>;
+    questions(executionId: string): Promise<StageQuestion[]>;
   };
   memory: {
     learningCandidates(
@@ -75,6 +79,9 @@ export type PendingPause = {
   laterStages: string[];
   /** A phase-boundary gate: the phase it closes. Its stageId is the stage that closed the phase. */
   phase?: string;
+  /** A question gate: its round and the questions the stage asked in it. */
+  round?: number;
+  questions?: { questionId: string; text: string; choices: string[]; recommended: string | null; why: string | null }[];
 };
 
 export type PendingLearning = {
@@ -176,9 +183,10 @@ export async function describeRun(deps: OperationDeps, runId: string): Promise<R
  * { decision, feedback?, skipTo?, text? }. A decision must be one the gate offers.
  */
 export async function answerPause(deps: OperationDeps, runId: string, answer: unknown): Promise<void> {
-  const structured = answer !== null && typeof answer === "object" && "decision" in answer;
+  const answered = answer !== null && typeof answer === "object" && "questions" in answer;
+  const structured = !answered && answer !== null && typeof answer === "object" && "decision" in answer;
   const freeText = typeof answer === "string" ? answer : structured ? undefined : (answer as { text?: unknown } | null)?.text;
-  if (!structured && (typeof freeText !== "string" || freeText.trim().length === 0)) {
+  if (!structured && !answered && (typeof freeText !== "string" || freeText.trim().length === 0)) {
     throw new OperationError(400, "answer requires the answer text");
   }
   await assertOpenRun(deps, runId);
@@ -193,6 +201,21 @@ export async function answerPause(deps: OperationDeps, runId: string, answer: un
     throw new OperationError(409, "No pause is open");
   }
   const target = resumeTarget(gate.gateId);
+  if (answered) {
+    if (target.kind !== "question") {
+      throw new OperationError(409, `Gate ${gate.gateId} is not a question`);
+    }
+    const parsed = questionAnswerSchema.safeParse((answer as { questions: unknown }).questions);
+    if (!parsed.success) {
+      throw new OperationError(400, parsed.error.issues.map((issue) => issue.message).join("; "));
+    }
+    await deps.engine.triggerEvent({
+      runId,
+      eventName: target.eventName,
+      data: { text: questionAnswerText(parsed.data), questions: parsed.data },
+    });
+    return;
+  }
   if (!structured) {
     await deps.engine.triggerEvent({ runId, eventName: target.eventName, data: { text: freeText as string } });
     return;
@@ -281,12 +304,21 @@ export async function describePause(
   const base = baseGateId(open.gateId);
   const named = base.includes(":") ? base.slice(base.indexOf(":") + 1) : undefined;
   const gate = gates.find((item) => item.gateId === open.gateId);
+  const revision = gateRevision(open.gateId);
   const phase = open.kind === "phase-boundary" ? named : undefined;
+  const round = open.kind === "question" ? Number(named?.split("@")[1] ?? 1) : undefined;
   const stageId =
     open.kind === "phase-boundary" && gate?.stageInstanceId.startsWith(`${runId}:`)
       ? gate.stageInstanceId.slice(runId.length + 1)
-      : named;
-  const revision = gateRevision(open.gateId);
+      : open.kind === "question"
+        ? named?.split("@")[0]
+        : named;
+  const questions =
+    open.kind === "question" && gate
+      ? (await deps.execution.questions(runId))
+          .filter((item) => item.stageInstanceId === gate.stageInstanceId && item.revision === revision && item.round === round)
+          .map((item) => ({ questionId: item.questionId, text: item.text, choices: item.choices, recommended: item.recommended, why: item.why }))
+      : undefined;
   const events = await deps.execution.events(runId);
   const planned = [...events].reverse().find((event) => event.type === "stages-planned")?.payload as
     | { stageIds?: unknown }
@@ -300,8 +332,9 @@ export async function describePause(
     revision,
     maxRevisions: MAX_REVISIONS,
     options: gateOptions({ kind: open.kind as Parameters<typeof gateOptions>[0]["kind"], revision, laterStages }),
-    laterStages: open.kind === "phase-boundary" ? [] : laterStages,
+    laterStages: open.kind === "phase-boundary" || open.kind === "question" ? [] : laterStages,
     ...(phase ? { phase } : {}),
+    ...(round !== undefined ? { round, questions: questions ?? [] } : {}),
   };
 }
 
