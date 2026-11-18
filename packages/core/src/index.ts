@@ -388,3 +388,5 @@ export {
   stageQuestionSchema,
 } from "./question.js";
 export type { AskedQuestion, QuestionAnswer, QuestionMode, StageQuestion } from "./question.js";
+export { globRegExp, readWriteSensor, sensorFiresOn, sensorMatches, writeSensorCommand, writeSensorsFor } from "./write-sensor.js";
+export type { WriteSensor } from "./write-sensor.js";

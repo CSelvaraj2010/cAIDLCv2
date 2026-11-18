@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { sensorFiresOn } from "./write-sensor.js";
 
 export const sensorVerdicts = ["passed", "failed", "could_not_run"] as const;
 
@@ -46,8 +47,6 @@ export type StageSensorInput = {
 const unavailable: Readonly<Record<string, string>> = {
   "claim-sources": "Claim sources needs the intent-capture deliverables.",
   traceability: "Traceability needs traceability.json.",
-  linter: "The linter needs project source files.",
-  "type-check": "The type check needs project source files.",
 };
 
 /**
@@ -61,12 +60,14 @@ export function runStageSensors(input: StageSensorInput): StageSensorReport {
     return { enabled: false, verdicts: [] };
   }
   const sensorIds = stageSensorIds(input.stageBody);
-  const verdicts = sensorIds.map((sensorId) => {
+  const verdicts = sensorIds.flatMap((sensorId) => {
     const body = input.sensorBodies[sensorId];
     if (body === undefined) {
       throw new Error(`Sensor ${sensorId} is not in the catalog`);
     }
-    return checkSensor(sensorId, body, input);
+    // Write-mode sensors run on the files the stage changed, in its sandbox (write-sensor.ts), not here.
+    if (sensorFiresOn(body) === "write") return [];
+    return [checkSensor(sensorId, body, input)];
   });
   return stageSensorReportSchema.parse({ enabled: true, verdicts });
 }
