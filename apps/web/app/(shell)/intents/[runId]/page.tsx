@@ -39,17 +39,32 @@ type Search = Record<string, string | string[] | undefined>
 const one = (value: string | string[] | undefined) =>
   Array.isArray(value) ? value[0] : value
 
+/** One tab bar for the whole run (slice 19c): what each tab shows, in the order people use them. */
 const tabs = [
-  { id: "products", label: "Outputs" },
+  { id: "progress", label: "Progress" },
+  { id: "outputs", label: "Outputs" },
   { id: "changes", label: "Changes" },
   { id: "discussion", label: "Discussion" },
+  { id: "graph", label: "Graph" },
+  { id: "cost", label: "Cost & time" },
 ] as const
 
-/** Panels that moved (slice 19b): Files joined Changes, Items live in the Graph view, Timeline in Observability. */
-const movedTabs: Record<string, { tab?: string; view?: string }> = {
-  files: { tab: "changes" },
-  items: { view: "graph" },
-  timeline: { view: "observability" },
+type Tab = (typeof tabs)[number]["id"]
+
+/** Links from before slice 19c: old panel and view names land on the tab that holds them now. */
+function movedTab(
+  tab: string | undefined,
+  view: string | undefined
+): Tab | undefined {
+  if (view === "graph") return "graph"
+  if (view === "observability") return "cost"
+  const old: Record<string, Tab> = {
+    products: "outputs",
+    files: "changes",
+    items: "graph",
+    timeline: "cost",
+  }
+  return tab ? old[tab] : undefined
 }
 
 /** One word for each stage state, as the header line reads it. */
@@ -200,18 +215,20 @@ export default async function SessionPage({
   if (!role) notFound()
 
   const selectedStage = one(search.stage)
-  const moved = movedTabs[one(search.tab) ?? ""]
+  const moved = movedTab(one(search.tab), one(search.view))
   if (moved) {
-    const query = new URLSearchParams()
-    if (moved.view) query.set("view", moved.view)
-    if (moved.tab) query.set("tab", moved.tab)
+    const query = new URLSearchParams(
+      Object.entries(search).flatMap(([key, value]) =>
+        key === "tab" || key === "view" || value === undefined
+          ? []
+          : [[key, one(value) ?? ""]]
+      )
+    )
+    query.set("tab", moved)
     redirect(`/intents/${runId}?${query.toString()}`)
   }
-  const tab = tabs.find((item) => item.id === one(search.tab))?.id ?? "products"
-  const view =
-    (["graph", "observability"] as const).find(
-      (item) => item === one(search.view)
-    ) ?? "session"
+  const tab: Tab =
+    tabs.find((item) => item.id === one(search.tab))?.id ?? "progress"
   const { stages, phases } = await stagesOf(runId)
   const ran = stages.filter((stage) => stage.status !== "SKIPPED")
   const followed = followedStage(ran, selectedStage)
@@ -291,9 +308,8 @@ export default async function SessionPage({
   const link = (next: Record<string, string | undefined>) => {
     const query = new URLSearchParams()
     const merged = {
-      view: view === "session" ? undefined : view,
+      tab: tab === "progress" ? undefined : tab,
       stage: selectedStage,
-      tab: tab === "products" ? undefined : tab,
       ...next,
     }
     for (const [key, value] of Object.entries(merged))
@@ -304,7 +320,7 @@ export default async function SessionPage({
   const realtimeUrl = process.env.NEXT_PUBLIC_CAIDLC_REALTIME_URL ?? null
 
   return (
-    <main className="flex h-[calc(100svh-3rem)] flex-col">
+    <main className="flex min-h-[calc(100svh-3rem)] flex-col">
       <header className="border-b px-5 pt-3 pb-2">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <Link
@@ -347,47 +363,134 @@ export default async function SessionPage({
           <PhaseProgress
             phases={phases.filter((phase) => phase.state !== "skipped")}
           />
-          <nav
-            aria-label="View"
-            className="ml-auto inline-flex rounded-md border p-0.5"
-          >
-            {(
-              [
-                { id: "session", label: "Session" },
-                { id: "graph", label: "Graph" },
-                { id: "observability", label: "Observability" },
-              ] as const
-            ).map((item) => (
-              <Link
-                key={item.id}
-                href={link({
-                  view: item.id === "session" ? undefined : item.id,
-                  artifact: undefined,
-                  tab: undefined,
-                })}
-                aria-current={view === item.id ? "page" : undefined}
-                className={cn(
-                  "rounded px-2 py-0.5",
-                  view === item.id
-                    ? "bg-muted font-medium text-foreground"
-                    : "hover:text-foreground"
-                )}
-              >
-                {item.label}
-              </Link>
-            ))}
-          </nav>
         </div>
+        <nav
+          aria-label="Run"
+          className="mt-3 -mb-2 flex gap-1 overflow-x-auto text-sm"
+        >
+          {tabs.map((item) => (
+            <Link
+              key={item.id}
+              href={link({
+                tab: item.id === "progress" ? undefined : item.id,
+                artifact: undefined,
+                thread: undefined,
+              })}
+              aria-current={tab === item.id ? "page" : undefined}
+              className={cn(
+                "flex shrink-0 items-center gap-1.5 border-b-2 px-3 pt-1 pb-2",
+                tab === item.id
+                  ? "border-brand font-medium text-foreground"
+                  : "border-transparent text-muted-foreground hover:text-foreground"
+              )}
+            >
+              {item.label}
+              {item.id === "discussion" && unread > 0 ? (
+                <span
+                  className="rounded-full bg-brand px-1.5 text-[10px] font-semibold text-white"
+                  aria-label={`${unread} unread`}
+                >
+                  {unread}
+                </span>
+              ) : null}
+            </Link>
+          ))}
+        </nav>
       </header>
 
-      {view === "graph" ? (
-        <GraphView
-          {...await graphOf(runId, stagePhase)}
-          selected={one(search.artifact)}
-          href={(next) => link({ view: "graph", ...next })}
-        />
-      ) : view === "observability" ? (
-        <div className="min-h-0 flex-1 overflow-y-auto">
+      {gate || pendingGates.length > 0 ? (
+        <div
+          className="space-y-2 border-b bg-gate/5 px-5 py-4"
+          aria-label="Needs you"
+        >
+          {gate?.kind === "question" ? (
+            <QuestionCard
+              runId={runId}
+              stageId={gate.stageId}
+              round={gate.round ?? 1}
+              maxRounds={MAX_QUESTION_ROUNDS}
+              questions={gate.questions ?? []}
+              fileText={questionsFile(
+                (gate.questions ?? []).map((question) => ({
+                  ...question,
+                  answer: null,
+                }))
+              )}
+              canAnswer={roleAllows(role, "answer")}
+            />
+          ) : gate ? (
+            <GateCard
+              runId={runId}
+              kind={gate.kind}
+              stageId={gate.stageId}
+              revision={gate.revision}
+              maxRevisions={gate.maxRevisions}
+              options={gate.options}
+              laterStages={gate.laterStages}
+              error={gate.error}
+              canAnswer={roleAllows(role, "answer")}
+              suggestedFeedback={
+                gate.stageId !== followed?.stageId
+                  ? null
+                  : gate.kind === "phase-boundary"
+                    ? phaseFeedback
+                    : suggestedFeedback
+              }
+            />
+          ) : null}
+          {gate && gate.stageId && gate.stageId !== followed?.stageId ? (
+            <Link
+              href={link({ tab: undefined, stage: gate.stageId })}
+              className="inline-block text-xs font-medium text-brand hover:underline"
+            >
+              Open {gate.stageId} to see what it produced
+            </Link>
+          ) : null}
+          {pendingGates
+            .filter((gateId) => !gate || gateId.startsWith("learning:"))
+            .map((gateId) => (
+              <div
+                key={gateId}
+                className="rounded border border-l-4 border-gate/50 border-l-gate bg-gate/10 p-3"
+              >
+                <div className="flex items-center gap-2">
+                  <NeedsApproval />
+                  <span className="font-medium">{gateLabel(gateId).kind}</span>
+                  {gateLabel(gateId).stageId ? (
+                    <span className="text-muted-foreground">
+                      {gateLabel(gateId).stageId}
+                    </span>
+                  ) : null}
+                </div>
+                <p className="mt-2 text-xs text-muted-foreground">
+                  {gateId.startsWith("learning:") ? (
+                    <>
+                      Answer learning questions from the worker for now:{" "}
+                      <code>learn {runId} …</code>.
+                    </>
+                  ) : (
+                    <>
+                      {gateUnavailable ?? "This gate cannot be answered here."}{" "}
+                      You can still answer from the worker:{" "}
+                      <code>answer {runId} &quot;…&quot;</code>.
+                    </>
+                  )}
+                </p>
+              </div>
+            ))}
+        </div>
+      ) : null}
+
+      {tab === "graph" ? (
+        <div className="flex min-h-[75svh] flex-col">
+          <GraphView
+            {...await graphOf(runId, stagePhase)}
+            selected={one(search.artifact)}
+            href={(next) => link({ tab: "graph", ...next })}
+          />
+        </div>
+      ) : tab === "cost" ? (
+        <div>
           <ObservabilityView
             data={await observabilityOf(runId)}
             stagePhase={stagePhase}
@@ -403,10 +506,44 @@ export default async function SessionPage({
             />
           </section>
         </div>
+      ) : tab === "discussion" ? (
+        <div className="mx-auto w-full max-w-4xl p-5 text-sm">
+          <DiscussionPanel
+            runId={runId}
+            viewer={person.id}
+            canPost={roleAllows(role, "post")}
+            canRedact={roleAllows(role, "redact")}
+            members={await mentionables(header.spaceId)}
+            artifacts={(await artifactsOf(runId, stagePhase))
+              .filter((artifact) => !artifact.superseded)
+              .map((artifact) => ({
+                key: artifact.key,
+                title: artifact.title,
+              }))}
+            stages={ran.map((stage) => stage.stageId)}
+            search={{
+              thread: one(search.thread),
+              status: one(search.status),
+              q: one(search.q),
+              anchor: one(search.anchor),
+            }}
+            link={link}
+          />
+        </div>
+      ) : tab === "outputs" || tab === "changes" ? (
+        <div className="mx-auto w-full max-w-4xl p-5 text-sm">
+          <Workspace
+            tab={tab === "outputs" ? "products" : "changes"}
+            runId={runId}
+            stagePhase={stagePhase}
+            selectedArtifact={one(search.artifact)}
+            link={link}
+          />
+        </div>
       ) : (
-        <div className="grid min-h-0 flex-1 grid-cols-[13rem_minmax(0,1fr)_minmax(0,24rem)]">
+        <div className="grid flex-1 grid-cols-[13rem_minmax(0,1fr)]">
           <aside
-            className="overflow-y-auto border-r p-2 text-sm"
+            className="sticky top-0 max-h-svh self-start overflow-y-auto border-r p-2 text-sm"
             aria-label="Stages"
           >
             <Link
@@ -492,94 +629,8 @@ export default async function SessionPage({
             ) : null}
           </aside>
 
-          <section className="flex min-h-0 flex-col" aria-label="Run">
-            {gate || pendingGates.length > 0 ? (
-              <div
-                className="max-h-[55%] shrink-0 space-y-2 overflow-y-auto border-b bg-gate/5 p-4"
-                aria-label="Needs you"
-              >
-                {gate?.kind === "question" ? (
-                  <QuestionCard
-                    runId={runId}
-                    stageId={gate.stageId}
-                    round={gate.round ?? 1}
-                    maxRounds={MAX_QUESTION_ROUNDS}
-                    questions={gate.questions ?? []}
-                    fileText={questionsFile(
-                      (gate.questions ?? []).map((question) => ({
-                        ...question,
-                        answer: null,
-                      }))
-                    )}
-                    canAnswer={roleAllows(role, "answer")}
-                  />
-                ) : gate ? (
-                  <GateCard
-                    runId={runId}
-                    kind={gate.kind}
-                    stageId={gate.stageId}
-                    revision={gate.revision}
-                    maxRevisions={gate.maxRevisions}
-                    options={gate.options}
-                    laterStages={gate.laterStages}
-                    error={gate.error}
-                    canAnswer={roleAllows(role, "answer")}
-                    suggestedFeedback={
-                      gate.stageId !== followed?.stageId
-                        ? null
-                        : gate.kind === "phase-boundary"
-                          ? phaseFeedback
-                          : suggestedFeedback
-                    }
-                  />
-                ) : null}
-                {gate && gate.stageId && gate.stageId !== followed?.stageId ? (
-                  <Link
-                    href={link({ stage: gate.stageId })}
-                    className="inline-block text-xs font-medium text-brand hover:underline"
-                  >
-                    Open {gate.stageId} to see what it produced
-                  </Link>
-                ) : null}
-                {pendingGates
-                  .filter((gateId) => !gate || gateId.startsWith("learning:"))
-                  .map((gateId) => (
-                    <div
-                      key={gateId}
-                      className="rounded border border-l-4 border-gate/50 border-l-gate bg-gate/10 p-3"
-                    >
-                      <div className="flex items-center gap-2">
-                        <NeedsApproval />
-                        <span className="font-medium">
-                          {gateLabel(gateId).kind}
-                        </span>
-                        {gateLabel(gateId).stageId ? (
-                          <span className="text-muted-foreground">
-                            {gateLabel(gateId).stageId}
-                          </span>
-                        ) : null}
-                      </div>
-                      <p className="mt-2 text-xs text-muted-foreground">
-                        {gateId.startsWith("learning:") ? (
-                          <>
-                            Answer learning questions from the worker for now:{" "}
-                            <code>learn {runId} …</code>.
-                          </>
-                        ) : (
-                          <>
-                            {gateUnavailable ??
-                              "This gate cannot be answered here."}{" "}
-                            You can still answer from the worker:{" "}
-                            <code>answer {runId} &quot;…&quot;</code>.
-                          </>
-                        )}
-                      </p>
-                    </div>
-                  ))}
-              </div>
-            ) : null}
-
-            <div className="min-h-0 flex-1 overflow-y-auto p-4 text-sm">
+          <section className="min-w-0" aria-label="Stage">
+            <div className="max-w-4xl p-5 text-sm">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 {followed ? <StageIcon status={followed.status} /> : null}
                 <h2 className="text-base font-semibold">
@@ -723,71 +774,6 @@ export default async function SessionPage({
               </div>
             </div>
           </section>
-
-          <aside
-            className="flex min-h-0 flex-col border-l"
-            aria-label="Workspace"
-          >
-            <nav className="flex flex-wrap gap-1 border-b p-2 text-xs">
-              {tabs.map((item) => (
-                <Link
-                  key={item.id}
-                  href={link({
-                    tab: item.id === "products" ? undefined : item.id,
-                  })}
-                  className={cn(
-                    "rounded px-2 py-1",
-                    tab === item.id
-                      ? "bg-muted font-medium"
-                      : "text-muted-foreground hover:bg-muted"
-                  )}
-                >
-                  {item.label}
-                  {item.id === "discussion" && unread > 0 ? (
-                    <span
-                      className="ml-1 rounded-full bg-brand px-1.5 text-[10px] font-semibold text-white"
-                      aria-label={`${unread} unread`}
-                    >
-                      {unread}
-                    </span>
-                  ) : null}
-                </Link>
-              ))}
-            </nav>
-            <div className="min-h-0 flex-1 overflow-y-auto p-3 text-sm">
-              {tab === "discussion" && role ? (
-                <DiscussionPanel
-                  runId={runId}
-                  viewer={person.id}
-                  canPost={roleAllows(role, "post")}
-                  canRedact={roleAllows(role, "redact")}
-                  members={await mentionables(header.spaceId)}
-                  artifacts={(await artifactsOf(runId, stagePhase))
-                    .filter((artifact) => !artifact.superseded)
-                    .map((artifact) => ({
-                      key: artifact.key,
-                      title: artifact.title,
-                    }))}
-                  stages={ran.map((stage) => stage.stageId)}
-                  search={{
-                    thread: one(search.thread),
-                    status: one(search.status),
-                    q: one(search.q),
-                    anchor: one(search.anchor),
-                  }}
-                  link={link}
-                />
-              ) : (
-                <Workspace
-                  tab={tab}
-                  runId={runId}
-                  stagePhase={stagePhase}
-                  selectedArtifact={one(search.artifact)}
-                  link={link}
-                />
-              )}
-            </div>
-          </aside>
         </div>
       )}
     </main>
