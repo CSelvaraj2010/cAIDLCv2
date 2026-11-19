@@ -82,6 +82,11 @@ export function postgresRowLoader(pool: Pool): RowLoader {
       );
       return result.rows[0];
     }
+    // Discussions: a marker only. Subscribers re-render from the server, which checks membership again,
+    // so message text never travels on the notice path.
+    if (notice.table === "discussion_messages" || notice.table === "discussion_threads") {
+      return { discussion: true };
+    }
     return undefined;
   };
 }

@@ -162,3 +162,88 @@ test("everyone on an intent channel sees who is viewing it, one entry per member
   await until(() => (a.presence.at(-1)?.viewers as unknown[]).length === 1);
   a.socket.close();
 });
+
+test("discussions on a real run: unread per member, mentions, search, resolve, redaction, and a live marker", { skip: !databaseUrl() }, async () => {
+  const url = databaseUrl() as string;
+  const pool = new Pool({ connectionString: url, max: 2 });
+  const { PostgresExecution } = await import("@caidlc/execution");
+  const { PostgresDiscussions, PostgresSpace } = await import("@caidlc/space");
+  await new PostgresExecution(pool).migrate();
+  await new PostgresSpace(pool).migrate();
+  const store = new PostgresDiscussions(pool);
+  await store.migrate();
+  const existing = await pool.query<{ id: string; space_id: string | null }>(
+    "select id, space_id from executions where space_id is not null order by started_at desc limit 1",
+  );
+  const run = existing.rows[0];
+  if (!run?.space_id) {
+    await pool.end();
+    return;
+  }
+  const source = await listenForNotices(url);
+  const live = createRealtimeServer({ secret, source, loadRow: postgresRowLoader(pool) });
+  await new Promise<void>((resolve) => live.listen(0, "127.0.0.1", () => resolve()));
+  let threadId: string | undefined;
+  try {
+    const port = (live.address() as AddressInfo).port;
+    const socket = new WebSocket(
+      `ws://127.0.0.1:${port}/ws?token=${encodeURIComponent(signScopeToken({ sub: "bo", channel: `intent:${run.id}` }, secret))}`,
+    );
+    const messages: Record<string, unknown>[] = [];
+    socket.on("message", (data) => messages.push(JSON.parse(String(data)) as Record<string, unknown>));
+    await new Promise<void>((resolve) => socket.on("open", () => resolve()));
+
+    const before = await store.unread(run.id, "bo");
+    const thread = await store.open({
+      spaceId: run.space_id,
+      executionId: run.id,
+      anchor: { kind: "artifact", ref: "requirements-analysis" },
+      title: "Is FR-2 testable?",
+      author: { id: "ada", name: "Ada" },
+      body: "@bo can you check the acceptance criterion zebrafish?",
+      mentions: ["bo"],
+    });
+    threadId = thread.id;
+    // The insert reaches the run's channel as a marker, not the message text.
+    await until(() => messages.some((message) => message.type === "change" && message.table === "discussion_messages"), 5000);
+    const marker = messages.find((message) => message.table === "discussion_messages");
+    assert.deepEqual(marker?.row, { discussion: true });
+
+    assert.equal((await store.thread(thread.id, "ada"))?.unread, 0);
+    assert.equal((await store.thread(thread.id, "bo"))?.unread, 1);
+    assert.equal(await store.unread(run.id, "bo"), before + 1);
+    assert.deepEqual((await store.messages(thread.id))[0]?.mentions, ["bo"]);
+    assert.deepEqual((await store.threads(run.id, "bo", { q: "zebrafish" })).map((item) => item.id), [thread.id]);
+
+    await store.markRead(thread.id, "bo");
+    assert.equal((await store.thread(thread.id, "bo"))?.unread, 0);
+    const reply = await store.post({ threadId: thread.id, author: { id: "bo", name: "Bo" }, body: "Yes, zebrafish is fine.", mentions: [] });
+    assert.equal((await store.thread(thread.id, "ada"))?.unread, 1);
+
+    await store.setStatus(thread.id, "RESOLVED", "ada");
+    assert.deepEqual((await store.threads(run.id, "ada", { status: "OPEN" })).filter((item) => item.id === thread.id), []);
+    await store.setStatus(thread.id, "OPEN", "bo");
+    assert.equal((await store.thread(thread.id, "bo"))?.status, "OPEN");
+
+    await store.redact(reply.id, "ada");
+    const redacted = (await store.messages(thread.id)).find((message) => message.id === reply.id);
+    assert.equal(redacted?.body, "");
+    assert.ok(redacted?.redactedAt);
+    // Redacted words are gone from search, and a redacted message is not unread.
+    assert.equal((await store.thread(thread.id, "ada"))?.unread, 0);
+    assert.deepEqual(
+      (await store.threads(run.id, "ada", { q: "fine" })).map((item) => item.id),
+      [],
+    );
+    socket.close();
+  } finally {
+    if (threadId) {
+      await pool.query("delete from discussion_reads where thread_id = $1", [threadId]);
+      await pool.query("delete from discussion_messages where thread_id = $1", [threadId]);
+      await pool.query("delete from discussion_threads where id = $1", [threadId]);
+    }
+    await new Promise<void>((resolve) => live.close(() => resolve()));
+    await source.close();
+    await pool.end();
+  }
+});

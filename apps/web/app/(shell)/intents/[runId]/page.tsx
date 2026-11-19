@@ -24,6 +24,8 @@ import { GateCard } from "@/components/session/gate-card"
 import { PhaseCheckCard } from "@/components/session/phase-check-card"
 import { QuestionCard } from "@/components/session/question-card"
 import { CancelRun } from "@/components/session/cancel-run"
+import { DiscussionPanel } from "@/components/session/discussion-panel"
+import { discussions, mentionables } from "@/lib/discussions"
 import { ReviewCard } from "@/components/session/review-card"
 import { openGate, WorkerUnavailable, type GateView } from "@/lib/worker"
 import { phaseTone } from "@/lib/phase"
@@ -42,6 +44,7 @@ const tabs = [
   { id: "files", label: "Files" },
   { id: "changes", label: "Changes" },
   { id: "timeline", label: "Timeline" },
+  { id: "discussion", label: "Discussion" },
 ] as const
 
 const stateTone: Record<string, string> = {
@@ -75,6 +78,7 @@ export default async function SessionPage({
   if (!header) notFound()
   // A non-member learns nothing about the run.
   const role = await roleOn(person, header.spaceId)
+  const unread = role ? await (await discussions()).unread(runId, person.id).catch(() => 0) : 0
   if (!role) notFound()
 
   const selectedStage = one(search.stage)
@@ -373,11 +377,32 @@ export default async function SessionPage({
                 className={cn("rounded px-2 py-1", tab === item.id ? "bg-muted font-medium" : "text-muted-foreground hover:bg-muted")}
               >
                 {item.label}
+                {item.id === "discussion" && unread > 0 ? (
+                  <span className="ml-1 rounded-full bg-brand px-1.5 text-[10px] font-semibold text-white" aria-label={`${unread} unread`}>
+                    {unread}
+                  </span>
+                ) : null}
               </Link>
             ))}
           </nav>
           <div className="min-h-0 flex-1 overflow-y-auto p-3 text-sm">
-            <Workspace tab={tab} runId={runId} stagePhase={stagePhase} selectedArtifact={one(search.artifact)} link={link} />
+            {tab === "discussion" && role ? (
+              <DiscussionPanel
+                runId={runId}
+                viewer={person.id}
+                canPost={roleAllows(role, "post")}
+                canRedact={roleAllows(role, "redact")}
+                members={await mentionables(header.spaceId)}
+                artifacts={(await artifactsOf(runId, stagePhase))
+                  .filter((artifact) => !artifact.superseded)
+                  .map((artifact) => ({ key: artifact.key, title: artifact.title }))}
+                stages={ran.map((stage) => stage.stageId)}
+                search={{ thread: one(search.thread), status: one(search.status), q: one(search.q), anchor: one(search.anchor) }}
+                link={link}
+              />
+            ) : (
+              <Workspace tab={tab} runId={runId} stagePhase={stagePhase} selectedArtifact={one(search.artifact)} link={link} />
+            )}
           </div>
         </aside>
       </div>
@@ -442,8 +467,13 @@ async function Workspace({
             ← Work products
           </Link>
           <h2 className="font-medium">{open.title}</h2>
-          <p className="text-xs text-muted-foreground">
-            {open.type ?? "stage summary"} · by {open.producer ?? "unknown stage"} · v{open.version}
+          <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <span>
+              {open.type ?? "stage summary"} · by {open.producer ?? "unknown stage"} · v{open.version}
+            </span>
+            <Link href={link({ tab: "discussion", artifact: undefined, anchor: `artifact:${open.key}` })} className="ml-auto font-medium text-brand hover:underline">
+              Discuss
+            </Link>
           </p>
           <pre className="whitespace-pre-wrap rounded bg-muted/40 p-3 font-sans text-sm">{open.body}</pre>
         </article>

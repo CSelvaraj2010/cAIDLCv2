@@ -45,6 +45,7 @@ export type StreamItem =
 
 export type Artifact = {
   id: string
+  key: string
   title: string
   type: string | null
   producer: string | null
@@ -228,6 +229,8 @@ export async function artifactsOf(runId: string, stagePhase: Map<string, string>
     const producer = row.stage_instance_id?.split(":").pop() ?? null
     return {
       id: String(row.id),
+      /** Stable across versions: the artifact's key. Discussions anchor to it. */
+      key: row.stage,
       title: row.title ?? (row.artifact_type ? row.stage : `${row.stage} summary`),
       type: row.artifact_type,
       producer,
