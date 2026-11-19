@@ -13,6 +13,7 @@ import {
   type SpaceStore,
 } from "@caidlc/core";
 import { spaceSchemaSql } from "./schema.js";
+import { deploymentEnvironmentsSchema, type DeploymentEnvironment } from "@caidlc/core";
 
 const DEFAULT_SPACE_NAME = "default";
 
@@ -33,6 +34,48 @@ export class PostgresSpace implements SpaceStore {
 
   async migrate(): Promise<void> {
     await this.pool.query(spaceSchemaSql);
+    // Slice 19: a description and the space's deployment environments.
+    await this.pool.query(`
+      alter table spaces add column if not exists description text not null default '';
+      alter table spaces add column if not exists environments jsonb not null default '[]'::jsonb;
+    `);
+  }
+
+  /** Name and description, for Space settings > General. */
+  async profile(id: string): Promise<{ name: string; description: string } | undefined> {
+    const result = await this.pool.query<{ name: string; description: string }>("select name, description from spaces where id = $1", [
+      spaceSchema.shape.id.parse(id),
+    ]);
+    return result.rows[0];
+  }
+
+  async saveProfile(id: string, profile: { name: string; description: string }): Promise<void> {
+    const name = profile.name.trim();
+    if (name.length === 0 || name.length > 80) throw new Error("A space name is 1 to 80 characters");
+    try {
+      await this.pool.query("update spaces set name = $2, description = $3, updated_at = now() where id = $1", [
+        spaceSchema.shape.id.parse(id),
+        name,
+        profile.description.trim().slice(0, 1000),
+      ]);
+    } catch (error) {
+      if (error instanceof Error && /unique/i.test(error.message)) throw new Error(`A space named ${name} already exists`);
+      throw error;
+    }
+  }
+
+  /** The deployment environments the space's Operation stages may target. */
+  async environments(id: string): Promise<DeploymentEnvironment[]> {
+    const result = await this.pool.query<{ environments: unknown }>("select environments from spaces where id = $1", [spaceSchema.shape.id.parse(id)]);
+    return deploymentEnvironmentsSchema.parse(result.rows[0]?.environments ?? []);
+  }
+
+  async saveEnvironments(id: string, environments: readonly DeploymentEnvironment[]): Promise<void> {
+    const parsed = deploymentEnvironmentsSchema.parse(environments);
+    await this.pool.query("update spaces set environments = $2::jsonb, updated_at = now() where id = $1", [
+      spaceSchema.shape.id.parse(id),
+      JSON.stringify(parsed),
+    ]);
   }
 
   async create(input: SpaceCreate): Promise<Space> {

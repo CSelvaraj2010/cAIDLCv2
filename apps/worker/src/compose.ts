@@ -1,5 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { suggestCompose, type ScopeChoice } from "./compose-ai.js";
+import { platformCredential, secretKey } from "@caidlc/core";
+import { PostgresCredentials } from "@caidlc/space";
+import { ComposeError, suggestCompose, type ScopeChoice } from "./compose-ai.js";
 import { randomBytes } from "node:crypto";
 import { cliEgress, sandboxPolicySchema } from "@caidlc/core";
 import { PostgresArtifactStore } from "@caidlc/artifact";
@@ -48,19 +50,25 @@ export async function compose(databaseUrl: string) {
     ...(process.env.CAIDLC_MODEL_TOKEN ? { anthropic: process.env.CAIDLC_MODEL_TOKEN } : {}),
     ...(process.env.CAIDLC_OPENAI_TOKEN ? { openai: process.env.CAIDLC_OPENAI_TOKEN } : {}),
   };
-  if (!modelTokens.anthropic && !modelTokens.openai) {
-    throw new Error("CAIDLC_MODEL_TOKEN or CAIDLC_OPENAI_TOKEN is required");
+  // Keys can also come from a member or a space (Space settings, slice 19), so the shared proxy allows
+  // every model API; each stage sandbox's own policy still allows only its CLI's API.
+  if (!modelTokens.anthropic && !modelTokens.openai && !process.env.CAIDLC_SECRET_KEY) {
+    throw new Error("Set CAIDLC_MODEL_TOKEN or CAIDLC_OPENAI_TOKEN, or CAIDLC_SECRET_KEY so members and spaces can store keys");
   }
-  // The shared proxy allows only the model APIs that have a credential.
-  const egressDomains = [
-    ...new Set([
-      ...(modelTokens.anthropic ? [...cliEgress.claude, ...cliEgress.opencode] : []),
-      ...(modelTokens.openai ? cliEgress.codex : []),
-    ]),
-  ];
+  const egressDomains = [...new Set([...cliEgress.claude, ...cliEgress.opencode, ...cliEgress.codex])];
   const pool = new Pool({ connectionString: databaseUrl });
   // A dropped idle connection is logged, not fatal: the pool opens a new one on the next query.
   pool.on("error", (error) => console.error(`[worker] postgres connection error: ${error.message}`));
+  // Personal and space credentials (slice 19), when the platform has a secret key to open them.
+  let credentials: PostgresCredentials | undefined;
+  if (process.env.CAIDLC_SECRET_KEY) {
+    credentials = new PostgresCredentials(pool, secretKey(process.env.CAIDLC_SECRET_KEY));
+    await credentials.migrate();
+  }
+  const modelToken = async (provider: "anthropic" | "openai", scope: { spaceId: string; personId: string | null }) => {
+    const stored = credentials ? await credentials.resolve({ kind: provider, spaceId: scope.spaceId, personId: scope.personId }) : undefined;
+    return stored?.value ?? platformCredential(provider, process.env);
+  };
   const session = new PostgresSession(pool);
   await session.migrate();
   const space = new PostgresSpace(pool);
@@ -89,7 +97,7 @@ export async function compose(databaseUrl: string) {
         sandbox,
         resources: { image: stageImage },
         policy: stagePolicy,
-        modelTokens,
+        modelToken,
         openMcp: async (scope) => {
           const token = randomBytes(32).toString("base64url");
           const http = await serveGraphHttp({
@@ -171,18 +179,13 @@ export async function compose(databaseUrl: string) {
       sandbox,
       engine,
       workflowId: INTENT_WORKFLOW_ID,
-      // Compose with AI runs here with the worker's Anthropic credential, on the space's model.
-      ...(modelTokens.anthropic
-        ? {
-            suggest: (() => {
-              const client = new Anthropic({ apiKey: modelTokens.anthropic });
-              return async (spaceId: string, input: { text: string; scopes: readonly ScopeChoice[] }) => {
-                const chosen = (await space.get(spaceId)) ?? (await space.ensureDefault());
-                return suggestCompose(client, chosen.settings.model, input);
-              };
-            })(),
-          }
-        : {}),
+      // Compose with AI runs here, with the composing member's Anthropic key, then the space's, then the platform's.
+      suggest: async (spaceId: string, input: { text: string; scopes: readonly ScopeChoice[] }, personId: string | null) => {
+        const apiKey = await modelToken("anthropic", { spaceId, personId });
+        if (!apiKey) throw new ComposeError("No Anthropic key is set for you, this space, or the platform");
+        const chosen = (await space.get(spaceId)) ?? (await space.ensureDefault());
+        return suggestCompose(new Anthropic({ apiKey }), chosen.settings.model, input);
+      },
     };
   } catch (error) {
     await sandbox.closeEgress().catch(() => undefined);

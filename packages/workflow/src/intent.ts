@@ -123,7 +123,7 @@ export type StageStep = {
    * Model credentials by provider. Present only for the stage command.
    * Not stored on the session, the execution, or a step result.
    */
-  modelTokens: { anthropic?: string; openai?: string };
+  modelToken: (provider: "anthropic" | "openai", scope: { spaceId: string; personId: string | null }) => Promise<string | undefined>;
   /** Opens the stage MCP endpoint. Its token stays on the command and is not a step result. */
   openMcp: (scope: StageMcpScope) => Promise<StageMcp>;
 };
@@ -398,7 +398,7 @@ export function createIntentWorkflow(
         if (!chosen) throw new Error("Execution has no settings snapshot");
         assertHonoredSettings(chosen);
         const cli = cliIdSchema.exclude(["kiro"]).parse(chosen.cli);
-        const modelToken = stage.modelTokens[cliProvider[cli]];
+        const modelToken = await stage.modelToken(cliProvider[cli], { spaceId: input.spaceId, personId: input.startedBy ?? null });
         if (!modelToken) throw new Error(`No ${cliProvider[cli]} model credential is configured for the ${cli} CLI`);
         const sandbox = await stage.sandbox.provision(stage.resources, {
           ...stage.policy,
@@ -695,6 +695,7 @@ export function createIntentWorkflow(
                 },
                 revision: feedback ? { number: revision, of: MAX_REVISIONS, feedback } : null,
                 planNotes,
+                environments: spaces.environments ? await spaces.environments(input.spaceId) : [],
                 settings: {
                   depth: input.depth ?? null,
                   testStrategy: input.testStrategy ?? input.depth ?? null,
@@ -743,7 +744,8 @@ export function createIntentWorkflow(
             try {
               const cli = runnableCli();
               const provider = cliProvider[cli];
-              const modelToken = stage.modelTokens[provider];
+              // Personal (the member who started the run), then space, then platform.
+              const modelToken = await stage.modelToken(provider, { spaceId: input.spaceId, personId: input.startedBy ?? null });
               if (!modelToken) {
                 throw new Error(`No ${provider} model credential is configured for the ${cli} CLI`);
               }

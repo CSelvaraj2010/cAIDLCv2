@@ -32,6 +32,8 @@ export const intentInputSchema = z.object({
   attachments: z.array(attachmentSchema).max(MAX_ATTACHMENTS).default([]),
   /** The draft this run started from. */
   draftId: z.string().uuid().optional(),
+  /** The member who started the run: their personal credentials come first (slice 19). Never a key. */
+  startedBy: z.string().min(1).max(200).optional(),
 });
 
 export type IntentInput = z.infer<typeof intentInputSchema>;

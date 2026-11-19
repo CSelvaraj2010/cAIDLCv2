@@ -29,7 +29,7 @@ function settings(): { url: string; token: string } {
   return { url: url.replace(/\/+$/, ""), token }
 }
 
-async function call<T>(method: "GET" | "POST", route: string, body?: unknown, timeoutMs = 10_000): Promise<T> {
+async function call<T>(method: "GET" | "POST" | "PUT", route: string, body?: unknown, timeoutMs = 10_000): Promise<T> {
   const { url, token } = settings()
   let response: Response
   try {
@@ -81,6 +81,8 @@ export type StartRequest = {
   skipStages?: string[]
   attachments?: { name: string; body: string }[]
   draftId?: string
+  /** The member starting it: their personal keys come first. */
+  startedBy?: string
 }
 
 /** Starts a composed intent's run. */
@@ -93,9 +95,15 @@ export type ComposeSuggestion = { scopeId: string; why: string; text: string }
 /** Compose with AI: the worker holds the model credential. */
 export async function suggestCompose(request: {
   spaceId: string
+  personId: string
   text: string
   scopes: { id: string; description: string; depth: string }[]
 }): Promise<ComposeSuggestion> {
   // A model call: allow it longer than the control calls.
   return call<ComposeSuggestion>("POST", "compose", request, 120_000)
+}
+
+/** Binds a space to a repository; the worker checks the base branch exists on the remote. */
+export async function bindRepository(request: { spaceId: string; url: string; baseBranch: string; name: string }): Promise<void> {
+  await call("PUT", "repository", request)
 }

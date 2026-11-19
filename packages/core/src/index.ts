@@ -169,6 +169,9 @@ export {
   snapshotPark,
   spaceCreateSchema,
   spaceSchema,
+  deploymentEnvironmentSchema,
+  deploymentEnvironmentsSchema,
+  environmentLines,
 } from "./space.js";
 export type {
   CliId,
@@ -178,6 +181,7 @@ export type {
   Space,
   SpaceCreate,
   SpaceStore,
+  DeploymentEnvironment,
 } from "./space.js";
 export {
   appendPracticeLine,
@@ -418,3 +422,17 @@ export {
   threadTitle,
 } from "./discussion.js";
 export type { AnchorKind, DiscussionStore, Mentionable, Message, Thread, ThreadAnchor } from "./discussion.js";
+export {
+  credentialInfo,
+  credentialKindSchema,
+  credentialKinds,
+  credentialLevels,
+  credentialListingSchema,
+  credentialValueSchema,
+  openSecret,
+  platformCredential,
+  platformEnv,
+  sealSecret,
+  secretKey,
+} from "./credential.js";
+export type { CredentialKind, CredentialLevel, CredentialListing, CredentialStore } from "./credential.js";

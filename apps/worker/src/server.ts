@@ -62,7 +62,7 @@ async function handle(
   try {
     if (parts.length === 1 && parts[0] === "repository" && method === "PUT") {
       const body = await readJson(request);
-      send(response, 200, await bindRepository(deps, { url: body.url, baseBranch: body.baseBranch, name: body.name }));
+      send(response, 200, await bindRepository(deps, { url: body.url, baseBranch: body.baseBranch, name: body.name, spaceId: body.spaceId }));
       return;
     }
     if (parts[0] === "compose" && parts.length === 1 && method === "POST") {
