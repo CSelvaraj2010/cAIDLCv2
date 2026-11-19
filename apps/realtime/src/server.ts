@@ -28,7 +28,15 @@ export type PushMessage = {
   row: unknown;
 };
 
-const allowedTables = new Set(["executions", "execution_events", "execution_outputs", "execution_gates", "execution_stages"]);
+const allowedTables = new Set([
+  "executions",
+  "execution_events",
+  "execution_outputs",
+  "execution_gates",
+  "execution_stages",
+  "discussion_messages",
+  "discussion_threads",
+]);
 
 /**
  * The live intent channel. A client connects to /ws?token=<scope token> for one intent channel and

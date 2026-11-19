@@ -1,3 +1,4 @@
 export { PostgresSpace } from "./postgres-space.js";
 export { spaceSchemaSql } from "./schema.js";
 export { PostgresDrafts } from "./postgres-drafts.js";
+export { PostgresDiscussions } from "./postgres-discussions.js";

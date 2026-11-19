@@ -406,3 +406,15 @@ export {
   testStrategySchema,
 } from "./draft.js";
 export type { Attachment, Depth, Draft, DraftStore, DraftUpdate, TestStrategy } from "./draft.js";
+export {
+  MAX_MESSAGE,
+  anchorKinds,
+  mentionHandle,
+  mentionRuns,
+  mentionsIn,
+  messageSchema,
+  threadAnchorSchema,
+  threadSchema,
+  threadTitle,
+} from "./discussion.js";
+export type { AnchorKind, DiscussionStore, Mentionable, Message, Thread, ThreadAnchor } from "./discussion.js";
