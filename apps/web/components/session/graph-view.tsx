@@ -117,7 +117,7 @@ export function GraphView({
             return (
               <g key={phase}>
                 <rect x={x} y={PAD} width={NODE_W} height={3} rx={1.5} className={tone.fill} />
-                <text x={x} y={PAD + 22} className={cn("text-[11px] font-semibold uppercase tracking-wide", tone.fill)}>
+                <text x={x} y={PAD + 22} className={cn("text-[11px] font-semibold capitalize", tone.fill)}>
                   {phase}
                 </text>
               </g>
@@ -215,7 +215,7 @@ function Trace({
   return (
     <div className="space-y-4">
       <div className={cn("rounded border border-l-4 p-3", tone.rule)}>
-        <div className={cn("text-[11px] font-semibold uppercase tracking-wide", tone.text)}>{focus.phase}</div>
+        <div className={cn("text-[11px] font-semibold capitalize", tone.text)}>{focus.phase}</div>
         <div className="mt-1 font-semibold leading-snug">{focus.title}</div>
         <div className="mt-1 text-xs text-muted-foreground">
           {focus.type ?? "stage summary"} · by {focus.producer ?? "?"} · v{focus.version}

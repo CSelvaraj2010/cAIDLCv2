@@ -10,6 +10,7 @@ import { serveGraphServer } from "@caidlc/mcp";
 import { ControlClient } from "./client.js";
 import { compose, openRecords, type Worker } from "./compose.js";
 import { answerLearning, answerPause, bindRepository, cancelRun, describeRun, startIntent } from "./operations.js";
+import { startArgs } from "./cli-args.js";
 import { createControlServer } from "./server.js";
 
 const usage = `Usage:
@@ -155,7 +156,8 @@ async function runLocal(worker: Worker, command: string, args: string[]): Promis
     return;
   }
   if (command === "start") {
-    const started = await startIntent(worker, { text: args[0], scopeId: args[1] });
+    const { text, scopeId } = startArgs(args);
+    const started = await startIntent(worker, { text, scopeId });
     const settled = await waitForStatus(worker, started.runId, ["paused", "failed", "completed"], 20 * 60 * 1000);
     if (settled.status === "failed") {
       throw new Error(settled.error ?? `Intent run ${started.runId} failed before the gate`);
@@ -191,8 +193,8 @@ async function runRemote(client: ControlClient, command: string, args: string[])
     return;
   }
   if (command === "start") {
-    if (!args[0]) throw new Error("start requires the intent text");
-    const started = await client.start(args[0], args[1]);
+    const { text, scopeId } = startArgs(args);
+    const started = await client.start(text, scopeId);
     const view = await client.waitFor(started.runId, ["paused", "failed", "completed"], 20 * 60 * 1000);
     if (view.status === "failed") {
       throw new Error(view.error ?? `Intent run ${started.runId} failed before the gate`);
@@ -332,3 +334,4 @@ function answerArgs(rest: string[]): string | { decision: string; feedback?: str
   if (flag === "--skip-to") return { decision: "skip-to", skipTo: first ?? "", ...(second ? { feedback: second } : {}) };
   return flag ?? "";
 }
+
