@@ -23,7 +23,7 @@ export function SettingsFrame(props: {
   children: ReactNode
 }) {
   return (
-    <main className="mx-auto max-w-3xl space-y-5 p-6 text-sm">
+    <main className="w-full space-y-5 p-6 text-sm">
       <header className="space-y-3">
         <div className="flex items-baseline justify-between gap-2">
           <h1 className="text-xl font-semibold">Space settings</h1>
@@ -63,7 +63,7 @@ export function SettingsFrame(props: {
 
 export function NotMember() {
   return (
-    <main className="mx-auto max-w-3xl p-6 text-sm">
+    <main className="w-full p-6 text-sm">
       <h1 className="text-xl font-semibold">Space settings</h1>
       <p className="mt-2 text-muted-foreground">
         You are not a member of a space yet. Ask an Owner or Admin to invite

@@ -22,7 +22,7 @@ export default async function OverviewPage() {
   })
   const nothing = attention.gates.length === 0 && attention.failed.length === 0
   return (
-    <main className="mx-auto max-w-5xl space-y-8 p-6">
+    <main className="w-full space-y-8 p-6">
       <h1 className="text-xl font-semibold">Overview</h1>
 
       <section className="space-y-2" aria-labelledby="attention">

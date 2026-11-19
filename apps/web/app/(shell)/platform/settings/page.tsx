@@ -10,7 +10,7 @@ export default function PlatformSettingsPage() {
     { label: "Trackers", note: "Linear, then Jira" },
   ]
   return (
-    <main className="mx-auto max-w-3xl space-y-4 p-6 text-sm">
+    <main className="w-full space-y-4 p-6 text-sm">
       <h1 className="text-xl font-semibold">Platform settings</h1>
       <p className="text-muted-foreground">These apply to every space. They arrive with slice 31.</p>
       <ul className="divide-y rounded-md border">

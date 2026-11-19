@@ -330,7 +330,7 @@ export default async function SessionPage({
             Work
           </Link>
           <h1
-            className="max-w-3xl min-w-0 flex-1 truncate text-lg leading-tight font-semibold"
+            className="min-w-0 flex-1 truncate text-lg leading-tight font-semibold"
             title={header.text}
           >
             {header.title}
@@ -507,7 +507,7 @@ export default async function SessionPage({
           </section>
         </div>
       ) : tab === "discussion" ? (
-        <div className="mx-auto w-full max-w-4xl p-5 text-sm">
+        <div className="w-full p-5 text-sm">
           <DiscussionPanel
             runId={runId}
             viewer={person.id}
@@ -531,7 +531,7 @@ export default async function SessionPage({
           />
         </div>
       ) : tab === "outputs" || tab === "changes" ? (
-        <div className="mx-auto w-full max-w-4xl p-5 text-sm">
+        <div className="w-full p-5 text-sm">
           <Workspace
             tab={tab === "outputs" ? "products" : "changes"}
             runId={runId}
@@ -630,7 +630,7 @@ export default async function SessionPage({
           </aside>
 
           <section className="min-w-0" aria-label="Stage">
-            <div className="max-w-4xl p-5 text-sm">
+            <div className="w-full p-5 text-sm">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 {followed ? <StageIcon status={followed.status} /> : null}
                 <h2 className="text-base font-semibold">
