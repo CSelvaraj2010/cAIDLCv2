@@ -19,8 +19,14 @@ const titles: Record<string, string> = {
   intake: "Intake",
   settings: "Space settings",
   members: "Members",
+  general: "General",
+  agent: "Agent",
+  environment: "Environment",
+  "source-control": "Source Control",
+  trackers: "Trackers",
   platform: "Platform",
   workflows: "Workflows",
+  new: "New intent",
 }
 
 /** sidebar-07's inset header: the collapse toggle, then where you are, tenant or platform. */
@@ -31,7 +37,7 @@ function crumbsFor(pathname: string): { scope: "space" | "platform" | "overview"
   const parts = pathname.split("/").filter(Boolean)
   if (parts.length === 0) return { scope: "overview", crumbs: [] }
   if (parts[0] === "intents") {
-    return { scope: "space", crumbs: [{ label: "Work", href: "/work" }, { label: "Intent", href: pathname }] }
+    return { scope: "space", crumbs: [{ label: "Work", href: "/work" }, { label: parts[1] === "new" ? "New intent" : "Intent", href: pathname }] }
   }
   const platform = parts[0] === "platform"
   const rest = platform ? parts.slice(1) : parts
