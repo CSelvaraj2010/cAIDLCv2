@@ -85,7 +85,7 @@ export function ObservabilityView({ data, stagePhase }: { data: Observability; s
             const tone = phaseTone(phase)
             return (
               <div key={phase} className="border-b last:border-b-0">
-                <div className={cn("flex items-center gap-1.5 px-3 pt-2 text-[11px] font-semibold uppercase tracking-wide", tone.text)}>
+                <div className={cn("flex items-center gap-1.5 px-3 pt-2 text-[11px] font-semibold capitalize", tone.text)}>
                   <span className={cn("size-2 rounded-full", tone.dot)} aria-hidden />
                   {phase}
                 </div>
