@@ -222,8 +222,8 @@ function Trace({
           {focus.sections > 0 ? ` · ${focus.sections} sections` : ""}
           {focus.items > 0 ? ` · ${focus.items} items` : ""}
         </div>
-        <Link href={href({ view: undefined, tab: undefined, artifact: focus.id })} className="mt-2 inline-block text-xs text-brand hover:underline">
-          Open in Session →
+        <Link href={href({ tab: "outputs", artifact: focus.id })} className="mt-2 inline-block text-xs text-brand hover:underline">
+          Open in Outputs
         </Link>
       </div>
       <section className="space-y-1.5">
