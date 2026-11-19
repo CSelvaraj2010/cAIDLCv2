@@ -28,10 +28,15 @@ export async function createDraftAction(): Promise<void> {
 }
 
 async function ownDraft(draftId: string): Promise<Draft> {
+  return (await ownDraftWithPerson(draftId)).draft
+}
+
+/** The draft and the member acting on it: their personal keys come first when the run needs one. */
+async function ownDraftWithPerson(draftId: string): Promise<{ draft: Draft; personId: string }> {
   const draft = await (await drafts()).get(draftId)
   if (!draft) throw new AccessDenied(403)
-  await authorize(draft.spaceId, "start-intent")
-  return draft
+  const { person } = await authorize(draft.spaceId, "start-intent")
+  return { draft, personId: person.id }
 }
 
 /**
@@ -62,11 +67,12 @@ export async function saveDraftAction(draftId: string, change: DraftUpdate): Pro
 /** Compose with AI: suggests the scope and a clearer statement. Nothing changes until the person applies it. */
 export async function composeWithAiAction(draftId: string, text: string): Promise<DraftActionState> {
   try {
-    const draft = await ownDraft(draftId)
+    const { draft, personId } = await ownDraftWithPerson(draftId)
     if (text.trim().length === 0) return { error: "Describe the intent first." }
     const { scopes } = await composeCatalog()
     const suggestion = await suggestCompose({
       spaceId: draft.spaceId,
+      personId,
       text,
       scopes: scopes.map((scope) => ({ id: scope.id, description: scope.description, depth: scope.depth })),
     })
@@ -82,7 +88,7 @@ export async function composeWithAiAction(draftId: string, text: string): Promis
 export async function startDraftAction(draftId: string): Promise<DraftActionState> {
   let runId: string
   try {
-    const draft = await ownDraft(draftId)
+    const { draft, personId } = await ownDraftWithPerson(draftId)
     const { stages } = await composeCatalog()
     const scopeStages = draft.scopeId ? (stages[draft.scopeId] ?? []).flatMap((phase) => phase.stageIds) : []
     const skipStages = draft.skipStages.filter((stageId) => scopeStages.includes(stageId))
@@ -97,6 +103,7 @@ export async function startDraftAction(draftId: string): Promise<DraftActionStat
       skipStages,
       attachments: draft.attachments,
       draftId: draft.id,
+      startedBy: personId,
     })
     await (await drafts()).markStarted(draft.id, started.runId)
     runId = started.runId

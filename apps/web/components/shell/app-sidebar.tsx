@@ -38,13 +38,12 @@ export function AppSidebar({
       href: "/settings",
       icon: "settings",
       items: [
-        { title: "Overview", href: "/settings" },
         { title: "Members", href: "/settings/members" },
-        { title: "General", href: "/settings/general", disabled: true },
-        { title: "Agent", href: "/settings/agent", disabled: true },
-        { title: "Environment", href: "/settings/environment", disabled: true },
-        { title: "Source Control", href: "/settings/source-control", disabled: true },
-        { title: "Trackers", href: "/settings/trackers", disabled: true },
+        { title: "General", href: "/settings/general" },
+        { title: "Agent", href: "/settings/agent" },
+        { title: "Environment", href: "/settings/environment" },
+        { title: "Source Control", href: "/settings/source-control" },
+        { title: "Trackers", href: "/settings/trackers" },
       ],
     },
   ]

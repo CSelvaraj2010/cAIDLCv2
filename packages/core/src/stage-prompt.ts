@@ -1,5 +1,6 @@
 import type { RuleRef } from "./catalog.js";
 import { intentSettingsLines, type Depth, type TestStrategy } from "./draft.js";
+import { environmentLines, type DeploymentEnvironment } from "./space.js";
 
 /** The fields of a stage block's front matter that prompt assembly reads. */
 export type StageHeader = {
@@ -84,6 +85,8 @@ export type StagePromptInput = {
   planNotes?: string | null;
   /** Questions the person already answered earlier in this run. A later stage reads them instead of asking again. */
   answered?: readonly { stageId: string; text: string; answer: string }[];
+  /** The space's deployment environments (Space settings > Environment). */
+  environments?: readonly DeploymentEnvironment[];
   /** Depth, test strategy, and attachments chosen when the intent was composed. */
   settings?: { depth?: Depth | null; testStrategy?: TestStrategy | null; attachments?: readonly { name: string }[] };
 };
@@ -145,7 +148,10 @@ export function assembleStagePrompt(input: StagePromptInput): string {
       ].join("\n"),
     );
   }
-  const settingLines = input.settings ? intentSettingsLines(input.settings) : [];
+  const settingLines = [
+    ...(input.settings ? intentSettingsLines(input.settings) : []),
+    ...environmentLines(input.environments ?? []),
+  ];
   if (settingLines.length > 0) {
     sections.push("## Intent settings", settingLines.join("\n"));
   }

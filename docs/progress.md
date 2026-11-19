@@ -38,6 +38,8 @@ Slice 17 hosts draft co-editing on the realtime server, which now depends on `@c
 
 Slice 18 added discussions. Their tables carry `execution_id`, so the slice 5 notice trigger pushes them live; the realtime server's row loader returns only a marker for them. Milestone 3's exit (two members compose a draft together, start it, and discuss an artifact) can now be checked with two accounts on port 3000.
 
+Slice 19 added `CAIDLC_SECRET_KEY` to the root `.env` (generated, gitignored); the web app encrypts with it and the worker decrypts with it, so both must share it, and rotating it makes stored keys unreadable (set them again). Platform-level keys stay in the worker's environment until slice 31. Nothing reads the GitHub, Azure DevOps, Linear or Jira keys yet.
+
 The reassessment found that a stage cannot yet do real work on a repository. The `claude` command is the loop in `packages/sandbox/docker/image/harness.mjs`: at most 8 turns, 2,048 output tokens a turn, and the first 4,000 characters of the stage body. It is not Claude Code. The workspace holds only `stage.md`, with no repository checkout. The stage image installs the Anthropic SDK, an MCP client, and undici, so `codex exec` and `opencode run` have no binary to run. That was confirmed on 2026-11-16 in a `caidlc-stage:local` container with no network: `codex`, `opencode`, `claude`, and `git` are not found, and both commands exit 127. The Landed lines in `docs/features.md` now say so. Slice 2a replaced that loop with the real CLIs, an assembled prompt, streamed output, and token and cost capture. The repository checkout is slice 2b.
 
 A slice that changes a workflow step ships with a version guard. Do not resume a run that parked before it.

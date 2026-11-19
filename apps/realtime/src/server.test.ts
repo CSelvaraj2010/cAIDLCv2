@@ -247,3 +247,34 @@ test("discussions on a real run: unread per member, mentions, search, resolve, r
     await pool.end();
   }
 });
+
+test("credentials resolve personal, then space; values are sealed at rest and never listed", { skip: !databaseUrl() }, async () => {
+  const pool = new Pool({ connectionString: databaseUrl() as string, max: 2 });
+  const { PostgresCredentials, PostgresSpace } = await import("@caidlc/space");
+  const { secretKey } = await import("@caidlc/core");
+  await new PostgresSpace(pool).migrate();
+  const store = new PostgresCredentials(pool, secretKey("t".repeat(40)));
+  await store.migrate();
+  const spaceId = "1e0c7f6a-3b2d-4c5e-8f9a-0b1c2d3e4f5a";
+  const person = "test-person-slice19";
+  try {
+    assert.equal(await store.resolve({ kind: "anthropic", spaceId, personId: person }), undefined);
+    await store.set({ kind: "anthropic", level: "space", ownerId: spaceId, value: "sk-space-0000-aaaa", setBy: "owner" });
+    assert.equal((await store.resolve({ kind: "anthropic", spaceId, personId: person }))?.level, "space");
+    await store.set({ kind: "anthropic", level: "personal", ownerId: person, value: "sk-mine-1111-bbbb", setBy: person });
+    const mine = await store.resolve({ kind: "anthropic", spaceId, personId: person });
+    assert.deepEqual([mine?.level, mine?.value], ["personal", "sk-mine-1111-bbbb"]);
+    // Another member gets the space key, not this member's.
+    assert.equal((await store.resolve({ kind: "anthropic", spaceId, personId: "someone-else" }))?.value, "sk-space-0000-aaaa");
+    const listed = await store.list({ spaceId, personId: person });
+    assert.deepEqual(listed.map((item) => [item.level, item.last4]).sort(), [["personal", "bbbb"], ["space", "aaaa"]]);
+    assert.doesNotMatch(JSON.stringify(listed), /sk-mine|sk-space/);
+    const raw = await pool.query<{ sealed: string }>("select sealed from credentials where owner_id = any($1)", [[spaceId, person]]);
+    assert.ok(raw.rows.every((row) => !row.sealed.includes("sk-")));
+    await store.remove({ kind: "anthropic", level: "personal", ownerId: person });
+    assert.equal((await store.resolve({ kind: "anthropic", spaceId, personId: person }))?.level, "space");
+  } finally {
+    await pool.query("delete from credentials where owner_id = any($1)", [[spaceId, person]]);
+    await pool.end();
+  }
+});

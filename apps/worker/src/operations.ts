@@ -60,7 +60,7 @@ export type OperationDeps = {
   };
   session: { create(): Promise<string> };
   /** Compose with AI. Absent when the worker has no Anthropic credential. */
-  suggest?: (spaceId: string, input: { text: string; scopes: readonly ScopeChoice[] }) => Promise<ComposeSuggestion>;
+  suggest?: (spaceId: string, input: { text: string; scopes: readonly ScopeChoice[] }, personId: string | null) => Promise<ComposeSuggestion>;
   space: {
     ensureDefault(): Promise<{ id: string }>;
     bindRepository(spaceId: string, binding: RepositoryBinding): Promise<RepositoryBinding>;
@@ -120,6 +120,7 @@ export async function startIntent(
     skipStages?: unknown;
     attachments?: unknown;
     draftId?: unknown;
+    startedBy?: unknown;
   },
 ): Promise<{ sessionId: string; runId: string }> {
   if (typeof request.text !== "string" || request.text.trim().length === 0) {
@@ -131,13 +132,14 @@ export async function startIntent(
   // A composed intent names its space; a CLI start runs in the default space.
   const spaceId = typeof request.spaceId === "string" && request.spaceId ? request.spaceId : (await deps.space.ensureDefault()).id;
   const composed = intentInputSchema
-    .pick({ depth: true, testStrategy: true, skipStages: true, attachments: true, draftId: true })
+    .pick({ depth: true, testStrategy: true, skipStages: true, attachments: true, draftId: true, startedBy: true })
     .safeParse({
       ...(request.depth !== undefined ? { depth: request.depth } : {}),
       ...(request.testStrategy !== undefined ? { testStrategy: request.testStrategy } : {}),
       ...(request.skipStages !== undefined ? { skipStages: request.skipStages } : {}),
       ...(request.attachments !== undefined ? { attachments: request.attachments } : {}),
       ...(request.draftId !== undefined ? { draftId: request.draftId } : {}),
+      ...(request.startedBy !== undefined ? { startedBy: request.startedBy } : {}),
     });
   if (!composed.success) {
     throw new OperationError(400, composed.error.issues.map((issue) => issue.message).join("; "));
@@ -163,7 +165,7 @@ export async function startIntent(
  */
 export async function bindRepository(
   deps: OperationDeps,
-  request: { url?: unknown; baseBranch?: unknown; name?: unknown },
+  request: { url?: unknown; baseBranch?: unknown; name?: unknown; spaceId?: unknown },
   hasBranch: (url: string, branch: string) => Promise<boolean> = remoteHasBranch,
 ): Promise<RepositoryBinding> {
   const url = typeof request.url === "string" ? request.url : "";
@@ -183,8 +185,9 @@ export async function bindRepository(
   if (!found) {
     throw new OperationError(400, `${parsed.data.url} has no branch ${parsed.data.baseBranch}`);
   }
-  const space = await deps.space.ensureDefault();
-  return deps.space.bindRepository(space.id, parsed.data);
+  // Space settings names its space; the CLI binds the default space.
+  const spaceId = typeof request.spaceId === "string" && request.spaceId ? request.spaceId : (await deps.space.ensureDefault()).id;
+  return deps.space.bindRepository(spaceId, parsed.data);
 }
 
 /** The engine run, the execution record, and whichever question is open. */
@@ -442,7 +445,7 @@ function failureOf(events: readonly { type: string; payload?: unknown }[], stage
 /** Compose with AI for a draft: the scope that fits and a clearer statement of the intent. */
 export async function suggestForDraft(
   deps: OperationDeps,
-  request: { spaceId?: unknown; text?: unknown; scopes?: unknown },
+  request: { spaceId?: unknown; text?: unknown; scopes?: unknown; personId?: unknown },
 ): Promise<ComposeSuggestion> {
   if (!deps.suggest) throw new OperationError(503, "Compose with AI needs CAIDLC_MODEL_TOKEN on the worker");
   if (typeof request.text !== "string" || request.text.trim().length === 0) {
@@ -462,7 +465,8 @@ export async function suggestForDraft(
   if (scopes.length === 0) throw new OperationError(400, "No scopes to choose from");
   const spaceId = typeof request.spaceId === "string" && request.spaceId ? request.spaceId : (await deps.space.ensureDefault()).id;
   try {
-    return await deps.suggest(spaceId, { text: request.text, scopes });
+    const personId = typeof request.personId === "string" && request.personId ? request.personId : null;
+    return await deps.suggest(spaceId, { text: request.text, scopes }, personId);
   } catch (error) {
     if (error instanceof ComposeError) throw new OperationError(422, error.message);
     throw error;

@@ -1,0 +1,213 @@
+"use server"
+
+import { revalidatePath } from "next/cache"
+import {
+  credentialInfo,
+  credentialKindSchema,
+  deploymentEnvironmentSchema,
+  deploymentEnvironmentsSchema,
+  runtimeSettingsSchema,
+} from "@caidlc/core"
+import { AccessDenied, authorize } from "@/lib/auth"
+import { credentialStore, spaceStore } from "@/lib/settings"
+import { bindRepository, WorkerUnavailable } from "@/lib/worker"
+
+export type SettingsState = { error?: string; saved?: string }
+
+function failed(error: unknown, fallback: string): SettingsState {
+  if (error instanceof AccessDenied)
+    return { error: "Your role in this space cannot change that." }
+  if (error instanceof WorkerUnavailable) return { error: error.message }
+  if (error && typeof error === "object" && "issues" in error) {
+    const issues = (error as { issues: { message: string }[] }).issues
+    return { error: issues.map((issue) => issue.message).join("; ") }
+  }
+  return {
+    error: error instanceof Error ? error.message.split("\n")[0] : fallback,
+  }
+}
+
+function saved(path: string): SettingsState {
+  revalidatePath(path)
+  return { saved: new Date().toISOString() }
+}
+
+export async function saveGeneralAction(
+  spaceId: string,
+  _previous: SettingsState,
+  form: FormData
+): Promise<SettingsState> {
+  try {
+    await authorize(spaceId, "edit-settings")
+    await (
+      await spaceStore()
+    ).saveProfile(spaceId, {
+      name: String(form.get("name") ?? ""),
+      description: String(form.get("description") ?? ""),
+    })
+    revalidatePath("/", "layout")
+    return saved("/settings/general")
+  } catch (error) {
+    return failed(error, "The space was not saved.")
+  }
+}
+
+export async function saveAgentAction(
+  spaceId: string,
+  _previous: SettingsState,
+  form: FormData
+): Promise<SettingsState> {
+  try {
+    await authorize(spaceId, "edit-settings")
+    const store = await spaceStore()
+    const current = await store.get(spaceId)
+    if (!current) return { error: "This space does not exist." }
+    const settings = runtimeSettingsSchema.parse({
+      ...current.settings,
+      cli: String(form.get("cli") ?? current.settings.cli),
+      model: String(form.get("model") ?? current.settings.model).trim(),
+      parkReleaseSeconds: Number(
+        form.get("parkReleaseSeconds") ?? current.settings.parkReleaseSeconds
+      ),
+      parallelism: Number(
+        form.get("parallelism") ?? current.settings.parallelism
+      ),
+      prStrategy: String(form.get("prStrategy") ?? current.settings.prStrategy),
+    })
+    await store.saveSettings(spaceId, settings)
+    return saved("/settings/agent")
+  } catch (error) {
+    return failed(error, "The agent settings were not saved.")
+  }
+}
+
+/** Personal keys are the viewer's own; space keys need edit-settings. Values never come back. */
+export async function setCredentialAction(
+  spaceId: string,
+  path: string,
+  _previous: SettingsState,
+  form: FormData
+): Promise<SettingsState> {
+  try {
+    const kind = credentialKindSchema.parse(String(form.get("kind") ?? ""))
+    const level =
+      String(form.get("level") ?? "") === "space" ? "space" : "personal"
+    const { person } = await authorize(
+      spaceId,
+      level === "space" ? "edit-settings" : "read"
+    )
+    const store = await credentialStore()
+    if (!store)
+      return {
+        error: "Set CAIDLC_SECRET_KEY on the platform before storing keys.",
+      }
+    const meta: Record<string, string> = {}
+    for (const field of credentialInfo[kind].fields) {
+      const value = String(form.get(field) ?? "").trim()
+      if (!value) return { error: `Fill in ${field}.` }
+      meta[field] = value.slice(0, 300)
+    }
+    await store.set({
+      kind,
+      level,
+      ownerId: level === "space" ? spaceId : person.id,
+      value: String(form.get("value") ?? ""),
+      meta,
+      setBy: person.id,
+    })
+    return saved(path)
+  } catch (error) {
+    return failed(error, "The key was not saved.")
+  }
+}
+
+export async function removeCredentialAction(
+  spaceId: string,
+  path: string,
+  _previous: SettingsState,
+  form: FormData
+): Promise<SettingsState> {
+  try {
+    const kind = credentialKindSchema.parse(String(form.get("kind") ?? ""))
+    const level =
+      String(form.get("level") ?? "") === "space" ? "space" : "personal"
+    const { person } = await authorize(
+      spaceId,
+      level === "space" ? "edit-settings" : "read"
+    )
+    const store = await credentialStore()
+    if (!store) return { error: "Credentials are not configured." }
+    await store.remove({
+      kind,
+      level,
+      ownerId: level === "space" ? spaceId : person.id,
+    })
+    return saved(path)
+  } catch (error) {
+    return failed(error, "The key was not removed.")
+  }
+}
+
+export async function addEnvironmentAction(
+  spaceId: string,
+  _previous: SettingsState,
+  form: FormData
+): Promise<SettingsState> {
+  try {
+    await authorize(spaceId, "edit-settings")
+    const store = await spaceStore()
+    const added = deploymentEnvironmentSchema.parse({
+      name: String(form.get("name") ?? ""),
+      url: String(form.get("url") ?? ""),
+      notes: String(form.get("notes") ?? ""),
+      protected: form.get("protected") === "on",
+    })
+    const list = deploymentEnvironmentsSchema.parse([
+      ...(await store.environments(spaceId)),
+      added,
+    ])
+    await store.saveEnvironments(spaceId, list)
+    return saved("/settings/environment")
+  } catch (error) {
+    return failed(error, "The environment was not added.")
+  }
+}
+
+export async function removeEnvironmentAction(
+  spaceId: string,
+  _previous: SettingsState,
+  form: FormData
+): Promise<SettingsState> {
+  try {
+    await authorize(spaceId, "edit-settings")
+    const store = await spaceStore()
+    const name = String(form.get("name") ?? "")
+    await store.saveEnvironments(
+      spaceId,
+      (await store.environments(spaceId)).filter((item) => item.name !== name)
+    )
+    return saved("/settings/environment")
+  } catch (error) {
+    return failed(error, "The environment was not removed.")
+  }
+}
+
+/** The worker checks the remote holds the base branch before it binds. */
+export async function bindRepositoryAction(
+  spaceId: string,
+  _previous: SettingsState,
+  form: FormData
+): Promise<SettingsState> {
+  try {
+    await authorize(spaceId, "edit-settings")
+    await bindRepository({
+      spaceId,
+      url: String(form.get("url") ?? "").trim(),
+      baseBranch: String(form.get("baseBranch") ?? "").trim() || "main",
+      name: String(form.get("name") ?? "").trim(),
+    })
+    return saved("/settings/source-control")
+  } catch (error) {
+    return failed(error, "The repository was not bound.")
+  }
+}

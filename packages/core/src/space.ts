@@ -138,4 +138,34 @@ export interface SpaceStore {
   /** Binds the repository the space's intents work on. A later bind replaces it; running intents keep theirs. */
   bindRepository(spaceId: string, binding: RepositoryBinding): Promise<RepositoryBinding>;
   repository(spaceId: string): Promise<RepositoryBinding | undefined>;
+  /** The space's deployment environments (slice 19). */
+  environments?(spaceId: string): Promise<DeploymentEnvironment[]>;
+}
+
+/** A deployment environment a space's Operation stages may target (Space settings > Environment). */
+export const deploymentEnvironmentSchema = z.object({
+  name: z.string().trim().regex(/^[a-z0-9][a-z0-9-]{0,39}$/, "Name environments with lowercase letters, digits and dashes"),
+  url: z.string().trim().max(300).default(""),
+  notes: z.string().trim().max(500).default(""),
+  /** A protected environment is named as needing a person's approval before a stage deploys to it. */
+  protected: z.boolean().default(false),
+});
+
+export type DeploymentEnvironment = z.infer<typeof deploymentEnvironmentSchema>;
+
+export const deploymentEnvironmentsSchema = z
+  .array(deploymentEnvironmentSchema)
+  .max(10)
+  .refine((list) => new Set(list.map((item) => item.name)).size === list.length, "Each environment needs its own name");
+
+/** The prompt lines that tell a stage which environments the space has. */
+export function environmentLines(environments: readonly DeploymentEnvironment[]): string[] {
+  if (environments.length === 0) return [];
+  return [
+    `- The space deploys to ${environments.length === 1 ? "one environment" : `${environments.length} environments`}. Name the one a stage targets with \`environment: <name>\`.`,
+    ...environments.map(
+      (item) =>
+        `  - ${item.name}${item.url ? ` (${item.url})` : ""}${item.protected ? ": protected, a person approves before anything deploys here" : ""}${item.notes ? `. ${item.notes}` : ""}`,
+    ),
+  ];
 }
