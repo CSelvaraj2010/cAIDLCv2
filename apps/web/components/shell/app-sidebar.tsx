@@ -20,17 +20,25 @@ export function AppSidebar({
   currentSpaceId,
   person,
   attention,
+  workAttention,
+  unreadNotifications,
   canSignOut,
 }: {
   spaces: SpaceOption[]
   currentSpaceId: string | undefined
   person: { name: string | null; email: string; platformAdmin: boolean }
   attention: number
+  /** Gates waiting in the space being shown. */
+  workAttention: number
+  unreadNotifications: number
   canSignOut: boolean
 }) {
-  const home: NavItem[] = [{ title: "Overview", href: "/", icon: "overview", badge: attention || undefined }]
+  const home: NavItem[] = [
+    { title: "Overview", href: "/", icon: "overview", badge: attention || undefined },
+    { title: "Notifications", href: "/notifications", icon: "notifications", badge: unreadNotifications || undefined, badgeTone: "brand" },
+  ]
   const space: NavItem[] = [
-    { title: "Work", href: "/work", icon: "work" },
+    { title: "Work", href: "/work", icon: "work", badge: workAttention || undefined },
     { title: "Review", href: "/review", icon: "review" },
     { title: "Intake", href: "/intake", icon: "intake" },
     {

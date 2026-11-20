@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { platformCredential, secretKey } from "@caidlc/core";
-import { PostgresCredentials } from "@caidlc/space";
+import { PostgresCredentials, PostgresNotifications } from "@caidlc/space";
 import { ComposeError, suggestCompose, type ScopeChoice } from "./compose-ai.js";
 import { randomBytes } from "node:crypto";
 import { cliEgress, sandboxPolicySchema } from "@caidlc/core";
@@ -65,6 +65,9 @@ export async function compose(databaseUrl: string) {
     credentials = new PostgresCredentials(pool, secretKey(process.env.CAIDLC_SECRET_KEY));
     await credentials.migrate();
   }
+  // A run's starter hears when it needs them, fails a stage, or finishes (slice 20).
+  const notifications = new PostgresNotifications(pool);
+  await notifications.migrate();
   const modelToken = async (provider: "anthropic" | "openai", scope: { spaceId: string; personId: string | null }) => {
     const stored = credentials ? await credentials.resolve({ kind: provider, spaceId: scope.spaceId, personId: scope.personId }) : undefined;
     return stored?.value ?? platformCredential(provider, process.env);
@@ -98,6 +101,7 @@ export async function compose(databaseUrl: string) {
         resources: { image: stageImage },
         policy: stagePolicy,
         modelToken,
+        notify: (notice) => notifications.notify(notice),
         openMcp: async (scope) => {
           const token = randomBytes(32).toString("base64url");
           const http = await serveGraphHttp({

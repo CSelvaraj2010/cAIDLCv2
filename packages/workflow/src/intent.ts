@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   MAX_REVISIONS,
+  pauseNotice,
+  type NotificationInput,
   ATTACHMENTS_DIR,
   readWriteSensor,
   writeSensorCommand,
@@ -124,6 +126,8 @@ export type StageStep = {
    * Not stored on the session, the execution, or a step result.
    */
   modelToken: (provider: "anthropic" | "openai", scope: { spaceId: string; personId: string | null }) => Promise<string | undefined>;
+  /** Tells a person something happened on their run (slice 20). Failures are ignored by the engine. */
+  notify?: (input: NotificationInput) => Promise<void>;
   /** Opens the stage MCP endpoint. Its token stays on the command and is not a step result. */
   openMcp: (scope: StageMcpScope) => Promise<StageMcp>;
 };
@@ -437,6 +441,24 @@ export function createIntentWorkflow(
 
       // Returns the person's decision. While the run is parked the resume step is skipped and this is
       // undefined, so callers treat undefined as "carry on" and the steps after it are skipped too.
+      /** One notification to the run's starter, keyed so a replayed step never repeats it. */
+      const tellStarter = async (kind: NotificationInput["kind"], title: string, key: string) => {
+        if (!input.startedBy || !stage.notify) return;
+        const line = input.text.trim().split(/\r?\n/)[0] ?? "";
+        await stage
+          .notify({
+            personId: input.startedBy,
+            spaceId: input.spaceId,
+            runId,
+            kind,
+            title,
+            body: line.length > 120 ? `${line.slice(0, 117)}…` : line,
+            href: `/intents/${runId}`,
+            key: `${runId}:${key}`,
+          })
+          .catch(() => undefined);
+      };
+
       const awaitPause = async (
         spec: PauseSpec,
         stageInstanceId: string,
@@ -454,6 +476,12 @@ export function createIntentWorkflow(
             stageInstanceId,
             kind: spec.kind,
           });
+          // The member who started the run hears that it needs them (or that a stage failed and is held).
+          await tellStarter(
+            spec.kind === "stage-failed" ? "stage-failed" : "needs-you",
+            pauseNotice(spec.kind, stageInstanceId.startsWith(`${runId}:`) ? stageInstanceId.slice(runId.length + 1) : null),
+            spec.gateId,
+          );
           return { gateId: spec.gateId };
         });
         const answered = await step.waitFor(names.wait, {
@@ -1723,6 +1751,7 @@ export function createIntentWorkflow(
           gateId: GATE_ID,
           stageInstanceId,
         });
+        await tellStarter("needs-you", pauseNotice("human-gate", null), GATE_ID);
         return { seq: event.seq, stageInstanceId };
       });
 
@@ -1767,6 +1796,7 @@ export function createIntentWorkflow(
         await execution.setStatus(runId, "SUCCEEDED");
         await execution.appendEvent(runId, "gate-answered", { gateId: GATE_ID });
         await execution.appendEvent(runId, "workflow-completed", { stages: plan.stages.length });
+        await tellStarter("run-finished", "Your run finished", "finished");
         const event = await session.emitEvent(input.sessionId, "user", { text });
         return {
           sessionId: input.sessionId,

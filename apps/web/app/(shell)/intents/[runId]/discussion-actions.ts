@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache"
 import {
   anchorKinds,
+  discussionRecipients,
   mentionsIn,
   threadAnchorSchema,
   threadTitle,
@@ -10,6 +11,7 @@ import {
 } from "@caidlc/core"
 import { AccessDenied, authorize } from "@/lib/auth"
 import { discussions, mentionables } from "@/lib/discussions"
+import { notifications } from "@/lib/notifications"
 import { sessionHeader } from "@/lib/session"
 
 export type DiscussionState = {
@@ -56,6 +58,7 @@ export async function openThreadAction(
     const body = String(form.get("body") ?? "").trim()
     if (!body) return { error: "Write the first message." }
     const members = await mentionables(spaceId)
+    const mentions = mentionsIn(body, members)
     const thread = await (
       await discussions()
     ).open({
@@ -65,8 +68,9 @@ export async function openThreadAction(
       title: threadTitle(String(form.get("title") ?? ""), body),
       author: { id: person.id, name: displayName(person) },
       body,
-      mentions: mentionsIn(body, members),
+      mentions,
     })
+    await tell({ spaceId, runId, threadId: thread.id, threadTitle: thread.title, author: person.id, authorName: displayName(person), body, mentions, participants: [], key: `thread:${thread.id}` })
     revalidatePath(`/intents/${runId}`)
     return { done: "opened", threadId: thread.id }
   } catch (error) {
@@ -88,12 +92,15 @@ export async function postMessageAction(
     if (!thread || thread.executionId !== runId)
       return { error: "This thread does not exist." }
     const body = String(form.get("body") ?? "")
-    await store.post({
+    const mentions = mentionsIn(body, await mentionables(spaceId))
+    const participants = (await store.messages(threadId)).map((message) => message.authorId)
+    const message = await store.post({
       threadId,
       author: { id: person.id, name: displayName(person) },
       body,
-      mentions: mentionsIn(body, await mentionables(spaceId)),
+      mentions,
     })
+    await tell({ spaceId, runId, threadId, threadTitle: thread.title, author: person.id, authorName: displayName(person), body, mentions, participants, key: `message:${message.id}` })
     revalidatePath(`/intents/${runId}`)
     return { done: "posted" }
   } catch (error) {
@@ -162,5 +169,41 @@ export async function markReadAction(
     await store.markRead(threadId, person.id)
   } catch {
     // Reading is best effort; the next open marks it again.
+  }
+}
+
+/** Mentioned members, then earlier participants, hear about a message; never its author. Best effort. */
+async function tell(input: {
+  spaceId: string
+  runId: string
+  threadId: string
+  threadTitle: string
+  author: string
+  authorName: string
+  body: string
+  mentions: readonly string[]
+  participants: readonly string[]
+  key: string
+}): Promise<void> {
+  try {
+    const store = await notifications()
+    const line = input.body.trim().split(/\r?\n/)[0] ?? ""
+    for (const recipient of discussionRecipients({ author: input.author, mentions: input.mentions, participants: input.participants })) {
+      await store.notify({
+        personId: recipient.personId,
+        spaceId: input.spaceId,
+        runId: input.runId,
+        kind: recipient.kind,
+        title:
+          recipient.kind === "mention"
+            ? `${input.authorName} mentioned you in "${input.threadTitle}"`
+            : `${input.authorName} replied in "${input.threadTitle}"`,
+        body: line.length > 160 ? `${line.slice(0, 157)}…` : line,
+        href: `/intents/${input.runId}?tab=discussion&thread=${input.threadId}`,
+        key: input.key,
+      })
+    }
+  } catch {
+    // A message is sent even when a notification cannot be written.
   }
 }

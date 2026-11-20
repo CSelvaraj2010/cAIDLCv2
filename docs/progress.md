@@ -42,6 +42,8 @@ Slice 19 added `CAIDLC_SECRET_KEY` to the root `.env` (generated, gitignored); t
 
 Slice 19b reshaped the session view at the user's request (no engine change). The CLI's `start` now also accepts `--scope <id>` and refuses intent text that starts with `--`: a Milestone 1 run had been started with the text "--scope" because the flag was not understood.
 
+Slice 20 added notifications (no engine version change: the notice is sent inside steps that already exist and is keyed `<runId>:<gate>` so a replayed step never repeats it). The web app and the worker both create the `notifications` table on first use. Only runs started from the web app carry `startedBy`, so CLI runs notify no one. Email and chat delivery are not built.
+
 The reassessment found that a stage cannot yet do real work on a repository. The `claude` command is the loop in `packages/sandbox/docker/image/harness.mjs`: at most 8 turns, 2,048 output tokens a turn, and the first 4,000 characters of the stage body. It is not Claude Code. The workspace holds only `stage.md`, with no repository checkout. The stage image installs the Anthropic SDK, an MCP client, and undici, so `codex exec` and `opencode run` have no binary to run. That was confirmed on 2026-11-16 in a `caidlc-stage:local` container with no network: `codex`, `opencode`, `claude`, and `git` are not found, and both commands exit 127. The Landed lines in `docs/features.md` now say so. Slice 2a replaced that loop with the real CLIs, an assembled prompt, streamed output, and token and cost capture. The repository checkout is slice 2b.
 
 A slice that changes a workflow step ships with a version guard. Do not resume a run that parked before it.

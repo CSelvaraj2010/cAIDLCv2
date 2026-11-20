@@ -27,6 +27,7 @@ const titles: Record<string, string> = {
   platform: "Platform",
   workflows: "Workflows",
   new: "New intent",
+  notifications: "Notifications",
 }
 
 /** sidebar-07's inset header: the collapse toggle, then where you are, tenant or platform. */
