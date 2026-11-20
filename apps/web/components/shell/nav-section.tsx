@@ -20,6 +20,7 @@ import {
 } from "@workspace/ui/components/sidebar"
 import { cn } from "@workspace/ui/lib/utils"
 import {
+  BellIcon,
   ChevronRightIcon,
   GitPullRequestIcon,
   InboxIcon,
@@ -33,6 +34,7 @@ import {
 /** Icons by name, so the server layout can pass plain data to this client component. */
 const icons = {
   overview: LayoutDashboardIcon,
+  notifications: BellIcon,
   work: SquareKanbanIcon,
   review: GitPullRequestIcon,
   intake: InboxIcon,
@@ -46,6 +48,8 @@ export type NavItem = {
   href: string
   icon: keyof typeof icons
   badge?: number
+  /** Amber means waiting on you (the default); brand is for unread news. */
+  badgeTone?: "gate" | "brand"
   items?: { title: string; href: string; disabled?: boolean }[]
 }
 
@@ -74,7 +78,11 @@ export function NavSection({ label, items, tone }: { label?: string; items: NavI
                   <Icon />
                   <span>{item.title}</span>
                 </SidebarMenuButton>
-                {item.badge ? <SidebarMenuBadge className="bg-gate font-semibold text-gate-foreground">{item.badge}</SidebarMenuBadge> : null}
+                {item.badge ? (
+                  <SidebarMenuBadge className={item.badgeTone === "brand" ? "bg-brand font-semibold text-white" : "bg-gate font-semibold text-gate-foreground"}>
+                    {item.badge}
+                  </SidebarMenuBadge>
+                ) : null}
               </SidebarMenuItem>
             )
           }

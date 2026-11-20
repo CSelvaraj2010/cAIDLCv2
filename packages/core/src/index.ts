@@ -436,3 +436,5 @@ export {
   secretKey,
 } from "./credential.js";
 export type { CredentialKind, CredentialLevel, CredentialListing, CredentialStore } from "./credential.js";
+export { discussionRecipients, notificationKinds, notificationSchema, pauseNotice } from "./notification.js";
+export type { Notification, NotificationInput, NotificationKind, NotificationStore } from "./notification.js";

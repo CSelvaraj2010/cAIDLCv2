@@ -8,7 +8,7 @@
   },
   "scripts": {
     "check-types": "tsc --noEmit",
-    "test": "tsx --test src/event.test.ts src/plan.test.ts src/sandbox.test.ts src/space.test.ts src/codekb.test.ts src/knowledge.test.ts src/memory.test.ts src/sensor.test.ts src/learning.test.ts src/delivery.test.ts src/local-pr.test.ts src/pause.test.ts src/catalog-view.test.ts src/lane.test.ts src/wait.test.ts src/metric.test.ts src/stage-cli.test.ts src/stage-prompt.test.ts src/engine-git.test.ts src/audit.test.ts src/scope-token.test.ts src/gate-decision.test.ts src/review.test.ts src/phase-check.test.ts src/question.test.ts src/write-sensor.test.ts src/draft.test.ts src/discussion.test.ts src/credential.test.ts"
+    "test": "tsx --test src/event.test.ts src/plan.test.ts src/sandbox.test.ts src/space.test.ts src/codekb.test.ts src/knowledge.test.ts src/memory.test.ts src/sensor.test.ts src/learning.test.ts src/delivery.test.ts src/local-pr.test.ts src/pause.test.ts src/catalog-view.test.ts src/lane.test.ts src/wait.test.ts src/metric.test.ts src/stage-cli.test.ts src/stage-prompt.test.ts src/engine-git.test.ts src/audit.test.ts src/scope-token.test.ts src/gate-decision.test.ts src/review.test.ts src/phase-check.test.ts src/question.test.ts src/write-sensor.test.ts src/draft.test.ts src/discussion.test.ts src/credential.test.ts src/notification.test.ts"
   },
   "dependencies": {
     "zod": "^4.6.7"

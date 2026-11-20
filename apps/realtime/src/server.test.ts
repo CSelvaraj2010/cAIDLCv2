@@ -278,3 +278,29 @@ test("credentials resolve personal, then space; values are sealed at rest and ne
     await pool.end();
   }
 });
+
+test("notifications: one per key and person, unread counts, and only their own person reads one", { skip: !databaseUrl() }, async () => {
+  const pool = new Pool({ connectionString: databaseUrl() as string, max: 2 });
+  const { PostgresNotifications } = await import("@caidlc/space");
+  const store = new PostgresNotifications(pool);
+  await store.migrate();
+  const person = "test-person-slice20";
+  try {
+    const base = { personId: person, spaceId: null, runId: "run_t20", kind: "needs-you" as const, title: "Your run is waiting", href: "/intents/run_t20" };
+    await store.notify({ ...base, key: "run_t20:approve:a" });
+    await store.notify({ ...base, key: "run_t20:approve:a" });
+    await store.notify({ ...base, kind: "run-finished", title: "Your run finished", key: "run_t20:finished" });
+    assert.equal(await store.unread(person), 2);
+    const [latest] = await store.list(person);
+    assert.equal(latest?.title, "Your run finished");
+    assert.equal(await store.markRead("someone-else", latest?.id ?? ""), undefined);
+    assert.equal(await store.unread(person), 2);
+    assert.equal((await store.markRead(person, latest?.id ?? ""))?.href, "/intents/run_t20");
+    assert.equal(await store.unread(person), 1);
+    await store.markAllRead(person);
+    assert.equal(await store.unread(person), 0);
+  } finally {
+    await pool.query("delete from notifications where person_id = $1", [person]);
+    await pool.end();
+  }
+});

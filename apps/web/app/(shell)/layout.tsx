@@ -4,6 +4,7 @@ import { ShellHeader } from "@/components/shell/shell-header"
 import { authMode } from "@/lib/auth"
 import { shellContext } from "@/lib/current-space"
 import { needsAttention } from "@/lib/runs"
+import { notifications } from "@/lib/notifications"
 
 export const dynamic = "force-dynamic"
 
@@ -11,6 +12,9 @@ export const dynamic = "force-dynamic"
 export default async function ShellLayout({ children }: { children: React.ReactNode }) {
   const { person, spaces, space } = await shellContext()
   const attention = await needsAttention(spaces)
+  // Work counts what waits in the space being shown; Notifications counts what happened to this person.
+  const workAttention = attention.gates.filter((item) => item.spaceId === space?.id).length
+  const unreadNotifications = await (await notifications()).unread(person.id).catch(() => 0)
   return (
     <SidebarProvider>
       <AppSidebar
@@ -18,6 +22,8 @@ export default async function ShellLayout({ children }: { children: React.ReactN
         currentSpaceId={space?.id}
         person={{ email: person.email, name: person.name, platformAdmin: person.platformAdmin }}
         attention={attention.gates.length + attention.failed.length}
+        workAttention={workAttention}
+        unreadNotifications={unreadNotifications}
         canSignOut={authMode() === "workos"}
       />
       <SidebarInset className="min-w-0">
