@@ -172,6 +172,11 @@ export {
   deploymentEnvironmentSchema,
   deploymentEnvironmentsSchema,
   environmentLines,
+  boardAutomationSchema,
+  boardToggleSchema,
+  boardToggles,
+  defaultBoardAutomation,
+  parseBoardAutomation,
 } from "./space.js";
 export type {
   CliId,
@@ -182,6 +187,9 @@ export type {
   SpaceCreate,
   SpaceStore,
   DeploymentEnvironment,
+  BoardAutomation,
+  BoardToggle,
+  BoardToggleId,
 } from "./space.js";
 export {
   appendPracticeLine,

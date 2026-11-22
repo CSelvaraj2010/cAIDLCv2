@@ -30,6 +30,7 @@ export const upstreamEvents = {
     "QUESTION_ANSWERED",
     "SUMMARY_CONFIRMATION_RECORDED",
     "PLAN_APPROVAL_RECORDED",
+    "PLAN_APPROVAL_SKIPPED",
   ],
   Artifact: ["ARTIFACT_CREATED"],
   Documents: ["DOCUMENT_UPDATED"],
@@ -112,6 +113,8 @@ export function upstreamEvent(type: string, payload: unknown): UpstreamEvent | n
       if (field(payload, "decision") === "request-changes") return named("GATE_REJECTED");
       return named("GATE_APPROVED");
     }
+    case "plan-approval-skipped":
+      return named("PLAN_APPROVAL_SKIPPED");
     case "review-requested":
       return named("REVIEW_REQUESTED");
     case "review-completed":

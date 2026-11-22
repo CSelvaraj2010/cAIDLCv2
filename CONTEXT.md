@@ -59,7 +59,7 @@ A thread a member opens on an intent, an artifact, or a question. It can be reso
 _Avoid_: Stage diary, session, comment
 
 **Runtime settings**:
-The CLI, model, park release, parallelism, and pull-request strategy a space holds for runs that open after a change.
+The CLI, model, park release, parallelism, and pull-request strategy a space holds for runs that open after a change, with the Work board's Auto-start runs and Auto-approve plans toggles and the default scope an auto-started intent runs (ADR 0007). Both toggles are off by default, and only an Owner or Admin changes them.
 _Avoid_: Model credential, sandbox policy
 
 **Settings snapshot**:

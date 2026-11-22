@@ -83,6 +83,7 @@ export type StartRequest = {
   draftId?: string
   /** The member starting it: their personal keys come first. */
   startedBy?: string
+  autoStarted?: boolean
 }
 
 /** Starts a composed intent's run. */

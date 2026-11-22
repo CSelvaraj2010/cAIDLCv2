@@ -16,6 +16,43 @@ export const prStrategySchema = z.enum(prStrategies);
 
 export type PrStrategy = z.infer<typeof prStrategySchema>;
 
+/** One Work board toggle (ADR 0007): whether it is on, and the Owner or Admin who last set it. */
+export const boardToggleSchema = z.object({
+  on: z.boolean(),
+  setBy: z.object({ id: z.string().min(1).max(200), name: z.string().min(1).max(200) }).nullable(),
+});
+
+export type BoardToggle = z.infer<typeof boardToggleSchema>;
+
+export const boardToggles = ["autoStart", "autoApprovePlans"] as const;
+
+export type BoardToggleId = (typeof boardToggles)[number];
+
+/**
+ * Work board automation (ADR 0007, slice 20b). Both toggles are off by default. Auto-start starts a new
+ * intent with the space's default scope; auto-approve answers the plan approval gate and nothing else.
+ */
+export const boardAutomationSchema = z.object({
+  autoStart: boardToggleSchema,
+  autoApprovePlans: boardToggleSchema,
+  /** The scope an auto-started intent runs. Auto-start cannot be on without one. */
+  defaultScopeId: z.string().min(1).max(100).nullable(),
+});
+
+export type BoardAutomation = z.infer<typeof boardAutomationSchema>;
+
+export const defaultBoardAutomation: BoardAutomation = {
+  autoStart: { on: false, setBy: null },
+  autoApprovePlans: { on: false, setBy: null },
+  defaultScopeId: null,
+};
+
+/** Reads a stored automation value; anything missing or malformed is the off default. */
+export function parseBoardAutomation(value: unknown): BoardAutomation {
+  const parsed = boardAutomationSchema.safeParse(value);
+  return parsed.success ? parsed.data : defaultBoardAutomation;
+}
+
 /** The runtime choices a space holds for runs that open after a change. */
 export const runtimeSettingsSchema = z.object({
   cli: cliIdSchema,
@@ -23,6 +60,8 @@ export const runtimeSettingsSchema = z.object({
   parkReleaseSeconds: z.number().int().min(0).max(2_147_483_647),
   parallelism: z.number().int().min(1).max(32),
   prStrategy: prStrategySchema,
+  /** Copied into each run's settings snapshot when it opens; a later change leaves the run as it was. */
+  automation: boardAutomationSchema.default(defaultBoardAutomation),
 });
 
 export type RuntimeSettings = z.infer<typeof runtimeSettingsSchema>;
@@ -37,6 +76,7 @@ export const defaultRuntimeSettings = {
   parkReleaseSeconds: 300,
   parallelism: 1,
   prStrategy: "intent-pr",
+  automation: defaultBoardAutomation,
 } as const satisfies RuntimeSettings;
 
 /** A model id safe to pass into the stage command. The harness accepts the same pattern. */

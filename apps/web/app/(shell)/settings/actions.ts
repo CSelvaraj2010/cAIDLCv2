@@ -7,8 +7,11 @@ import {
   deploymentEnvironmentSchema,
   deploymentEnvironmentsSchema,
   runtimeSettingsSchema,
+  boardToggles,
+  type BoardToggleId,
 } from "@caidlc/core"
 import { AccessDenied, authorize } from "@/lib/auth"
+import { composeCatalog } from "@/lib/drafts"
 import { credentialStore, spaceStore } from "@/lib/settings"
 import { bindRepository, WorkerUnavailable } from "@/lib/worker"
 
@@ -209,5 +212,72 @@ export async function bindRepositoryAction(
     return saved("/settings/source-control")
   } catch (error) {
     return failed(error, "The repository was not bound.")
+  }
+}
+
+function personName(person: { name: string | null; email: string }): string {
+  return person.name ?? person.email.split("@")[0] ?? "member"
+}
+
+/**
+ * Turns one Work board toggle on or off (ADR 0007). Owner or Admin only. The toggle records who set it,
+ * and runs that open afterwards copy it; runs already open keep what they copied.
+ */
+export async function setBoardToggleAction(
+  spaceId: string,
+  toggle: BoardToggleId,
+  on: boolean
+): Promise<SettingsState> {
+  try {
+    if (!(boardToggles as readonly string[]).includes(toggle)) return { error: "Unknown toggle." }
+    const { person } = await authorize(spaceId, "edit-settings")
+    const store = await spaceStore()
+    const current = await store.get(spaceId)
+    if (!current) return { error: "This space does not exist." }
+    const automation = current.settings.automation
+    if (toggle === "autoStart" && on && !automation.defaultScopeId) {
+      return { error: "Pick a default scope in Space settings > General before turning on Auto-start." }
+    }
+    await store.saveSettings(spaceId, {
+      ...current.settings,
+      automation: { ...automation, [toggle]: { on, setBy: { id: person.id, name: personName(person) } } },
+    })
+    revalidatePath("/work")
+    return saved("/settings/general")
+  } catch (error) {
+    return failed(error, "The toggle did not change.")
+  }
+}
+
+/** The scope an auto-started intent runs. Clearing it turns Auto-start off, since it cannot run without one. */
+export async function saveDefaultScopeAction(
+  spaceId: string,
+  _previous: SettingsState,
+  form: FormData
+): Promise<SettingsState> {
+  try {
+    const { person } = await authorize(spaceId, "edit-settings")
+    const store = await spaceStore()
+    const current = await store.get(spaceId)
+    if (!current) return { error: "This space does not exist." }
+    const scopeId = String(form.get("defaultScopeId") ?? "").trim()
+    if (scopeId && !(await composeCatalog()).scopes.some((scope) => scope.id === scopeId)) {
+      return { error: `Scope ${scopeId} is not in the catalog.` }
+    }
+    const automation = current.settings.automation
+    await store.saveSettings(spaceId, {
+      ...current.settings,
+      automation: {
+        ...automation,
+        defaultScopeId: scopeId || null,
+        ...(scopeId || !automation.autoStart.on
+          ? {}
+          : { autoStart: { on: false, setBy: { id: person.id, name: personName(person) } } }),
+      },
+    })
+    revalidatePath("/work")
+    return saved("/settings/general")
+  } catch (error) {
+    return failed(error, "The default scope was not saved.")
   }
 }

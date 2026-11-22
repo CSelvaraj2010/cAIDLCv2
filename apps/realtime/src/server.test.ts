@@ -304,3 +304,50 @@ test("notifications: one per key and person, unread counts, and only their own p
     await pool.end();
   }
 });
+
+test("board automation: a space stores its toggles, and a run keeps the copy it opened with", { skip: !databaseUrl() }, async () => {
+  const pool = new Pool({ connectionString: databaseUrl() as string, max: 2 });
+  const { PostgresExecution } = await import("@caidlc/execution");
+  const { PostgresSpace } = await import("@caidlc/space");
+  const executions = new PostgresExecution(pool);
+  const spaces = new PostgresSpace(pool);
+  await executions.migrate();
+  await spaces.migrate();
+  const sample = await pool.query<{ intent_id: string; workflow_owner: string; workflow_id: string; workflow_version: number }>(
+    "select intent_id, workflow_owner, workflow_id, workflow_version from executions order by started_at desc limit 1",
+  );
+  const source = sample.rows[0];
+  const space = await spaces.create({ name: `slice20b-${Date.now()}` });
+  const runId = `run_slice20b_${Date.now()}`;
+  try {
+    assert.equal(space.settings.automation.autoApprovePlans.on, false);
+    const setBy = { id: "owner-1", name: "Owner" };
+    const on = await spaces.saveSettings(space.id, {
+      ...space.settings,
+      automation: { autoStart: { on: true, setBy }, autoApprovePlans: { on: true, setBy }, defaultScopeId: "bugfix" },
+    });
+    assert.deepEqual((await spaces.get(space.id))?.settings.automation, on.settings.automation);
+    if (source) {
+      const header = await executions.open({
+        executionId: runId,
+        intentId: source.intent_id,
+        workflow: { owner: source.workflow_owner as "SYSTEM", workflowId: source.workflow_id, version: Number(source.workflow_version) },
+        scopeId: "bugfix",
+        spaceId: space.id,
+        settings: on.settings,
+      });
+      assert.equal(header.settings?.automation.autoApprovePlans.on, true);
+      // Turning the toggle off on the space leaves the open run's copy as it was.
+      await spaces.saveSettings(space.id, {
+        ...on.settings,
+        automation: { ...on.settings.automation, autoApprovePlans: { on: false, setBy } },
+      });
+      assert.equal((await executions.get(runId))?.settings?.automation.autoApprovePlans.on, true);
+      assert.equal((await spaces.get(space.id))?.settings.automation.autoApprovePlans.on, false);
+    }
+  } finally {
+    await pool.query("delete from executions where id = $1", [runId]);
+    await pool.query("delete from spaces where id = $1", [space.id]);
+    await pool.end();
+  }
+});

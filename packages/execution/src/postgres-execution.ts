@@ -7,6 +7,7 @@ import {
   executionStatusSchema,
   gateStateSchema,
   runtimeSettingsSchema,
+  parseBoardAutomation,
   constructionLaneSchema,
   executionMetricSchema,
   integrationWaitSchema,
@@ -55,10 +56,11 @@ type HeaderRow = {
   park_release_seconds: number | string | null;
   parallelism: number | string | null;
   pr_strategy: string | null;
+  automation: unknown;
 };
 
 const HEADER_COLUMNS = `id, intent_id, status, workflow_owner, workflow_id, workflow_version, scope_id,
-            space_id, cli, model, park_release_seconds, parallelism, pr_strategy`;
+            space_id, cli, model, park_release_seconds, parallelism, pr_strategy, automation`;
 
 type StageRow = {
   execution_id: string;
@@ -140,8 +142,8 @@ export class PostgresExecution implements ExecutionStore {
       await client.query(
         `insert into executions (
            id, intent_id, status, workflow_owner, workflow_id, workflow_version, scope_id,
-           space_id, cli, model, park_release_seconds, parallelism, pr_strategy
-         ) values ($1, $2, 'RUNNING', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+           space_id, cli, model, park_release_seconds, parallelism, pr_strategy, automation
+         ) values ($1, $2, 'RUNNING', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb)
          on conflict (id) do nothing`,
         [
           parsed.executionId,
@@ -156,6 +158,7 @@ export class PostgresExecution implements ExecutionStore {
           parsed.settings.parkReleaseSeconds,
           parsed.settings.parallelism,
           parsed.settings.prStrategy,
+          JSON.stringify(parsed.settings.automation),
         ],
       );
       const header = await readHeader(client, parsed.executionId);
@@ -797,6 +800,7 @@ function toSettings(row: HeaderRow): RuntimeSettings | null {
     parkReleaseSeconds: Number(row.park_release_seconds),
     parallelism: Number(row.parallelism),
     prStrategy: row.pr_strategy,
+    automation: parseBoardAutomation(row.automation),
   });
 }
 
@@ -808,7 +812,8 @@ function sameSnapshot(header: ExecutionHeader, parsed: ExecutionOpen): boolean {
     header.settings.model === parsed.settings.model &&
     header.settings.parkReleaseSeconds === parsed.settings.parkReleaseSeconds &&
     header.settings.parallelism === parsed.settings.parallelism &&
-    header.settings.prStrategy === parsed.settings.prStrategy
+    header.settings.prStrategy === parsed.settings.prStrategy &&
+    JSON.stringify(header.settings.automation) === JSON.stringify(parsed.settings.automation)
   );
 }
 

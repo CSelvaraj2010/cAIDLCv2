@@ -34,6 +34,8 @@ export const intentInputSchema = z.object({
   draftId: z.string().uuid().optional(),
   /** The member who started the run: their personal credentials come first (slice 19). Never a key. */
   startedBy: z.string().min(1).max(200).optional(),
+  /** Started by the space's Auto-start toggle with its default scope, not from Compose (slice 20b). */
+  autoStarted: z.boolean().optional(),
 });
 
 export type IntentInput = z.infer<typeof intentInputSchema>;

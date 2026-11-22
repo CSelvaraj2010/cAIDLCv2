@@ -253,6 +253,11 @@ export async function itemsOf(runId: string): Promise<{ type: string; title: str
 }
 
 function eventDetail(type: string, payload: Record<string, unknown>): string {
+  if (type === "plan-approval-skipped") {
+    const setBy = payload.setBy as { name?: string } | null | undefined
+    return setBy?.name ? `plan approved by Auto-approve plans (set by ${setBy.name})` : "plan approved by Auto-approve plans"
+  }
+  if (type === "auto-started") return "started by Auto-start runs"
   if (payload.stageId) return String(payload.stageId)
   if (payload.phase) return String(payload.phase)
   if (payload.gateId) return gateLabel(String(payload.gateId)).kind
