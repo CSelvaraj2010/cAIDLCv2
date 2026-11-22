@@ -14,6 +14,8 @@ import {
 import { AccessDenied, authorize } from "@/lib/auth"
 import { shellContext } from "@/lib/current-space"
 import { composeCatalog, drafts } from "@/lib/drafts"
+import { sessionHeader } from "@/lib/session"
+import { spaceStore } from "@/lib/settings"
 import { startRun, suggestCompose, WorkerUnavailable, type ComposeSuggestion } from "@/lib/worker"
 
 export type DraftActionState = { error?: string; saved?: string; suggestion?: ComposeSuggestion }
@@ -127,4 +129,43 @@ export async function discardDraftAction(draftId: string): Promise<DraftActionSt
   }
   revalidatePath("/work")
   redirect("/work")
+}
+
+/**
+ * New intent while the space's Auto-start is on (ADR 0007): the run starts as soon as it is created, with the
+ * space's default scope, CLI and the scope's own depth and test strategy. There is no Draft card to wait on.
+ */
+export async function autoStartAction(_previous: DraftActionState, form: FormData): Promise<DraftActionState> {
+  let runId: string
+  try {
+    const { space } = await shellContext()
+    if (!space) return { error: "You are not a member of any space yet." }
+    const { person } = await authorize(space.id, "start-intent")
+    const current = await (await spaceStore()).get(space.id)
+    const automation = current?.settings.automation
+    if (!automation?.autoStart.on || !automation.defaultScopeId) {
+      return { error: "Auto-start is off in this space. Use New intent to compose a draft." }
+    }
+    const text = String(form.get("text") ?? "").trim().slice(0, 20_000)
+    if (!text) return { error: "Describe the intent first." }
+    const started = await startRun({
+      text,
+      scopeId: automation.defaultScopeId,
+      spaceId: space.id,
+      startedBy: person.id,
+      autoStarted: true,
+    })
+    runId = started.runId
+    // The worker opens the run's record a moment after it accepts the start; going there first shows a 404.
+    for (let tries = 0; tries < 40 && !(await sessionHeader(runId)); tries++) {
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    }
+  } catch (error) {
+    if (error instanceof AccessDenied) return { error: "Your role in this space cannot start intents." }
+    if (error instanceof WorkerUnavailable) return { error: error.message }
+    return { error: error instanceof Error ? error.message : "The run did not start." }
+  }
+  revalidatePath("/work")
+  revalidatePath("/")
+  redirect(`/intents/${runId}`)
 }

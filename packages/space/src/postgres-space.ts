@@ -5,6 +5,7 @@ import {
   repositoryBindingSchema,
   type RepositoryBinding,
   runtimeSettingsSchema,
+  parseBoardAutomation,
   spaceCreateSchema,
   spaceSchema,
   type RuntimeSettings,
@@ -25,9 +26,10 @@ type SpaceRow = {
   park_release_seconds: number | string;
   parallelism: number | string;
   pr_strategy: string;
+  automation: unknown;
 };
 
-const SPACE_COLUMNS = `id, name, cli, model, park_release_seconds, parallelism, pr_strategy`;
+const SPACE_COLUMNS = `id, name, cli, model, park_release_seconds, parallelism, pr_strategy, automation`;
 
 export class PostgresSpace implements SpaceStore {
   constructor(private readonly pool: Pool) {}
@@ -39,6 +41,8 @@ export class PostgresSpace implements SpaceStore {
       alter table spaces add column if not exists description text not null default '';
       alter table spaces add column if not exists environments jsonb not null default '[]'::jsonb;
     `);
+    // Slice 20b: the Work board toggles and the default scope (ADR 0007).
+    await this.pool.query(`alter table spaces add column if not exists automation jsonb`);
   }
 
   /** Name and description, for Space settings > General. */
@@ -117,10 +121,11 @@ export class PostgresSpace implements SpaceStore {
            park_release_seconds = $4,
            parallelism = $5,
            pr_strategy = $6,
+           automation = $7::jsonb,
            updated_at = now()
        where id = $1
        returning ${SPACE_COLUMNS}`,
-      [parsedId, parsed.cli, parsed.model, parsed.parkReleaseSeconds, parsed.parallelism, parsed.prStrategy],
+      [parsedId, parsed.cli, parsed.model, parsed.parkReleaseSeconds, parsed.parallelism, parsed.prStrategy, JSON.stringify(parsed.automation)],
     );
     const row = updated.rows[0];
     if (!row) {
@@ -193,6 +198,7 @@ function toSpace(row: SpaceRow): Space {
       parkReleaseSeconds: Number(row.park_release_seconds),
       parallelism: Number(row.parallelism),
       prStrategy: row.pr_strategy,
+      automation: parseBoardAutomation(row.automation),
     },
   });
 }

@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   assertHonoredSettings,
+  defaultBoardAutomation,
   defaultRuntimeSettings,
+  parseBoardAutomation,
   executionHeaderSchema,
   executionOpenSchema,
   runtimeSettingsSchema,
@@ -116,4 +118,22 @@ test("a header opened before the snapshot has no space", () => {
     executionHeaderSchema.safeParse({ ...header, spaceId: null, settings: defaultRuntimeSettings }).success,
     false,
   );
+});
+
+test("Work board automation is off by default and survives snapshots that predate it (ADR 0007)", () => {
+  const { automation: _automation, ...older } = defaultRuntimeSettings;
+  const settings = runtimeSettingsSchema.parse(older);
+  assert.deepEqual(settings.automation, defaultBoardAutomation);
+  assert.equal(settings.automation.autoStart.on, false);
+  assert.equal(settings.automation.autoApprovePlans.on, false);
+  assert.equal(settings.automation.defaultScopeId, null);
+  assert.deepEqual(parseBoardAutomation(null), defaultBoardAutomation);
+  assert.deepEqual(parseBoardAutomation({ autoStart: { on: "yes" } }), defaultBoardAutomation);
+  const on = {
+    autoStart: { on: true, setBy: { id: "p1", name: "Ada" } },
+    autoApprovePlans: { on: true, setBy: { id: "p1", name: "Ada" } },
+    defaultScopeId: "bugfix",
+  };
+  assert.deepEqual(parseBoardAutomation(on), on);
+  assert.deepEqual(runtimeSettingsSchema.parse({ ...defaultRuntimeSettings, automation: on }).automation, on);
 });

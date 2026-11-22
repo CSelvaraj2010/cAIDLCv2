@@ -17,6 +17,9 @@ import { createDraftAction } from "@/app/(shell)/intents/new/actions"
 import { drafts as draftStore } from "@/lib/drafts"
 import { roleOn } from "@/lib/auth"
 import { roleAllows, type Draft } from "@caidlc/core"
+import { spaceStore } from "@/lib/settings"
+import { BoardToggles } from "@/components/work/board-toggles"
+import { AutoStartForm } from "@/components/work/auto-start-form"
 
 export const dynamic = "force-dynamic"
 
@@ -38,6 +41,9 @@ export default async function WorkPage({ searchParams }: { searchParams: Promise
   const cards = await intentsOf(space.id, q)
   const role = await roleOn(person, space.id)
   const canStart = role ? roleAllows(role, "start-intent") : false
+  const canEdit = role ? roleAllows(role, "edit-settings") : false
+  const automation = (await (await spaceStore()).get(space.id))?.settings.automation
+  const autoStartScope = automation?.autoStart.on ? automation.defaultScopeId : null
   const allDrafts = await (await draftStore()).list(space.id)
   const needle = q.toLowerCase()
   const drafts = needle ? allDrafts.filter((draft) => draft.text.toLowerCase().includes(needle)) : allDrafts
@@ -53,7 +59,9 @@ export default async function WorkPage({ searchParams }: { searchParams: Promise
         <h1 className="text-xl font-semibold">Work</h1>
         <span className="text-sm text-muted-foreground">{space.name}</span>
         <div className="ml-auto flex items-center gap-2 text-sm">
-          {canStart ? (
+          {canStart && autoStartScope ? (
+            <AutoStartForm scopeId={autoStartScope} composeAction={createDraftAction} />
+          ) : canStart ? (
             <form action={createDraftAction}>
               <Button type="submit" size="sm">
                 + New intent
@@ -79,6 +87,16 @@ export default async function WorkPage({ searchParams }: { searchParams: Promise
             />
           </form>
         </div>
+        {automation ? (
+          <div className="basis-full">
+            <BoardToggles
+              spaceId={space.id}
+              canEdit={canEdit}
+              autoStart={automation.autoStart}
+              autoApprovePlans={automation.autoApprovePlans}
+            />
+          </div>
+        ) : null}
       </header>
       {cards.length === 0 && drafts.length === 0 ? (
         <p className="rounded-md border border-dashed p-6 text-sm text-muted-foreground">

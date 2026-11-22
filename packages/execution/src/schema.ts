@@ -27,6 +27,7 @@ alter table executions add column if not exists model text;
 alter table executions add column if not exists park_release_seconds integer;
 alter table executions add column if not exists parallelism integer;
 alter table executions add column if not exists pr_strategy text;
+alter table executions add column if not exists automation jsonb;
 
 alter table executions drop constraint if exists executions_snapshot_complete;
 alter table executions add constraint executions_snapshot_complete check (

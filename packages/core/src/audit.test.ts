@@ -37,6 +37,8 @@ test("stored events map to upstream names and categories", () => {
     ["park-released", {}, "WORKFLOW_PARKED"],
     ["stage-usage", {}, null],
     ["run-cancelled", {}, null],
+    ["plan-approval-skipped", { gateId: "plan-approval", toggle: "auto-approve-plans" }, "PLAN_APPROVAL_SKIPPED"],
+    ["auto-started", { toggle: "auto-start" }, null],
   ];
   for (const [type, payload, name] of cases) {
     assert.equal(upstreamEvent(type, payload)?.name ?? null, name, type);

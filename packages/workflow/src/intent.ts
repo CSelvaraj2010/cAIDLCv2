@@ -179,7 +179,18 @@ export function createIntentWorkflow(
           spaceId: header.spaceId,
           settings: header.settings,
         });
-        return { ...header.workflow, scopeId: header.scopeId, seq: event.seq };
+        if (input.autoStarted) {
+          await execution.appendEvent(runId, "auto-started", { toggle: "auto-start", startedBy: input.startedBy ?? null });
+        }
+        // The run's own copy of the toggle (ADR 0007): a later change to the space leaves this run as it was.
+        // Runs pinned before slice 20b cached no value here, so they keep waiting for a person.
+        const autoApprovePlans = header.settings?.automation.autoApprovePlans;
+        return {
+          ...header.workflow,
+          scopeId: header.scopeId,
+          seq: event.seq,
+          autoApprovePlans: autoApprovePlans?.on ? autoApprovePlans : null,
+        };
       });
 
       await step.run("honor-settings", async () => {
@@ -530,7 +541,19 @@ export function createIntentWorkflow(
 
       let planNotes: string | null = null;
       let skipUntil: string | null = null;
-      if (ceremony.planApproval) {
+      const planToggle = (pinned as { autoApprovePlans?: { on: boolean; setBy: { id: string; name: string } | null } | null } | undefined)
+        ?.autoApprovePlans;
+      if (ceremony.planApproval && planToggle?.on) {
+        // Auto-approve plans answers this gate and no other; every later gate still waits for a member.
+        await step.run("auto-approve-plan", async () => {
+          const event = await execution.appendEvent(runId, "plan-approval-skipped", {
+            gateId: "plan-approval",
+            toggle: "auto-approve-plans",
+            setBy: planToggle.setBy,
+          });
+          return { seq: event.seq };
+        });
+      } else if (ceremony.planApproval) {
         const planDecision = await awaitPause(pauseSpec("plan-approval"), `${runId}:plan`, {
           open: "open-plan-approval",
           wait: "plan-approval",
