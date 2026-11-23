@@ -21,8 +21,8 @@ export const credentialKindSchema = z.enum(credentialKinds);
 export const credentialInfo: Record<CredentialKind, { label: string; usedBy: string; fields: readonly string[] }> = {
   anthropic: { label: "Anthropic API key", usedBy: "the claude and opencode CLIs, reviewers, and Compose with AI", fields: [] },
   openai: { label: "OpenAI API key", usedBy: "the codex CLI", fields: [] },
-  github: { label: "GitHub token", usedBy: "hosted pull requests (slice 24)", fields: [] },
-  "azure-devops": { label: "Azure DevOps PAT", usedBy: "hosted pull requests (slice 25)", fields: ["organization"] },
+  github: { label: "GitHub token", usedBy: "cloning, pushing and pull requests on a GitHub repository", fields: [] },
+  "azure-devops": { label: "Azure DevOps PAT", usedBy: "cloning, pushing and pull requests on an Azure DevOps repository", fields: ["organization"] },
   linear: { label: "Linear API key", usedBy: "Intake from Linear (slice 27)", fields: [] },
   jira: { label: "Jira API token", usedBy: "Intake from Jira (slice 27b)", fields: ["site", "email"] },
 };

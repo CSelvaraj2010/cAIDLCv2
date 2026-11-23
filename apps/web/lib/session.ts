@@ -371,6 +371,11 @@ export async function changesOf(runId: string): Promise<Changes | null> {
     const repository = url.replace(/\.git$/, "").replace(/\/+$/, "")
     return { ...empty, compareUrl: `${repository}/compare/${encodeURI(branch.base)}...${encodeURI(branch.branch)}` }
   }
+  if (run.rows[0]?.host === "azure-devops") {
+    const repository = url.replace(/\/+$/, "")
+    const query = new URLSearchParams({ baseVersion: `GB${branch.base}`, targetVersion: `GB${branch.branch}` })
+    return { ...empty, compareUrl: `${repository}/branchCompare?${query.toString()}` }
+  }
   // A bound repository may be bare or a working copy.
   const remote = existsSync(join(url, ".git")) ? join(url, ".git") : url
   const git = async (args: string[]) =>
