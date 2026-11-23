@@ -450,3 +450,17 @@ export {
 export type { CredentialKind, CredentialLevel, CredentialListing, CredentialStore } from "./credential.js";
 export { discussionRecipients, notificationKinds, notificationSchema, pauseNotice } from "./notification.js";
 export type { Notification, NotificationInput, NotificationKind, NotificationStore } from "./notification.js";
+export {
+  RECORD_DIR,
+  aidlcStateFile,
+  auditTrail,
+  crc32,
+  exportManifest,
+  harnessLayouts,
+  harnesses,
+  isHarness,
+  safeRepositoryUrl,
+  safeZipPath,
+  zipStore,
+} from "./workspace-export.js";
+export type { AuditEntry, ExportFile, Harness, HarnessLayout, StateInput, StateStage } from "./workspace-export.js";

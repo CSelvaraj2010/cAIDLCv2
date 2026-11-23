@@ -64,7 +64,7 @@ function shortStage(stageInstanceId: string, runId: string): { stageId: string; 
  * A short line for an event with no curated detail: its scalar fields, with bodies and anything secret-shaped
  * left out, so the audit never repeats what an agent or a person wrote.
  */
-function redactedDetail(type: string, payload: Record<string, unknown>): string {
+export function redactedDetail(type: string, payload: Record<string, unknown>): string {
   const curated = eventDetail(type, payload)
   if (curated) return curated
   return Object.entries(payload)

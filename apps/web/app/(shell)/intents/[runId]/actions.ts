@@ -4,7 +4,8 @@ import { revalidatePath } from "next/cache"
 import { redirect } from "next/navigation"
 import { AccessDenied, authorize } from "@/lib/auth"
 import { sessionHeader } from "@/lib/session"
-import { parseQuestionsFile } from "@caidlc/core"
+import { isHarness, parseQuestionsFile } from "@caidlc/core"
+import { signedExportPath } from "@/lib/export"
 import { answerGate, answerQuestions, cancelRun, openGate, restartRun, WorkerUnavailable, type GateAnswer, type QuestionsAnswer } from "@/lib/worker"
 
 export type GateFormState = { error?: string; answered?: string }
@@ -160,4 +161,26 @@ export async function restartAction(runId: string, _previous: GateFormState, for
   revalidatePath(`/intents/${runId}`)
   revalidatePath("/work")
   redirect(`/intents/${next}`)
+}
+
+export type ExportLinkState = { error?: string; url?: string; expires?: number; harness?: string }
+
+/** A short-lived download link for the run's workspace export (slice 23). Any member who can read the run may export. */
+export async function exportLinkAction(runId: string, _previous: ExportLinkState, form: FormData): Promise<ExportLinkState> {
+  const header = await sessionHeader(runId)
+  if (!header) return { error: "This run no longer exists." }
+  try {
+    await authorize(header.spaceId, "read")
+  } catch (error) {
+    if (error instanceof AccessDenied) return { error: "You are not a member of this run's space." }
+    throw error
+  }
+  const harness = String(form.get("harness") ?? "")
+  if (!isHarness(harness)) return { error: "Pick the CLI to export for." }
+  try {
+    const link = signedExportPath(runId, harness)
+    return { url: link.path, expires: link.expires, harness }
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "The export link could not be made." }
+  }
 }
