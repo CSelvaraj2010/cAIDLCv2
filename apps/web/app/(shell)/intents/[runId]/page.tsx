@@ -27,6 +27,7 @@ import { Prose } from "@/components/session/prose"
 import { QuestionCard } from "@/components/session/question-card"
 import { CancelRun } from "@/components/session/cancel-run"
 import { RestartForm } from "@/components/session/restart-form"
+import { ExportMenu } from "@/components/session/export-menu"
 import { DiscussionPanel } from "@/components/session/discussion-panel"
 import { discussions, mentionables } from "@/lib/discussions"
 import { ReviewCard } from "@/components/session/review-card"
@@ -360,6 +361,7 @@ export default async function SessionPage({
             roleAllows(role, "answer") ? (
               <CancelRun runId={runId} />
             ) : null}
+            <ExportMenu runId={runId} running={header.rawStatus === "RUNNING"} />
             <Live runId={runId} realtimeUrl={realtimeUrl} />
           </span>
         </div>
