@@ -208,6 +208,7 @@ export async function bindRepositoryAction(
       url: String(form.get("url") ?? "").trim(),
       baseBranch: String(form.get("baseBranch") ?? "").trim() || "main",
       name: String(form.get("name") ?? "").trim(),
+      host: String(form.get("host") ?? "local"),
     })
     return saved("/settings/source-control")
   } catch (error) {

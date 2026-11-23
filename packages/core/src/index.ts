@@ -354,12 +354,25 @@ export type { PromptBlock, StageHeader, StagePromptInput } from "./stage-prompt.
 export {
   branchRecordSchema,
   checkpointMessage,
+  githubRepository,
   intentBranch,
   repositoryBindingSchema,
+  repositoryHostSchema,
+  repositoryHosts,
 } from "./repository.js";
-export type { BranchRecord, CheckpointOutcome, RepositoryBinding } from "./repository.js";
-export { branchChanges, checkpoint, prepareCheckout, remoteBranchHead, remoteHasBranch } from "./engine-git.js";
-export type { Checkpoint } from "./engine-git.js";
+export type { BranchRecord, CheckpointOutcome, RepositoryBinding, RepositoryHost } from "./repository.js";
+export {
+  azureDevOpsGitAuth,
+  branchChanges,
+  checkpoint,
+  gitAuthEnv,
+  githubGitAuth,
+  prepareCheckout,
+  publishUnitBranch,
+  remoteBranchHead,
+  remoteHasBranch,
+} from "./engine-git.js";
+export type { Checkpoint, GitAuth } from "./engine-git.js";
 export { ENGINE_VERSION, upstreamEvent, upstreamEvents } from "./audit.js";
 export type { UpstreamCategory, UpstreamEvent, UpstreamEventName } from "./audit.js";
 export { channelSchema, SCOPE_TOKEN_SECONDS, scopeClaimsSchema, signScopeToken, verifyScopeToken } from "./scope-token.js";
@@ -464,3 +477,5 @@ export {
   zipStore,
 } from "./workspace-export.js";
 export type { AuditEntry, ExportFile, Harness, HarnessLayout, StateInput, StateStage } from "./workspace-export.js";
+export { ProviderError, githubProvider, openHostedDelivery } from "./pull-request.js";
+export type { HostedUnit, OpenedPullRequest, PullRequestProvider } from "./pull-request.js";

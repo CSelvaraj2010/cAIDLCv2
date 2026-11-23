@@ -43,6 +43,8 @@ export class PostgresSpace implements SpaceStore {
     `);
     // Slice 20b: the Work board toggles and the default scope (ADR 0007).
     await this.pool.query(`alter table spaces add column if not exists automation jsonb`);
+    // Slice 24: the host a repository lives on (ADR 0003). Bindings made before it are local.
+    await this.pool.query(`alter table space_repositories add column if not exists host text not null default 'local'`);
   }
 
   /** Name and description, for Space settings > General. */
@@ -141,23 +143,23 @@ export class PostgresSpace implements SpaceStore {
       throw new Error(`Space ${spaceId} was not found`);
     }
     await this.pool.query(
-      `insert into space_repositories (space_id, name, url, base_branch)
-       values ($1, $2, $3, $4)
+      `insert into space_repositories (space_id, name, url, base_branch, host)
+       values ($1, $2, $3, $4, $5)
        on conflict (space_id) do update
-         set name = excluded.name, url = excluded.url, base_branch = excluded.base_branch, updated_at = now()`,
-      [spaceId, parsed.name, parsed.url, parsed.baseBranch],
+         set name = excluded.name, url = excluded.url, base_branch = excluded.base_branch, host = excluded.host, updated_at = now()`,
+      [spaceId, parsed.name, parsed.url, parsed.baseBranch, parsed.host],
     );
     return parsed;
   }
 
   async repository(spaceId: string): Promise<RepositoryBinding | undefined> {
-    const result = await this.pool.query<{ name: string; url: string; base_branch: string }>(
-      `select name, url, base_branch from space_repositories where space_id = $1`,
+    const result = await this.pool.query<{ name: string; url: string; base_branch: string; host: string }>(
+      `select name, url, base_branch, host from space_repositories where space_id = $1`,
       [spaceId],
     );
     const row = result.rows[0];
     if (!row) return undefined;
-    return repositoryBindingSchema.parse({ name: row.name, url: row.url, baseBranch: row.base_branch });
+    return repositoryBindingSchema.parse({ name: row.name, url: row.url, baseBranch: row.base_branch, host: row.host });
   }
 
   async ensureDefault(): Promise<Space> {

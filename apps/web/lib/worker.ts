@@ -118,6 +118,6 @@ export async function suggestCompose(request: {
 }
 
 /** Binds a space to a repository; the worker checks the base branch exists on the remote. */
-export async function bindRepository(request: { spaceId: string; url: string; baseBranch: string; name: string }): Promise<void> {
+export async function bindRepository(request: { spaceId: string; url: string; baseBranch: string; name: string; host: string }): Promise<void> {
   await call("PUT", "repository", request)
 }

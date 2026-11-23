@@ -3,6 +3,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   MAX_REVISIONS,
+  openHostedDelivery,
+  type GitAuth,
+  type PullRequestProvider,
+  type RepositoryBinding,
+  type RepositoryHost,
   pauseNotice,
   type NotificationInput,
   ATTACHMENTS_DIR,
@@ -128,6 +133,12 @@ export type StageStep = {
   modelToken: (provider: "anthropic" | "openai", scope: { spaceId: string; personId: string | null }) => Promise<string | undefined>;
   /** Tells a person something happened on their run (slice 20). Failures are ignored by the engine. */
   notify?: (input: NotificationInput) => Promise<void>;
+  /**
+   * The worker's access to a hosted repository (slice 24, ADR 0003): git auth for clone and push, and the
+   * pull-request provider. Resolved inside each step and never returned from one, so no credential is
+   * cached in a step result, written to a record, or handed to the sandbox.
+   */
+  repositoryAccess?: (spaceId: string, binding: RepositoryBinding) => Promise<{ auth: GitAuth | null; provider: PullRequestProvider | null }>;
   /** Opens the stage MCP endpoint. Its token stays on the command and is not a step result. */
   openMcp: (scope: StageMcpScope) => Promise<StageMcp>;
 };
@@ -427,8 +438,16 @@ export function createIntentWorkflow(
           branch: name,
           ...(restarted?.seed ? { from: restarted.seed } : {}),
         });
-        return { repository: binding.name, url: binding.url, base: binding.baseBranch, name };
+        return { repository: binding.name, url: binding.url, base: binding.baseBranch, name, host: binding.host };
       });
+
+      /** The host's access for this run's repository. Branches opened before slice 24 are local. */
+      const access = async (): Promise<{ auth: GitAuth | null; provider: PullRequestProvider | null }> => {
+        if (!branch || !stage.repositoryAccess) return { auth: null, provider: null };
+        const host = (branch as { host?: RepositoryHost }).host ?? "local";
+        if (host === "local") return { auth: null, provider: null };
+        return stage.repositoryAccess(input.spaceId, { name: branch.repository, url: branch.url, baseBranch: branch.base, host });
+      };
 
       /** Commits what a stage left in its checkout and pushes the intent branch. */
       const commitStage = async (
@@ -444,6 +463,7 @@ export function createIntentWorkflow(
           dir: path.join(workspace, REPO_DIR),
           branch: branch.name,
           message: checkpointMessage({ stageId, executionId: runId, outcome, ...(summary ? { summary } : {}) }),
+          auth: (await access()).auth,
         });
         await execution.appendEvent(runId, "stage-committed", {
           stageInstanceId,
@@ -507,7 +527,7 @@ export function createIntentWorkflow(
           // The reviewer checks the artifact's claims against the same branch the stage worked on.
           if (branch) {
             const workspace = await stage.sandbox.hostWorkspace(sandbox.id);
-            await prepareCheckout({ remote: branch.url, base: branch.base, branch: branch.name, dir: path.join(workspace, REPO_DIR) });
+            await prepareCheckout({ remote: branch.url, base: branch.base, branch: branch.name, dir: path.join(workspace, REPO_DIR), auth: (await access()).auth });
           }
           await stage.sandbox.writeFile(sandbox.id, PROMPT_FILE, prompt);
           mcp = await stage.openMcp({
@@ -818,6 +838,7 @@ export function createIntentWorkflow(
                 branch: branch.name,
                 dir: path.join(workspace, REPO_DIR),
                 seed: restarted?.seed ?? null,
+                auth: (await access()).auth,
               });
             } catch (error) {
               await failStage(stageInstanceId, stageId, provisioned.id, error);
@@ -1066,6 +1087,7 @@ export function createIntentWorkflow(
                   base: branch.base,
                   branch: branch.name,
                   dir: path.join(workspace, REPO_DIR),
+                  auth: (await access()).auth,
                 });
               } catch (error) {
                 await failStage(stageInstanceId, stageId, resumedBox.id, error);
@@ -1798,21 +1820,45 @@ export function createIntentWorkflow(
           }
           const environments = noted.flatMap((item) => item.environments);
           const root = path.join(tmpdir(), "caidlc-delivery", runId);
-          const record = await openRecordedDelivery({
-            work: path.join(root, "work"),
-            remote: path.join(root, "remote"),
-            strategy,
-            units,
-            environments,
-          });
+          const hosted = await access();
+          // A hosted repository gets real pull requests from the pushed branches (slice 24); a local one keeps
+          // the local pull-request refs.
+          const record =
+            branch && hosted.provider
+              ? await openHostedDelivery({
+                  remote: branch.url,
+                  auth: hosted.auth,
+                  base: branch.base,
+                  branch: branch.name,
+                  strategy,
+                  units,
+                  environments,
+                  provider: hosted.provider,
+                  title: (input.text.trim().split(/\r?\n/)[0] ?? "AI-DLC intent").slice(0, 200),
+                  body: [
+                    input.text.trim(),
+                    "",
+                    "---",
+                    `Opened by the AI-DLC engine for run \`${runId}\` (${input.scopeId} scope). Each stage committed to this branch.`,
+                  ].join("\n"),
+                  scratch: path.join(root, "hosted"),
+                })
+              : await openRecordedDelivery({
+                  work: path.join(root, "work"),
+                  remote: path.join(root, "remote"),
+                  strategy,
+                  units,
+                  environments,
+                });
           if (branch) {
-            const head = await remoteBranchHead(branch.url, branch.name);
+            const head = await remoteBranchHead(branch.url, branch.name, hosted.auth);
             const files = head
               ? await branchChanges({
                   remote: branch.url,
                   base: branch.base,
                   branch: branch.name,
                   scratch: path.join(root, "branch.git"),
+                  auth: hosted.auth,
                 })
               : [];
             record.branch = { repository: branch.repository, name: branch.name, base: branch.base, head, files };
@@ -1820,6 +1866,7 @@ export function createIntentWorkflow(
           await execution.recordDelivery(runId, record);
           await execution.appendEvent(runId, "delivery-recorded", {
             branch: record.branch?.name ?? null,
+            pullRequestUrls: record.pullRequests.flatMap((request) => (request.url ? [request.url] : [])),
             units: record.units.length,
             pullRequests: record.pullRequests.length,
             files: record.files.length,

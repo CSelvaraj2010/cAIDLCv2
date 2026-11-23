@@ -3,20 +3,49 @@ import { z } from "zod";
 
 const refPattern = /^(?!.*\.\.)(?!.*\/\/)(?!\/)(?!.*\/$)[A-Za-z0-9._/-]{1,200}$/;
 
+/** Where a repository lives. local is a git repository on the worker host (tests and single-host use). */
+export const repositoryHosts = ["local", "github", "azure-devops"] as const;
+
+export type RepositoryHost = (typeof repositoryHosts)[number];
+
+export const repositoryHostSchema = z.enum(repositoryHosts);
+
+const GITHUB_URL = /^https:\/\/([A-Za-z0-9.-]+)\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/;
+
+/** owner and repository from a GitHub HTTPS URL; the API lives at api.github.com or <host>/api/v3. */
+export function githubRepository(url: string): { owner: string; repo: string; apiBase: string } | null {
+  const match = GITHUB_URL.exec(url);
+  if (!match) return null;
+  const [, host, owner, repo] = match as unknown as [string, string, string, string];
+  return { owner, repo, apiBase: host === "github.com" ? "https://api.github.com" : `https://${host}/api/v3` };
+}
+
 /**
- * The repository a space's intents work on. Until hosted providers land (slice 24),
- * the url is an absolute path to a local git repository on the worker host.
+ * The repository a space's intents work on (ADR 0003). A local url is an absolute path on the worker
+ * host; a GitHub url is its HTTPS clone URL, with no credentials in it. Azure DevOps arrives in slice 25.
  */
-export const repositoryBindingSchema = z.object({
-  name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/),
-  url: z
-    .string()
-    .min(1)
-    .refine((value) => !/^[a-z][a-z0-9+.-]*:\/\//i.test(value) && path.isAbsolute(value), {
-      message: "The repository must be an absolute local path; hosted remotes arrive with the PR providers",
-    }),
-  baseBranch: z.string().regex(refPattern),
-});
+export const repositoryBindingSchema = z
+  .object({
+    name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/),
+    url: z.string().min(1).max(500),
+    baseBranch: z.string().regex(refPattern),
+    host: repositoryHostSchema.default("local"),
+  })
+  .superRefine((value, context) => {
+    if (value.host === "local" && (/^[a-z][a-z0-9+.-]*:\/\//i.test(value.url) || !path.isAbsolute(value.url))) {
+      context.addIssue({ code: "custom", path: ["url"], message: "A local repository must be an absolute path on the worker host" });
+    }
+    if (value.host === "github") {
+      if (/@/.test(value.url.replace(/^https:\/\//, "").split("/")[0] ?? "")) {
+        context.addIssue({ code: "custom", path: ["url"], message: "Put the token in Space settings, not in the URL" });
+      } else if (!githubRepository(value.url)) {
+        context.addIssue({ code: "custom", path: ["url"], message: "Use the repository's HTTPS URL, like https://github.com/owner/repo" });
+      }
+    }
+    if (value.host === "azure-devops") {
+      context.addIssue({ code: "custom", path: ["host"], message: "Azure DevOps repositories arrive in slice 25" });
+    }
+  });
 
 export type RepositoryBinding = z.infer<typeof repositoryBindingSchema>;
 
