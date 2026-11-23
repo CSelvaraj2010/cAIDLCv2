@@ -339,6 +339,7 @@ export async function serveGraphHttp(input: {
   scope: McpScope;
   role: "reader" | "author";
   token: string;
+  audit?: McpAudit;
 }): Promise<GraphHttpServer> {
   if (input.token.length < 16) {
     throw new Error("MCP bearer token is missing");
@@ -399,6 +400,7 @@ export function createGraphServer(input: {
   questions?: QuestionAsker;
   scope: McpScope;
   role: "reader" | "author";
+  audit?: McpAudit;
 }): McpServer {
   const server = new McpServer({ name: "caidlc-graph", version: "0.0.0" });
   const handlers = buildToolHandlers(input);
@@ -412,13 +414,48 @@ export function createGraphServer(input: {
     const spec = toolSpecs[name];
     const handler = handlers[name];
     if (!spec || !handler) throw new Error(`Missing MCP tool ${name}`);
-    register(server, name, spec, handler);
+    register(server, name, spec, handler, input.audit);
   }
   return server;
 }
 
-function register(server: McpServer, name: string, spec: ToolSpec, handler: ToolHandler): void {
-  server.registerTool(name, spec, async (args) => handler(args as Record<string, unknown>));
+/** One tool call an agent made, for the Audit tab (slice 22). Never holds what was written. */
+export type McpCall = { tool: string; target: string | null; ok: boolean; ms: number };
+
+export type McpAudit = (call: McpCall) => void | Promise<void>;
+
+const TARGET_KEYS = ["id", "artifactId", "slug", "stage", "artifactType", "path", "file", "query", "itemType"] as const;
+
+/** What a call was about: the first id-like argument, shortened. Bodies and content never leave here. */
+export function auditTarget(args: Record<string, unknown>): string | null {
+  for (const key of TARGET_KEYS) {
+    const value = args[key];
+    if (typeof value === "string" && value.trim()) {
+      const text = value.trim().replace(/\s+/g, " ");
+      return `${key}=${text.length > 120 ? `${text.slice(0, 117)}...` : text}`;
+    }
+  }
+  return null;
+}
+
+function register(server: McpServer, name: string, spec: ToolSpec, handler: ToolHandler, audit?: McpAudit): void {
+  server.registerTool(name, spec, async (args) => {
+    const started = Date.now();
+    let ok = false;
+    try {
+      const result = await handler(args as Record<string, unknown>);
+      ok = !(result as { isError?: boolean }).isError;
+      return result;
+    } finally {
+      if (audit) {
+        try {
+          await audit({ tool: name, target: auditTarget(args as Record<string, unknown>), ok, ms: Date.now() - started });
+        } catch {
+          // Auditing never fails the agent's call.
+        }
+      }
+    }
+  });
 }
 
 class BodyTooLarge extends Error {}

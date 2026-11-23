@@ -1,5 +1,6 @@
 import { cn } from "@workspace/ui/lib/utils"
-import type { Observability, SensorCell, StageTrace } from "@/lib/observe"
+import Link from "next/link"
+import type { ChainRun, Observability, SensorCell, StageTrace } from "@/lib/observe"
 import { PHASES, phaseKey, phaseTone } from "@/lib/phase"
 
 export function duration(ms: number): string {
@@ -22,7 +23,16 @@ const verdictMark: Record<SensorCell["verdict"], { mark: string; className: stri
 }
 
 /** Studio-style metrics and traces for one run: where the time went, what it cost, which checks held. */
-export function ObservabilityView({ data, stagePhase }: { data: Observability; stagePhase: Map<string, string> }) {
+export function ObservabilityView({
+  data,
+  stagePhase,
+  chain,
+}: {
+  data: Observability
+  stagePhase: Map<string, string>
+  /** The intent's restart chain (ADR 0008), when it has more than one run. */
+  chain?: { runs: ChainRun[]; costUsd: number | null; unknownCostCalls: number }
+}) {
   if (data.stages.length === 0 || data.start === null) {
     return <p className="p-6 text-sm text-muted-foreground">No stage has started, so there is nothing to measure yet.</p>
   }
@@ -40,14 +50,88 @@ export function ObservabilityView({ data, stagePhase }: { data: Observability; s
 
   return (
     <div className="min-h-0 flex-1 space-y-6 overflow-y-auto p-5 text-sm">
-      <section aria-label="Totals" className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+      <section aria-label="Totals" className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
         <Kpi label="Wall clock" value={duration(wall)} note={data.end ? "start to finish" : "so far"} />
         <Kpi label="Agent time" value={duration(data.totals.agentMs)} note={`${data.stages.length} stages`} />
         <Kpi label="Waiting on people" value={duration(data.totals.waitMs)} note="gates and confirmations" tone="gate" />
+        <Kpi
+          label="Engine and queue"
+          value={duration(Math.max(0, wall - data.totals.agentMs - data.totals.waitMs))}
+          note="sandboxes, git, checks, queueing"
+        />
         <Kpi label="Input tokens" value={tokens(data.totals.inputTokens)} note={`${tokens(data.totals.cacheReadTokens)} cache reads`} />
         <Kpi label="Output tokens" value={tokens(data.totals.outputTokens)} />
-        <Kpi label="Cost" value={cost(data.totals.costUsd)} note={data.stages.find((stage) => stage.model)?.model ?? undefined} />
+        <Kpi
+          label={data.totals.unknownCostCalls > 0 ? "Cost (at least)" : "Cost"}
+          value={cost(data.totals.costUsd)}
+          note={[
+            data.totals.reviewCostUsd !== null ? `${cost(data.totals.reviewCostUsd)} reviewers` : null,
+            data.totals.unknownCostCalls > 0
+              ? `${data.totals.unknownCostCalls} of ${data.totals.usageCalls} calls unpriced`
+              : (data.stages.find((stage) => stage.model)?.model ?? null),
+          ]
+            .filter(Boolean)
+            .join(", ")}
+        />
       </section>
+      {data.totals.unknownCostCalls > 0 ? (
+        <p className="-mt-3 text-xs text-muted-foreground">
+          The CLI did not report a price for {data.totals.unknownCostCalls} agent call(s), so the cost shown leaves them out.
+          Their tokens are counted.
+        </p>
+      ) : null}
+      {chain && chain.runs.length > 1 ? (
+        <section aria-labelledby="chain" className="space-y-2">
+          <h2 id="chain" className="font-semibold">
+            This intent across restarts
+          </h2>
+          <p className="text-xs text-muted-foreground">
+            A restart is a new run of the same intent, so the intent&apos;s cost is what every run in the chain spent.
+          </p>
+          <div className="overflow-x-auto rounded-md border">
+            <table className="w-full text-xs">
+              <thead className="bg-muted/40 text-muted-foreground">
+                <tr>
+                  <th className="px-3 py-1.5 text-left font-normal">Run</th>
+                  <th className="px-3 py-1.5 text-left font-normal">Restarted from</th>
+                  <th className="px-3 py-1.5 text-left font-normal">Status</th>
+                  <th className="px-3 py-1.5 text-right font-normal">Cost</th>
+                </tr>
+              </thead>
+              <tbody>
+                {chain.runs.map((run) => (
+                  <tr key={run.runId} className={cn("border-t", run.current && "bg-brand/5")}>
+                    <td className="px-3 py-1.5 font-mono">
+                      {run.current ? (
+                        <span>{run.runId} (this run)</span>
+                      ) : (
+                        <Link href={`/intents/${run.runId}?tab=cost`} className="text-brand hover:underline">
+                          {run.runId}
+                        </Link>
+                      )}
+                    </td>
+                    <td className="px-3 py-1.5">{run.fromStage ?? "first run"}</td>
+                    <td className="px-3 py-1.5">{run.status.toLowerCase()}</td>
+                    <td className="px-3 py-1.5 text-right tabular-nums">
+                      {cost(run.costUsd)}
+                      {run.unknownCostCalls > 0 ? ` + ${run.unknownCostCalls} unpriced` : ""}
+                    </td>
+                  </tr>
+                ))}
+                <tr className="border-t font-semibold">
+                  <td className="px-3 py-1.5" colSpan={3}>
+                    Intent total
+                  </td>
+                  <td className="px-3 py-1.5 text-right tabular-nums">
+                    {cost(chain.costUsd)}
+                    {chain.unknownCostCalls > 0 ? ` + ${chain.unknownCostCalls} unpriced` : ""}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
 
       <section aria-labelledby="gantt" className="space-y-2">
         <div className="flex flex-wrap items-baseline gap-3">
@@ -96,6 +180,11 @@ export function ObservabilityView({ data, stagePhase }: { data: Observability; s
                       <div className="truncate px-3 py-1.5" title={stage.stageId}>
                         {stage.stageId}
                         {stage.attempt > 1 ? <span className="ml-1 text-xs text-muted-foreground">×{stage.attempt}</span> : null}
+                        {stage.failedAttempts > 0 ? (
+                          <span className="ml-1 text-xs text-destructive" title="Attempts that failed and were held">
+                            {stage.failedAttempts} failed
+                          </span>
+                        ) : null}
                       </div>
                       <div className="relative h-5">
                         {ticks.slice(1, -1).map((tick) => (
@@ -118,7 +207,17 @@ export function ObservabilityView({ data, stagePhase }: { data: Observability; s
                       <div className="grid grid-cols-3 px-3 py-1.5 text-right text-xs tabular-nums text-muted-foreground">
                         <span>{stage.durationMs !== null ? duration(stage.durationMs) : duration(stageEnd - stage.start)}</span>
                         <span>{tokens(stage.inputTokens + stage.outputTokens)}</span>
-                        <span>{cost(stage.costUsd)}</span>
+                        <span
+                          title={[
+                            stage.reviewCostUsd !== null ? `reviewers ${cost(stage.reviewCostUsd)}` : null,
+                            stage.unknownCostCalls > 0 ? `${stage.unknownCostCalls} call(s) unpriced` : null,
+                          ]
+                            .filter(Boolean)
+                            .join(", ") || undefined}
+                        >
+                          {cost(stage.costUsd)}
+                          {stage.unknownCostCalls > 0 ? "+" : ""}
+                        </span>
                       </div>
                     </div>
                   )

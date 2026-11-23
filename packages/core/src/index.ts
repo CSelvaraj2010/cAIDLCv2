@@ -327,6 +327,8 @@ export type {
   ExecutionOutput,
   ExecutionStatus,
   ExecutionStore,
+  McpCallInput,
+  McpCallRecord,
   GateState,
   GateStatus,
   SensorRun,

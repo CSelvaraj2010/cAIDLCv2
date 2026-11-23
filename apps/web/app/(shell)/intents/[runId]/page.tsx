@@ -32,7 +32,9 @@ import { discussions, mentionables } from "@/lib/discussions"
 import { ReviewCard } from "@/components/session/review-card"
 import { openGate, WorkerUnavailable, type GateView } from "@/lib/worker"
 import { phaseTone } from "@/lib/phase"
-import { graphOf, observabilityOf } from "@/lib/observe"
+import { graphOf, observabilityOf, restartChainOf } from "@/lib/observe"
+import { auditOf } from "@/lib/audit"
+import { AuditView } from "@/components/session/audit-view"
 import { GraphView } from "@/components/session/graph-view"
 import { ObservabilityView } from "@/components/session/observability-view"
 
@@ -50,6 +52,7 @@ const tabs = [
   { id: "discussion", label: "Discussion" },
   { id: "graph", label: "Graph" },
   { id: "cost", label: "Cost & time" },
+  { id: "audit", label: "Audit" },
 ] as const
 
 type Tab = (typeof tabs)[number]["id"]
@@ -546,6 +549,7 @@ export default async function SessionPage({
           <ObservabilityView
             data={await observabilityOf(runId)}
             stagePhase={stagePhase}
+            chain={await restartChainOf(runId)}
           />
           <section aria-label="Timeline" className="border-t p-5 text-sm">
             <h2 className="mb-2 font-semibold">Timeline</h2>
@@ -558,6 +562,12 @@ export default async function SessionPage({
             />
           </section>
         </div>
+      ) : tab === "audit" ? (
+        <AuditView
+          data={await auditOf(runId, stagePhase)}
+          category={one(search.cat)}
+          categoryLink={(category) => link({ tab: "audit", cat: category })}
+        />
       ) : tab === "discussion" ? (
         <div className="w-full p-5 text-sm">
           <DiscussionPanel
