@@ -126,6 +126,9 @@ export async function compose(databaseUrl: string) {
             scope,
             role: scope.role ?? "author",
             token,
+            // The Audit tab's graph reads (slice 22): which tool, about what, how long. Never what was written.
+            audit: (call) =>
+              execution.recordMcpCall?.({ executionId: scope.executionId, stageInstanceId: scope.stageInstanceId, ...call }),
           });
           try {
             const forward = await sandbox.openStageForward(http.port);

@@ -351,3 +351,31 @@ test("board automation: a space stores its toggles, and a run keeps the copy it 
     await pool.end();
   }
 });
+
+test("MCP calls: an execution records each tool call with its target and reads them back in order (slice 22)", { skip: !databaseUrl() }, async () => {
+  const pool = new Pool({ connectionString: databaseUrl() as string, max: 2 });
+  const { PostgresExecution } = await import("@caidlc/execution");
+  const executions = new PostgresExecution(pool);
+  await executions.migrate();
+  const run = (await pool.query<{ id: string }>("select id from executions order by started_at desc limit 1")).rows[0];
+  if (!run) {
+    await pool.end();
+    return;
+  }
+  const stageInstanceId = `${run.id}:slice22-test`;
+  try {
+    await executions.recordMcpCall({ executionId: run.id, stageInstanceId, tool: "get_artifact", target: "id=requirements", ok: true, ms: 12.6 });
+    await executions.recordMcpCall({ executionId: run.id, stageInstanceId, tool: "create_artifact", target: null, ok: false, ms: 3 });
+    const calls = (await executions.mcpCalls(run.id)).filter((call) => call.stageInstanceId === stageInstanceId);
+    assert.deepEqual(
+      calls.map((call) => [call.tool, call.target, call.ok, call.ms]),
+      [
+        ["get_artifact", "id=requirements", true, 13],
+        ["create_artifact", null, false, 3],
+      ],
+    );
+  } finally {
+    await pool.query("delete from execution_mcp_calls where stage_instance_id = $1", [stageInstanceId]);
+    await pool.end();
+  }
+});

@@ -217,4 +217,17 @@ create or replace trigger caidlc_notify_gates after insert or update on executio
   for each row execute function caidlc_notify_intent();
 create or replace trigger caidlc_notify_stages after insert or update on execution_stages
   for each row execute function caidlc_notify_intent();
+
+-- Slice 22: the MCP tool calls agents made, for the Audit tab. A target is an id-like argument, never content.
+create table if not exists execution_mcp_calls (
+  id bigserial primary key,
+  execution_id text not null references executions (id),
+  stage_instance_id text not null,
+  tool text not null,
+  target text,
+  ok boolean not null,
+  ms integer not null check (ms >= 0),
+  at timestamptz not null default now()
+);
+create index if not exists execution_mcp_calls_execution on execution_mcp_calls (execution_id, id);
 `;

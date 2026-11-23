@@ -252,7 +252,7 @@ export async function itemsOf(runId: string): Promise<{ type: string; title: str
   return result.rows.map((row) => ({ type: row.item_type, title: row.title ?? row.label ?? row.slug, slug: row.slug }))
 }
 
-function eventDetail(type: string, payload: Record<string, unknown>): string {
+export function eventDetail(type: string, payload: Record<string, unknown>): string {
   if (type === "plan-approval-skipped") {
     const setBy = payload.setBy as { name?: string } | null | undefined
     return setBy?.name ? `plan approved by Auto-approve plans (set by ${setBy.name})` : "plan approved by Auto-approve plans"

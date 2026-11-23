@@ -35,6 +35,8 @@ import {
   type ExecutionStatus,
   type ExecutionStore,
   type GateState,
+  type McpCallInput,
+  type McpCallRecord,
   type RuntimeSettings,
   type SensorRun,
   type StageReviewRecord,
@@ -750,6 +752,37 @@ export class PostgresExecution implements ExecutionStore {
       [executionId],
     );
     return result.rows.map(toMetric);
+  }
+
+  async recordMcpCall(input: McpCallInput): Promise<void> {
+    await this.pool.query(
+      `insert into execution_mcp_calls (execution_id, stage_instance_id, tool, target, ok, ms)
+       values ($1, $2, $3, $4, $5, $6)`,
+      [
+        input.executionId,
+        input.stageInstanceId,
+        input.tool.slice(0, 100),
+        input.target === null ? null : input.target.slice(0, 200),
+        input.ok,
+        Math.max(0, Math.round(input.ms)),
+      ],
+    );
+  }
+
+  async mcpCalls(executionId: string): Promise<McpCallRecord[]> {
+    const result = await this.pool.query<{ stage_instance_id: string; tool: string; target: string | null; ok: boolean; ms: number; at: Date }>(
+      `select stage_instance_id, tool, target, ok, ms, at from execution_mcp_calls where execution_id = $1 order by id`,
+      [executionId],
+    );
+    return result.rows.map((row) => ({
+      executionId,
+      stageInstanceId: row.stage_instance_id,
+      tool: row.tool,
+      target: row.target,
+      ok: row.ok,
+      ms: row.ms,
+      at: row.at.toISOString(),
+    }));
   }
 }
 

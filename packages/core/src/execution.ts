@@ -221,4 +221,18 @@ export interface ExecutionStore {
   /** Replaces the execution metrics for this execution. */
   recordMetrics(executionId: string, metrics: readonly ExecutionMetricInput[]): Promise<void>;
   metrics(executionId: string): Promise<ExecutionMetric[]>;
+  /** One MCP tool call an agent made in a stage (slice 22's graph-read audit). Never holds written content. */
+  recordMcpCall?(input: McpCallInput): Promise<void>;
+  mcpCalls?(executionId: string): Promise<McpCallRecord[]>;
 }
+
+export type McpCallInput = {
+  executionId: string;
+  stageInstanceId: string;
+  tool: string;
+  target: string | null;
+  ok: boolean;
+  ms: number;
+};
+
+export type McpCallRecord = McpCallInput & { at: string };
