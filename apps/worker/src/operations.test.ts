@@ -317,10 +317,11 @@ test("binding a repository validates the path and base branch and names it from 
   const { deps, calls } = fakeDeps();
   const repo = path.resolve("/work/shop-api");
   const bound = await bindRepository(deps, { url: repo }, async (_url, branch) => branch === "main");
-  assert.deepEqual(bound, { name: "shop-api", url: repo, baseBranch: "main" });
-  assert.deepEqual(calls.bound, [{ spaceId: SPACE, name: "shop-api", url: repo, baseBranch: "main" }]);
+  assert.deepEqual(bound, { name: "shop-api", url: repo, baseBranch: "main", host: "local" });
+  assert.deepEqual(calls.bound, [{ spaceId: SPACE, name: "shop-api", url: repo, baseBranch: "main", host: "local" }]);
   await refusal(bindRepository(deps, { url: repo, baseBranch: "develop" }, async () => false), 400);
-  await refusal(bindRepository(deps, { url: "https://github.com/acme/shop-api.git" }, async () => true), 400);
+  // A hosted URL needs the worker's host access; without it the bind is refused, not guessed.
+  await refusal(bindRepository(deps, { url: "https://github.com/acme/shop-api.git" }, async () => true), 503);
   await refusal(
     bindRepository(deps, { url: repo }, async () => {
       throw new Error("not a repo");
@@ -405,4 +406,23 @@ test("a completed run restarts without a cancel, and a revised answer travels wi
   const input = calls.started[0] as { restart: { revisedAnswers: unknown[] }; startedBy: string };
   assert.equal(input.startedBy, "owner-1");
   assert.deepEqual(input.restart.revisedAnswers, [{ stageId: "requirements-analysis", text: "Which locale?", answer: "en-GB" }]);
+});
+
+test("a GitHub repository binds after the host confirms the token reaches its base branch (slice 24)", async () => {
+  const { deps, calls } = fakeDeps();
+  const checked: string[] = [];
+  deps.repositoryAccess = async (_spaceId, binding) => ({
+    provider: {
+      async check(base: string) {
+        checked.push(`${binding.url}@${base}`);
+        if (base === "missing") throw new Error("Could not read acme/shop-api@missing: GitHub found no such repository or branch for this token");
+      },
+    },
+  });
+  const bound = await bindRepository(deps, { url: "https://github.com/acme/shop-api.git", baseBranch: "main" });
+  assert.deepEqual(bound, { name: "shop-api", url: "https://github.com/acme/shop-api.git", baseBranch: "main", host: "github" });
+  assert.deepEqual(checked, ["https://github.com/acme/shop-api.git@main"]);
+  assert.match(await refusal(bindRepository(deps, { url: "https://github.com/acme/shop-api", baseBranch: "missing" }), 400), /no such repository/);
+  await refusal(bindRepository(deps, { url: "https://tok@github.com/acme/shop-api", baseBranch: "main" }), 400);
+  assert.equal(calls.bound.length, 1);
 });

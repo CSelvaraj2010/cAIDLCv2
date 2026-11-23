@@ -1,0 +1,174 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, test } from "node:test";
+import { checkpoint, gitAuthEnv, githubGitAuth, prepareCheckout } from "./engine-git.js";
+import { githubProvider, openHostedDelivery, ProviderError, type PullRequestProvider } from "./pull-request.js";
+import { githubRepository, repositoryBindingSchema } from "./repository.js";
+
+const root = mkdtempSync(path.join(os.tmpdir(), "caidlc-pr-"));
+after(() => rmSync(root, { recursive: true, force: true }));
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", ["-c", "safe.directory=*", ...args], { cwd, encoding: "utf8" });
+}
+
+function makeRemote(name: string): string {
+  const remote = path.join(root, `${name}.git`);
+  const seed = path.join(root, `${name}-seed`);
+  git(root, "init", "--quiet", "--bare", "--initial-branch=main", remote);
+  git(root, "init", "--quiet", "--initial-branch=main", seed);
+  writeFileSync(path.join(seed, "README.md"), "# app\n");
+  git(seed, "add", "README.md");
+  git(seed, "-c", "user.name=seed", "-c", "user.email=seed@example.com", "commit", "--quiet", "-m", "base");
+  git(seed, "push", "--quiet", remote, "main");
+  return remote;
+}
+
+type Call = { url: string; method: string; headers: Record<string, string>; body?: string };
+
+function fakeFetch(responses: { status: number; body: unknown }[]) {
+  const calls: Call[] = [];
+  const fetch = async (url: string, init: { method: string; headers: Record<string, string>; body?: string }) => {
+    calls.push({ url, ...init });
+    const next = responses.shift() ?? { status: 500, body: {} };
+    return { status: next.status, ok: next.status >= 200 && next.status < 300, json: async () => next.body };
+  };
+  return { calls, fetch };
+}
+
+function recordingProvider(): PullRequestProvider & { opened: { head: string; base: string; title: string }[] } {
+  const opened: { head: string; base: string; title: string }[] = [];
+  return {
+    host: "github",
+    opened,
+    async check() {},
+    async open(request) {
+      opened.push({ head: request.head, base: request.base, title: request.title });
+      return { number: opened.length, url: `https://github.com/acme/app/pull/${opened.length}`, head: request.head, created: true };
+    },
+  };
+}
+
+test("a GitHub binding takes the HTTPS URL, refuses credentials in it, and finds the API", () => {
+  assert.deepEqual(githubRepository("https://github.com/acme/app.git"), { owner: "acme", repo: "app", apiBase: "https://api.github.com" });
+  assert.deepEqual(githubRepository("https://git.corp.example/team/svc"), { owner: "team", repo: "svc", apiBase: "https://git.corp.example/api/v3" });
+  assert.equal(githubRepository("git@github.com:acme/app.git"), null);
+  assert.equal(repositoryBindingSchema.parse({ name: "app", url: "https://github.com/acme/app", baseBranch: "main", host: "github" }).host, "github");
+  assert.equal(repositoryBindingSchema.parse({ name: "app", url: path.join(root, "x"), baseBranch: "main" }).host, "local");
+  const leaked = repositoryBindingSchema.safeParse({ name: "app", url: "https://ghp_x@github.com/acme/app", baseBranch: "main", host: "github" });
+  assert.equal(leaked.success, false);
+  assert.match(JSON.stringify(leaked.error?.issues), /not in the URL/);
+  assert.equal(repositoryBindingSchema.safeParse({ name: "app", url: "https://github.com/acme/app", baseBranch: "main", host: "local" }).success, false);
+  assert.equal(repositoryBindingSchema.safeParse({ name: "app", url: "https://dev.azure.com/o/p/_git/r", baseBranch: "main", host: "azure-devops" }).success, false);
+});
+
+test("git gets the token only as a per-command header in its environment", () => {
+  const env = gitAuthEnv(githubGitAuth("tok_123"));
+  assert.equal(env.GIT_CONFIG_KEY_0, "http.extraHeader");
+  assert.equal(env.GIT_CONFIG_VALUE_0, `AUTHORIZATION: basic ${Buffer.from("x-access-token:tok_123").toString("base64")}`);
+  assert.deepEqual(gitAuthEnv(null), {});
+});
+
+test("the GitHub provider opens a pull request, finds an existing one, and never echoes the token", async () => {
+  const created = fakeFetch([{ status: 201, body: { number: 7, html_url: "https://github.com/acme/app/pull/7" } }]);
+  const provider = githubProvider({ url: "https://github.com/acme/app", token: "tok_secret", fetch: created.fetch });
+  const opened = await provider.open({ head: "aidlc/fix-1", base: "main", title: "Fix", body: "b" });
+  assert.deepEqual(opened, { number: 7, url: "https://github.com/acme/app/pull/7", head: "aidlc/fix-1", created: true });
+  assert.equal(created.calls[0]?.url, "https://api.github.com/repos/acme/app/pulls");
+  assert.equal(created.calls[0]?.headers.authorization, "Bearer tok_secret");
+  assert.deepEqual(JSON.parse(created.calls[0]?.body ?? "{}").head, "aidlc/fix-1");
+
+  const existing = fakeFetch([
+    { status: 422, body: { message: "A pull request already exists" } },
+    { status: 200, body: [{ number: 3, html_url: "https://github.com/acme/app/pull/3" }] },
+  ]);
+  const again = await githubProvider({ url: "https://github.com/acme/app", token: "t", fetch: existing.fetch }).open({
+    head: "aidlc/fix-1",
+    base: "main",
+    title: "Fix",
+    body: "b",
+  });
+  assert.deepEqual([again.number, again.created], [3, false]);
+  assert.match(existing.calls[1]?.url ?? "", /pulls\?head=acme%3Aaidlc%2Ffix-1&base=main&state=open/);
+
+  const refused = fakeFetch([{ status: 403, body: { message: "Resource not accessible by personal access token" } }]);
+  await assert.rejects(
+    githubProvider({ url: "https://github.com/acme/app", token: "tok_secret", fetch: refused.fetch }).open({ head: "h", base: "main", title: "t", body: "" }),
+    (error: unknown) => error instanceof ProviderError && error.status === 403 && /Pull requests and Contents/.test(error.message) && !error.message.includes("tok_secret"),
+  );
+  const missing = fakeFetch([{ status: 404, body: {} }]);
+  await assert.rejects(githubProvider({ url: "https://github.com/acme/app", token: "t", fetch: missing.fetch }).check("main"), /no such repository or branch/);
+});
+
+test("intent-pr opens one pull request from the branch the stages committed to", async () => {
+  const remote = makeRemote("intent");
+  const work = path.join(root, "intent-work");
+  await prepareCheckout({ remote, base: "main", branch: "aidlc/fix-slug-abc123", dir: work });
+  writeFileSync(path.join(work, "slug.js"), "export const slug = (s) => s;\n");
+  await checkpoint({ dir: work, branch: "aidlc/fix-slug-abc123", message: "chore(aidlc): code-generation" });
+  const provider = recordingProvider();
+  const record = await openHostedDelivery({
+    remote,
+    auth: null,
+    base: "main",
+    branch: "aidlc/fix-slug-abc123",
+    strategy: "intent-pr",
+    units: [{ id: "slug", title: "Slug", files: [{ path: "slug.js", body: "export const slug = (s) => s;\n" }] }],
+    environments: [],
+    provider,
+    title: "Fix slug",
+    body: "body",
+    scratch: path.join(root, "intent-scratch"),
+  });
+  assert.deepEqual(provider.opened, [{ head: "aidlc/fix-slug-abc123", base: "main", title: "Fix slug" }]);
+  assert.equal(record.pullRequests[0]?.url, "https://github.com/acme/app/pull/1");
+  assert.equal(record.pullRequests[0]?.host, "github");
+  assert.deepEqual(record.files, [{ unitId: "slug", path: "slug.js" }]);
+});
+
+test("pr-per-unit pushes one unit branch each from the base and opens one pull request per unit", async () => {
+  const remote = makeRemote("units");
+  const provider = recordingProvider();
+  const record = await openHostedDelivery({
+    remote,
+    auth: null,
+    base: "main",
+    branch: "aidlc/two-units-xyz789",
+    strategy: "pr-per-unit",
+    units: [
+      { id: "api", title: "API", files: [{ path: "src/api.js", body: "api\n" }] },
+      { id: "ui", title: "UI", files: [{ path: "src/ui.js", body: "ui\n" }] },
+    ],
+    environments: [],
+    provider,
+    title: "Two units",
+    body: "body",
+    scratch: path.join(root, "units-scratch"),
+  });
+  assert.deepEqual(
+    provider.opened.map((item) => item.head),
+    ["aidlc/two-units-xyz789--unit-api", "aidlc/two-units-xyz789--unit-ui"],
+  );
+  assert.deepEqual(record.pullRequests.map((request) => [request.id, request.number]), [["api", 1], ["ui", 2]]);
+  const files = git(root, "--git-dir", remote, "ls-tree", "-r", "--name-only", "aidlc/two-units-xyz789--unit-ui").trim().split("\n");
+  assert.deepEqual(files.sort(), ["README.md", "src/ui.js"]);
+  await assert.rejects(
+    openHostedDelivery({
+      remote,
+      auth: null,
+      base: "main",
+      branch: "aidlc/escape-000000",
+      strategy: "pr-per-unit",
+      units: [{ id: "bad", title: "Bad", files: [{ path: "../outside.js", body: "x" }] }],
+      environments: [],
+      provider: recordingProvider(),
+      title: "t",
+      body: "",
+      scratch: path.join(root, "escape-scratch"),
+    }),
+    /Refusing path/,
+  );
+});

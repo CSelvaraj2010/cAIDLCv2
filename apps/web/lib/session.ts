@@ -328,19 +328,49 @@ export async function stageDetail(runId: string, stageId: string): Promise<Stage
 }
 
 /** Files the run changed, and the diff, read from the bound repository on the server. */
-export async function changesOf(runId: string): Promise<{ branch: string; base: string; files: string[]; diff: string } | null> {
+export type PullRequestLink = { id: string; url: string; number: number | null; head: string }
+
+export type Changes = {
+  branch: string
+  base: string
+  files: string[]
+  diff: string
+  /** Pull requests a host opened at delivery (slice 24). */
+  pullRequests: PullRequestLink[]
+  /** For a hosted repository, the host's own view of the branch, since the web app keeps no clone. */
+  compareUrl: string | null
+}
+
+/** Pull requests the delivery recorded with a link. */
+async function pullRequestLinks(runId: string): Promise<PullRequestLink[]> {
+  const result = await pool().query<{ body: { pullRequests?: { id: string; url?: string; number?: number; head: string }[] } }>(
+    "select body from execution_delivery where execution_id = $1",
+    [runId],
+  )
+  return (result.rows[0]?.body.pullRequests ?? [])
+    .filter((request) => typeof request.url === "string")
+    .map((request) => ({ id: request.id, url: request.url as string, number: request.number ?? null, head: request.head }))
+}
+
+export async function changesOf(runId: string): Promise<Changes | null> {
   const opened = await pool().query<{ payload: { branch: string; base: string } }>(
     "select payload from execution_events where execution_id = $1 and type = 'branch-opened' order by seq limit 1",
     [runId],
   )
   const branch = opened.rows[0]?.payload
   if (!branch) return null
-  const run = await pool().query<{ url: string }>(
-    "select r.url from executions x join space_repositories r on r.space_id = x.space_id where x.id = $1",
+  const run = await pool().query<{ url: string; host: string }>(
+    "select r.url, r.host from executions x join space_repositories r on r.space_id = x.space_id where x.id = $1",
     [runId],
   )
   const url = run.rows[0]?.url
-  if (!url) return { branch: branch.branch, base: branch.base, files: [], diff: "" }
+  const pullRequests = await pullRequestLinks(runId)
+  const empty = { branch: branch.branch, base: branch.base, files: [], diff: "", pullRequests, compareUrl: null }
+  if (!url) return empty
+  if (run.rows[0]?.host === "github") {
+    const repository = url.replace(/\.git$/, "").replace(/\/+$/, "")
+    return { ...empty, compareUrl: `${repository}/compare/${encodeURI(branch.base)}...${encodeURI(branch.branch)}` }
+  }
   // A bound repository may be bare or a working copy.
   const remote = existsSync(join(url, ".git")) ? join(url, ".git") : url
   const git = async (args: string[]) =>
@@ -349,9 +379,9 @@ export async function changesOf(runId: string): Promise<{ branch: string; base: 
     const range = `${branch.base}...${branch.branch}`
     const files = (await git(["diff", "--name-status", range])).split(/\r?\n/).filter(Boolean)
     const diff = await git(["diff", "--no-color", range])
-    return { branch: branch.branch, base: branch.base, files, diff: diff.length > 200_000 ? `${diff.slice(0, 200_000)}\n… diff truncated` : diff }
+    return { ...empty, files, diff: diff.length > 200_000 ? `${diff.slice(0, 200_000)}\n… diff truncated` : diff }
   } catch {
-    return { branch: branch.branch, base: branch.base, files: [], diff: "" }
+    return empty
   }
 }
 

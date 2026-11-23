@@ -24,17 +24,27 @@ export default async function SourceControlSettingsPage() {
       <section className="space-y-3">
         <h2 className="font-semibold">Repository</h2>
         <p className="text-xs text-muted-foreground">
-          Each intent works on its own branch of this repository. A later
-          binding applies to new intents; running ones keep theirs.
+          Each intent works on its own branch of this repository, and delivery opens its pull request there.
+          A later binding applies to new intents; running ones keep theirs.
         </p>
         <ActionForm
           action={bindRepositoryAction.bind(null, context.space.id)}
-          className="grid gap-2 sm:grid-cols-[1fr_8rem]"
+          className="grid gap-2 sm:grid-cols-[9rem_1fr_8rem]"
         >
+          <select
+            name="host"
+            defaultValue={binding?.host ?? "github"}
+            aria-label="Repository host"
+            disabled={!context.canEdit}
+            className="h-9 rounded-md border bg-background px-2 text-xs"
+          >
+            <option value="github">GitHub</option>
+            <option value="local">Local git (worker host)</option>
+          </select>
           <input
             name="url"
             defaultValue={binding?.url ?? ""}
-            placeholder="Remote: a path or URL the worker can reach"
+            placeholder="https://github.com/owner/repo, or a local path"
             aria-label="Repository remote"
             disabled={!context.canEdit}
             className="h-9 rounded-md border bg-background px-2 font-mono text-xs"
@@ -61,7 +71,8 @@ export default async function SourceControlSettingsPage() {
         {binding ? (
           <p className="text-xs text-muted-foreground">
             Bound to <span className="font-medium">{binding.name}</span> on{" "}
-            <code>{binding.baseBranch}</code>.
+            <code>{binding.baseBranch}</code>
+            {binding.host === "github" ? " on GitHub: delivery opens a real pull request there" : " (local: delivery opens local pull-request refs)"}.
           </p>
         ) : (
           <p className="text-xs text-muted-foreground">
@@ -72,7 +83,9 @@ export default async function SourceControlSettingsPage() {
       <section className="space-y-3">
         <h2 className="font-semibold">Provider tokens</h2>
         <p className="text-xs text-muted-foreground">
-          For opening hosted pull requests, which arrive with slices 24 and 25.
+          The space&apos;s GitHub token clones, pushes the intent branch and opens pull requests. It needs
+          Contents and Pull requests write access to the repository. It stays on the worker: stages, agents
+          and records never see it. Azure DevOps arrives with slice 25.
         </p>
         <Credentials
           spaceId={context.space.id}

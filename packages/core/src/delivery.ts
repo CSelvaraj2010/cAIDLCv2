@@ -15,8 +15,12 @@ export type WorkUnit = z.infer<typeof workUnitSchema>;
 
 export const pullRequestPlanSchema = z.object({
   id: z.string().min(1),
-  unitIds: z.array(unitIdSchema).min(1),
+  unitIds: z.array(unitIdSchema),
   head: z.string().min(1),
+  /** Set when a host opened it (slice 24): its page and number. Local refs have neither. */
+  url: z.string().url().optional(),
+  number: z.number().int().positive().optional(),
+  host: z.enum(["local", "github", "azure-devops"]).optional(),
 });
 
 export type PullRequestPlan = z.infer<typeof pullRequestPlanSchema>;

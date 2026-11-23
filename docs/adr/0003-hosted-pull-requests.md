@@ -24,3 +24,11 @@ Slice 3 (2026-11-16) built the engine-owned branch and per-stage commits on a lo
 
 - GitHub only. Rejected. Azure DevOps is needed too.
 - GitLab. Not chosen now. The provider interface leaves room for it.
+
+## Slice 24 (2026-11-22)
+
+- The binding gained `host` (`local`, `github`; `azure-devops` is refused until slice 25). Bindings made earlier read as `local`.
+- GitHub authenticates with a token: a fine-grained or classic personal access token, or an App installation token pasted as one. Minting App installation tokens from an App id and private key is not built yet. The space's GitHub token comes first, then the platform's `CAIDLC_GITHUB_TOKEN`.
+- git receives the token only as an `http.extraHeader` in the command's environment (`GIT_CONFIG_COUNT`), never in a URL, on the command line, or in `.git/config`. The sandbox's checkout therefore carries no credential.
+- `intent-pr` opens one pull request from the intent branch the stages committed to. `pr-per-unit` pushes `<intent branch>--unit-<unit>` with that unit's declared files on the base branch, as this ADR names it. An already open pull request for the same head is found and reused, so a retried delivery does not fail.
+- The Changes tab links to the pull request and to GitHub's compare view, because the web app keeps no clone of a hosted repository.

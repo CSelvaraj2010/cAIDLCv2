@@ -1,5 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { platformCredential, secretKey } from "@caidlc/core";
+import { githubGitAuth, githubProvider, platformCredential, secretKey, type GitAuth, type PullRequestProvider, type RepositoryBinding } from "@caidlc/core";
 import { PostgresCredentials, PostgresNotifications } from "@caidlc/space";
 import { ComposeError, suggestCompose, type ScopeChoice } from "./compose-ai.js";
 import { randomBytes } from "node:crypto";
@@ -72,6 +72,21 @@ export async function compose(databaseUrl: string) {
     const stored = credentials ? await credentials.resolve({ kind: provider, spaceId: scope.spaceId, personId: scope.personId }) : undefined;
     return stored?.value ?? platformCredential(provider, process.env);
   };
+
+  /**
+   * A hosted repository's access (slice 24): the space's GitHub token, else the platform's. It stays in the
+   * worker: git gets it as a per-command header and the provider as a bearer, never the sandbox or a record.
+   */
+  const repositoryAccess = async (
+    spaceId: string,
+    binding: RepositoryBinding,
+  ): Promise<{ auth: GitAuth | null; provider: PullRequestProvider | null }> => {
+    if (binding.host !== "github") return { auth: null, provider: null };
+    const stored = credentials ? await credentials.resolve({ kind: "github", spaceId, personId: null }) : undefined;
+    const token = stored?.value ?? platformCredential("github", process.env);
+    if (!token) throw new Error("No GitHub token is set for this space. Add one in Space settings > Source control.");
+    return { auth: githubGitAuth(token), provider: githubProvider({ url: binding.url, token }) };
+  };
   const session = new PostgresSession(pool);
   await session.migrate();
   const space = new PostgresSpace(pool);
@@ -101,6 +116,7 @@ export async function compose(databaseUrl: string) {
         resources: { image: stageImage },
         policy: stagePolicy,
         modelToken,
+        repositoryAccess,
         notify: (notice) => notifications.notify(notice),
         openMcp: async (scope) => {
           const token = randomBytes(32).toString("base64url");
@@ -186,6 +202,7 @@ export async function compose(databaseUrl: string) {
       sandbox,
       engine,
       workflowId: INTENT_WORKFLOW_ID,
+      repositoryAccess,
       // Compose with AI runs here, with the composing member's Anthropic key, then the space's, then the platform's.
       suggest: async (spaceId: string, input: { text: string; scopes: readonly ScopeChoice[] }, personId: string | null) => {
         const apiKey = await modelToken("anthropic", { spaceId, personId });

@@ -62,6 +62,8 @@ export type OperationDeps = {
   session: { create(): Promise<string> };
   /** Compose with AI. Absent when the worker has no Anthropic credential. */
   suggest?: (spaceId: string, input: { text: string; scopes: readonly ScopeChoice[] }, personId: string | null) => Promise<ComposeSuggestion>;
+  /** A hosted repository's access, for checking a binding (slice 24). */
+  repositoryAccess?: (spaceId: string, binding: RepositoryBinding) => Promise<{ provider: { check(base: string): Promise<void> } | null }>;
   space: {
     ensureDefault(): Promise<{ id: string }>;
     bindRepository(spaceId: string, binding: RepositoryBinding): Promise<RepositoryBinding>;
@@ -163,33 +165,46 @@ export async function startIntent(
 }
 
 /**
- * Binds the default space to a local git repository. The path must hold the base branch.
- * Intents that already started keep the branch they opened.
+ * Binds a space to a repository: a local git repository on the worker host, or a GitHub repository by its
+ * HTTPS URL (slice 24). A local path must hold the base branch; a GitHub binding is checked with the
+ * space's token. Intents that already started keep the branch they opened.
  */
 export async function bindRepository(
   deps: OperationDeps,
-  request: { url?: unknown; baseBranch?: unknown; name?: unknown; spaceId?: unknown },
+  request: { url?: unknown; baseBranch?: unknown; name?: unknown; spaceId?: unknown; host?: unknown },
   hasBranch: (url: string, branch: string) => Promise<boolean> = remoteHasBranch,
 ): Promise<RepositoryBinding> {
-  const url = typeof request.url === "string" ? request.url : "";
+  const url = typeof request.url === "string" ? request.url.trim() : "";
   const baseBranch = typeof request.baseBranch === "string" && request.baseBranch ? request.baseBranch : "main";
+  const host = typeof request.host === "string" && request.host ? request.host : /^https:\/\//i.test(url) ? "github" : "local";
   const fallbackName = url.replace(/[\\/]+$/, "").split(/[\\/]/).pop()?.replace(/\.git$/, "") ?? "";
   const name = typeof request.name === "string" && request.name ? request.name : fallbackName;
-  const parsed = repositoryBindingSchema.safeParse({ name, url, baseBranch });
+  const parsed = repositoryBindingSchema.safeParse({ name, url, baseBranch, host });
   if (!parsed.success) {
     throw new OperationError(400, parsed.error.issues.map((issue) => issue.message).join("; "));
   }
-  let found = false;
-  try {
-    found = await hasBranch(parsed.data.url, parsed.data.baseBranch);
-  } catch {
-    throw new OperationError(400, `${parsed.data.url} is not a git repository the worker can read`);
-  }
-  if (!found) {
-    throw new OperationError(400, `${parsed.data.url} has no branch ${parsed.data.baseBranch}`);
-  }
   // Space settings names its space; the CLI binds the default space.
   const spaceId = typeof request.spaceId === "string" && request.spaceId ? request.spaceId : (await deps.space.ensureDefault()).id;
+  if (parsed.data.host === "local") {
+    let found = false;
+    try {
+      found = await hasBranch(parsed.data.url, parsed.data.baseBranch);
+    } catch {
+      throw new OperationError(400, `${parsed.data.url} is not a git repository the worker can read`);
+    }
+    if (!found) {
+      throw new OperationError(400, `${parsed.data.url} has no branch ${parsed.data.baseBranch}`);
+    }
+  } else {
+    if (!deps.repositoryAccess) throw new OperationError(503, "This worker cannot reach hosted repositories");
+    try {
+      const access = await deps.repositoryAccess(spaceId, parsed.data);
+      if (!access.provider) throw new Error(`No provider for ${parsed.data.host}`);
+      await access.provider.check(parsed.data.baseBranch);
+    } catch (error) {
+      throw new OperationError(400, error instanceof Error ? error.message : "The repository could not be reached");
+    }
+  }
   return deps.space.bindRepository(spaceId, parsed.data);
 }
 

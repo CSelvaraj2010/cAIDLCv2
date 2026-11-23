@@ -1044,7 +1044,28 @@ async function Workspace({
           <p className="text-xs text-muted-foreground">
             <code>{changes.branch}</code> against <code>{changes.base}</code>
           </p>
-          {changes.files.length === 0 ? (
+          {changes.pullRequests.length > 0 ? (
+            <ul className="space-y-1 text-xs">
+              {changes.pullRequests.map((request) => (
+                <li key={request.id}>
+                  <a href={request.url} target="_blank" rel="noreferrer" className="font-medium text-brand hover:underline">
+                    Pull request{request.number ? ` #${request.number}` : ""}
+                  </a>{" "}
+                  <span className="text-muted-foreground">from <code>{request.head}</code></span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {changes.compareUrl ? (
+            <p className="text-xs">
+              The branch lives on GitHub.{" "}
+              <a href={changes.compareUrl} target="_blank" rel="noreferrer" className="font-medium text-brand hover:underline">
+                See its changes there
+              </a>
+              .
+            </p>
+          ) : null}
+          {changes.files.length === 0 && !changes.compareUrl ? (
             <p className="text-muted-foreground">No files changed yet.</p>
           ) : null}
           <ul className="space-y-0.5 font-mono text-xs">
