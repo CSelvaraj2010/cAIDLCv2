@@ -125,6 +125,8 @@ export interface Graph {
   migrate(): Promise<void>;
   project(artifact: Artifact): Promise<GraphProjection>;
   current(intentId: string): Promise<GraphCurrent>;
+  /** Drops sections and items whose artifact was superseded outside a projection (a restart). */
+  retire?(intentId: string): Promise<void>;
   /** Reject a document whose structured blocks do not parse. A missing fence is valid. */
   check(body: string): Promise<void>;
   /** Record an artifact-to-artifact edge. Both documents must already exist. */

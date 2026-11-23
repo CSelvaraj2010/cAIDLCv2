@@ -23,6 +23,8 @@ export const gateDecisionSchema = z
     decision: z.enum(gateDecisions),
     feedback: z.string().trim().max(4000).optional(),
     skipTo: z.string().regex(stageIdPattern).optional(),
+    /** Reshape (slice 21): stages not yet run that approving the plan turns off. */
+    skipStages: z.array(z.string().regex(stageIdPattern)).max(50).optional(),
   })
   .superRefine((value, context) => {
     if (value.decision === "request-changes" && !value.feedback) {

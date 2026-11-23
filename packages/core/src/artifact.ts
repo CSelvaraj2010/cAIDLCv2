@@ -45,4 +45,9 @@ export interface ArtifactStore {
   currentByStage(sessionId: string, stage: string): Promise<Artifact | undefined>;
   /** Current heads. Pass artifactType to keep one methodology type. */
   listCurrent(sessionId: string, artifactType?: string): Promise<Artifact[]>;
+  /**
+   * Marks the current artifact of every stage not in keep as superseded, so it stops counting as current
+   * (a restart, ADR 0008). Returns the stages retired. Stores without it cannot restart a run.
+   */
+  retireExcept?(sessionId: string, keep: readonly string[]): Promise<string[]>;
 }

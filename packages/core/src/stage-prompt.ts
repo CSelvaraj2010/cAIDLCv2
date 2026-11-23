@@ -83,6 +83,8 @@ export type StagePromptInput = {
   revision?: { number: number; of: number; feedback: string } | null;
   /** Notes the person gave with plan approval; every stage reads them. */
   planNotes?: string | null;
+  /** Set on a restarted run (ADR 0008): where it restarted from and the person's guidance. Every stage reads it. */
+  courseCorrection?: { fromStage: string; guidance: string } | null;
   /** Questions the person already answered earlier in this run. A later stage reads them instead of asking again. */
   answered?: readonly { stageId: string; text: string; answer: string }[];
   /** The space's deployment environments (Space settings > Environment). */
@@ -161,6 +163,23 @@ export function assembleStagePrompt(input: StagePromptInput): string {
       [
         "The person answered these in earlier stages. Treat the answers as decided; do not ask them again.",
         ...input.answered.map((item) => `- (${item.stageId}) ${item.text}\n  Answer: ${item.answer}`),
+      ].join("\n"),
+    );
+  }
+  if (input.courseCorrection) {
+    sections.push(
+      "## Course correction",
+      [
+        `A person restarted this intent from the ${input.courseCorrection.fromStage} stage and gave this guidance:`,
+        "",
+        input.courseCorrection.guidance
+          .trim()
+          .split(/\r?\n/)
+          .map((line) => `> ${line}`)
+          .join("\n"),
+        "",
+        `- Stages before ${input.courseCorrection.fromStage} are kept; read their artifacts through the caidlc MCP tools.`,
+        "- Work from this stage onward was set aside. Follow the guidance where it differs from earlier results or answers.",
       ].join("\n"),
     );
   }

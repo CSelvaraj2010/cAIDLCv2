@@ -48,6 +48,8 @@ export function GateCard(props: {
   error?: string
   /** A NOT-READY review's required actions, offered as change-request feedback. */
   suggestedFeedback?: string | null
+  /** Plan approval: stages not run yet, which approving can turn off (Reshape, slice 21). */
+  reshapeStages?: string[]
 }) {
   const [state, action, pending] = useActionState<GateFormState, FormData>(answerGateAction.bind(null, props.runId), {})
   const [skipTo, setSkipTo] = useState(props.laterStages[0] ?? "")
@@ -122,6 +124,22 @@ export function GateCard(props: {
             </button>
           ) : null}
           {offers("skip-to") ? <input type="hidden" name="skipTo" value={skipTo} /> : null}
+          {props.kind === "plan-approval" && (props.reshapeStages?.length ?? 0) > 1 ? (
+            <details className="rounded-md border bg-background/60 p-2">
+              <summary className="cursor-pointer text-xs font-medium">Reshape: turn off stages</summary>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Ticked stages are skipped when you approve the plan. Everything else runs in order.
+              </p>
+              <div className="mt-2 grid gap-1 sm:grid-cols-2">
+                {props.reshapeStages?.map((stage) => (
+                  <label key={stage} className="flex items-center gap-2 text-xs">
+                    <input type="checkbox" name="skipStages" value={stage} className="size-3.5" />
+                    {stage}
+                  </label>
+                ))}
+              </div>
+            </details>
+          ) : null}
           <div className="flex flex-wrap items-center gap-2">
             {offers("approve") ? (
               <Button type="submit" name="decision" value="approve" disabled={pending}>

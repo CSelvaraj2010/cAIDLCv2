@@ -19,6 +19,24 @@ export const eventSchema = z.object({
 
 export type Event = z.infer<typeof eventSchema>;
 
+const restartStageIdPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/**
+ * A restart of an earlier run from one of its stages (ADR 0008). The new run carries the stages before
+ * fromStage, runs fromStage onward with the guidance, and uses revised answers in place of the old ones.
+ */
+export const restartSchema = z.object({
+  of: z.string().min(1).max(200),
+  fromStage: z.string().regex(restartStageIdPattern),
+  guidance: z.string().trim().min(1).max(4000),
+  revisedAnswers: z
+    .array(z.object({ stageId: z.string().regex(restartStageIdPattern), text: z.string().min(1).max(2000), answer: z.string().trim().min(1).max(4000) }))
+    .max(20)
+    .default([]),
+});
+
+export type Restart = z.infer<typeof restartSchema>;
+
 export const intentInputSchema = z.object({
   sessionId: z.string().uuid(),
   text: z.string().min(1),
@@ -36,6 +54,8 @@ export const intentInputSchema = z.object({
   startedBy: z.string().min(1).max(200).optional(),
   /** Started by the space's Auto-start toggle with its default scope, not from Compose (slice 20b). */
   autoStarted: z.boolean().optional(),
+  /** Set when this run restarts an earlier run of the same intent from a stage (slice 21). */
+  restart: restartSchema.optional(),
 });
 
 export type IntentInput = z.infer<typeof intentInputSchema>;

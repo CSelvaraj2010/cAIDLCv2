@@ -52,14 +52,20 @@ export async function prepareCheckout(input: {
   base: string;
   branch: string;
   dir: string;
+  /**
+   * A restarted run's starting point (ADR 0008): a commit on an earlier run's branch. Used only while the
+   * intent branch does not exist yet; the new branch starts there instead of at the base branch.
+   */
+  seed?: { branch: string; commit: string } | null;
 }): Promise<{ created: boolean; head: string }> {
   await rm(input.dir, { recursive: true, force: true });
   await mkdir(path.dirname(input.dir), { recursive: true });
   const exists = await remoteHasBranch(input.remote, input.branch);
-  const from = exists ? input.branch : input.base;
+  const seed = !exists && input.seed && /^[0-9a-f]{40}$/.test(input.seed.commit) ? input.seed : null;
+  const from = exists ? input.branch : seed ? seed.branch : input.base;
   await git(path.dirname(input.dir), ["clone", "--quiet", "--no-hardlinks", "--config", "core.autocrlf=false", "--branch", from, input.remote, input.dir]);
   if (!exists) {
-    await git(input.dir, ["checkout", "--quiet", "-b", input.branch]);
+    await git(input.dir, seed ? ["checkout", "--quiet", "-b", input.branch, seed.commit] : ["checkout", "--quiet", "-b", input.branch]);
   }
   const head = (await git(input.dir, ["rev-parse", "HEAD"])).trim();
   return { created: !exists, head };

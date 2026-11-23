@@ -6,7 +6,9 @@ import { NeedsApproval, StatusPill } from "@/components/shell/status"
 import { requireViewer, roleOn } from "@/lib/auth"
 import { gateLabel } from "@/lib/runs"
 import {
+  answeredQuestionsOf,
   artifactsOf,
+  restartLinks,
   changesOf,
   sessionHeader,
   phaseChecksOf,
@@ -24,6 +26,7 @@ import { PhaseCheckCard } from "@/components/session/phase-check-card"
 import { Prose } from "@/components/session/prose"
 import { QuestionCard } from "@/components/session/question-card"
 import { CancelRun } from "@/components/session/cancel-run"
+import { RestartForm } from "@/components/session/restart-form"
 import { DiscussionPanel } from "@/components/session/discussion-panel"
 import { discussions, mentionables } from "@/lib/discussions"
 import { ReviewCard } from "@/components/session/review-card"
@@ -232,6 +235,19 @@ export default async function SessionPage({
   const { stages, phases } = await stagesOf(runId)
   const ran = stages.filter((stage) => stage.status !== "SKIPPED")
   const followed = followedStage(ran, selectedStage)
+  const links = await restartLinks(runId)
+  const answeredHere = followed ? await answeredQuestionsOf(runId, followed.stageInstanceId) : []
+  // Restart from a stage (ADR 0008): the run must have reached it, not be mid-stage, and not be restarted already.
+  const canRestart =
+    !!followed &&
+    !links.restartedAs &&
+    header.rawStatus !== "RUNNING" &&
+    followed.status !== "PENDING" &&
+    followed.status !== "RUNNING" &&
+    roleAllows(role, "answer")
+  const followedAt = followed ? stages.findIndex((stage) => stage.stageId === followed.stageId) : -1
+  const restartLater = followedAt >= 0 ? stages.slice(followedAt + 1).filter((stage) => stage.status !== "SKIPPED").map((stage) => stage.stageId) : []
+  const waitingRun = header.rawStatus === "WAITING"
   const stagePhase = new Map(
     stages.map((stage) => [stage.stageId, stage.phaseId])
   )
@@ -240,7 +256,8 @@ export default async function SessionPage({
     followed ? stageDetail(runId, followed.stageId) : Promise.resolve(null),
     pool()
       .query<{ gate_id: string }>(
-        "select gate_id from execution_gates where execution_id = $1 and status = 'PENDING'",
+        // A cancelled run (or one that was restarted) waits on no one, though its last gate row stays open.
+        "select gate_id from execution_gates where execution_id = $1 and status = 'PENDING' and (select status from executions where id = $1) <> 'CANCELLED'",
         [runId]
       )
       .then((result) => result.rows.map((row) => row.gate_id)),
@@ -364,6 +381,29 @@ export default async function SessionPage({
             phases={phases.filter((phase) => phase.state !== "skipped")}
           />
         </div>
+        {links.restartedAs ? (
+          <p className="mt-2 rounded-md border border-brand/30 bg-brand/5 px-3 py-2 text-xs">
+            This run was restarted from <span className="font-medium">{links.restartedAs.fromStage}</span>. Its results from
+            that stage on are history.{" "}
+            <Link href={`/intents/${links.restartedAs.runId}`} className="font-medium text-brand hover:underline">
+              Open the restarted run
+            </Link>
+          </p>
+        ) : null}
+        {links.restartOf ? (
+          <div className="mt-2 rounded-md border border-brand/30 bg-brand/5 px-3 py-2 text-xs">
+            <p>
+              Restarted from <span className="font-medium">{links.restartOf.fromStage}</span> of{" "}
+              <Link href={`/intents/${links.restartOf.runId}`} className="font-medium text-brand hover:underline">
+                the earlier run
+              </Link>
+              . Stages before it are carried over.
+            </p>
+            {links.restartOf.guidance ? (
+              <p className="mt-1 whitespace-pre-wrap text-muted-foreground">Course correction: {links.restartOf.guidance}</p>
+            ) : null}
+          </div>
+        ) : null}
         <nav
           aria-label="Run"
           className="mt-3 -mb-2 flex gap-1 overflow-x-auto text-sm"
@@ -427,6 +467,18 @@ export default async function SessionPage({
               maxRevisions={gate.maxRevisions}
               options={gate.options}
               laterStages={gate.laterStages}
+              reshapeStages={
+                gate.kind === "plan-approval"
+                  ? stages
+                      .filter(
+                        (stage) =>
+                          stage.status === "PENDING" &&
+                          !links.carried.includes(stage.stageId) &&
+                          stage.stageId !== links.restartOf?.fromStage
+                      )
+                      .map((stage) => stage.stageId)
+                  : undefined
+              }
               error={gate.error}
               canAnswer={roleAllows(role, "answer")}
               suggestedFeedback={
@@ -726,6 +778,29 @@ export default async function SessionPage({
                       </div>
                     ))}
                   </section>
+                ) : null}
+                {followed && answeredHere.length > 0 ? (
+                  <section aria-label="Questions answered" className="space-y-1.5">
+                    <h3 className="text-xs font-semibold text-muted-foreground">Questions answered</h3>
+                    {answeredHere.map((question) => (
+                      <div key={question.text} className="space-y-1.5 rounded border-l-4 border-l-muted-foreground/30 bg-muted/30 px-3 py-2 text-xs">
+                        <p className="font-medium">{question.text}</p>
+                        <p className="whitespace-pre-wrap">{question.answer}</p>
+                        {canRestart ? (
+                          <RestartForm
+                            runId={runId}
+                            fromStage={followed.stageId}
+                            laterStages={restartLater}
+                            waiting={waitingRun}
+                            revise={{ text: question.text, answer: question.answer }}
+                          />
+                        ) : null}
+                      </div>
+                    ))}
+                  </section>
+                ) : null}
+                {canRestart && followed ? (
+                  <RestartForm runId={runId} fromStage={followed.stageId} laterStages={restartLater} waiting={waitingRun} />
                 ) : null}
                 {activity.length > 0 ? (
                   <details

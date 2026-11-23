@@ -118,9 +118,11 @@ export async function intentsOf(spaceId: string, search?: string): Promise<Inten
        (select payload->>'phase' from execution_events v where v.execution_id = x.id and v.type = 'phase-started' order by seq desc limit 1) as current_phase,
        (select count(*) from execution_stages s where s.execution_id = x.id and s.status = 'SUCCEEDED') as done,
        (select count(*) from execution_stages s where s.execution_id = x.id and s.status <> 'SKIPPED') as total,
-       (select g.gate_id from execution_gates g where g.execution_id = x.id and g.status = 'PENDING' limit 1) as pending_gate
+       (select g.gate_id from execution_gates g where g.execution_id = x.id and g.status = 'PENDING' and x.status <> 'CANCELLED' limit 1) as pending_gate
      from executions x
      where x.space_id = $1
+       -- A restarted run leaves the board; its restart takes its place (ADR 0008).
+       and not exists (select 1 from execution_events r where r.execution_id = x.id and r.type = 'run-restarted')
      order by x.updated_at desc
      limit 300`,
     [spaceId],
