@@ -39,12 +39,13 @@ export default async function SourceControlSettingsPage() {
             className="h-9 rounded-md border bg-background px-2 text-xs"
           >
             <option value="github">GitHub</option>
+            <option value="azure-devops">Azure DevOps</option>
             <option value="local">Local git (worker host)</option>
           </select>
           <input
             name="url"
             defaultValue={binding?.url ?? ""}
-            placeholder="https://github.com/owner/repo, or a local path"
+            placeholder="https://github.com/owner/repo, https://dev.azure.com/org/project/_git/repo, or a local path"
             aria-label="Repository remote"
             disabled={!context.canEdit}
             className="h-9 rounded-md border bg-background px-2 font-mono text-xs"
@@ -72,7 +73,11 @@ export default async function SourceControlSettingsPage() {
           <p className="text-xs text-muted-foreground">
             Bound to <span className="font-medium">{binding.name}</span> on{" "}
             <code>{binding.baseBranch}</code>
-            {binding.host === "github" ? " on GitHub: delivery opens a real pull request there" : " (local: delivery opens local pull-request refs)"}.
+            {binding.host === "github"
+              ? " on GitHub: delivery opens a real pull request there"
+              : binding.host === "azure-devops"
+                ? " on Azure DevOps: delivery opens a real pull request there"
+                : " (local: delivery opens local pull-request refs)"}.
           </p>
         ) : (
           <p className="text-xs text-muted-foreground">
@@ -83,9 +88,10 @@ export default async function SourceControlSettingsPage() {
       <section className="space-y-3">
         <h2 className="font-semibold">Provider tokens</h2>
         <p className="text-xs text-muted-foreground">
-          The space&apos;s GitHub token clones, pushes the intent branch and opens pull requests. It needs
-          Contents and Pull requests write access to the repository. It stays on the worker: stages, agents
-          and records never see it. Azure DevOps arrives with slice 25.
+          The space&apos;s token for the bound host clones, pushes the intent branch and opens pull requests.
+          A GitHub token needs Contents and Pull requests write access to the repository; an Azure DevOps
+          personal access token needs Code (Read &amp; write). Tokens stay on the worker: stages, agents and
+          records never see them.
         </p>
         <Credentials
           spaceId={context.space.id}

@@ -20,9 +20,38 @@ export function githubRepository(url: string): { owner: string; repo: string; ap
   return { owner, repo, apiBase: host === "github.com" ? "https://api.github.com" : `https://${host}/api/v3` };
 }
 
+const AZURE_URL = /^https:\/\/dev\.azure\.com\/([A-Za-z0-9_.-]+)\/([^/?#]+)\/_git\/([^/?#]+?)\/?$/;
+const AZURE_LEGACY_URL = /^https:\/\/([A-Za-z0-9-]+)\.visualstudio\.com\/(?:DefaultCollection\/)?([^/?#]+)\/_git\/([^/?#]+?)\/?$/;
+
+/**
+ * organization, project and repository from an Azure DevOps HTTPS clone URL (dev.azure.com or the older
+ * <org>.visualstudio.com form). The portal's clone URL carries the organization as a user name
+ * (https://org@dev.azure.com/...); that name is not a secret and is dropped.
+ */
+export function azureDevOpsRepository(url: string): { organization: string; project: string; repo: string; apiBase: string; webBase: string } | null {
+  const bare = url.replace(/^https:\/\/[^@/:]+@/, "https://");
+  const match = AZURE_URL.exec(bare) ?? AZURE_LEGACY_URL.exec(bare);
+  if (!match) return null;
+  const [, organization, project, repo] = match as unknown as [string, string, string, string];
+  const apiBase = `https://dev.azure.com/${organization}`;
+  return {
+    organization,
+    project: decodeURIComponent(project),
+    repo: decodeURIComponent(repo),
+    apiBase,
+    webBase: `${apiBase}/${project}/_git/${repo}`,
+  };
+}
+
+/** The clone URL to store: no user name, and never a password. */
+export function normalizeRepositoryUrl(host: RepositoryHost, url: string): string {
+  if (host !== "azure-devops") return url;
+  return /^https:\/\/[^@/:]+@/.test(url) ? url.replace(/^https:\/\/[^@/:]+@/, "https://") : url;
+}
+
 /**
  * The repository a space's intents work on (ADR 0003). A local url is an absolute path on the worker
- * host; a GitHub url is its HTTPS clone URL, with no credentials in it. Azure DevOps arrives in slice 25.
+ * host; a GitHub or Azure DevOps url is its HTTPS clone URL, with no credentials in it.
  */
 export const repositoryBindingSchema = z
   .object({
@@ -43,7 +72,15 @@ export const repositoryBindingSchema = z
       }
     }
     if (value.host === "azure-devops") {
-      context.addIssue({ code: "custom", path: ["host"], message: "Azure DevOps repositories arrive in slice 25" });
+      if (/^https:\/\/[^/]*@/.test(value.url)) {
+        context.addIssue({ code: "custom", path: ["url"], message: "Store the clone URL without a user name; the token goes in Space settings" });
+      } else if (!azureDevOpsRepository(value.url)) {
+        context.addIssue({
+          code: "custom",
+          path: ["url"],
+          message: "Use the repository's HTTPS clone URL, like https://dev.azure.com/org/project/_git/repo",
+        });
+      }
     }
   });
 

@@ -62,7 +62,9 @@ test("a GitHub binding takes the HTTPS URL, refuses credentials in it, and finds
   assert.equal(leaked.success, false);
   assert.match(JSON.stringify(leaked.error?.issues), /not in the URL/);
   assert.equal(repositoryBindingSchema.safeParse({ name: "app", url: "https://github.com/acme/app", baseBranch: "main", host: "local" }).success, false);
-  assert.equal(repositoryBindingSchema.safeParse({ name: "app", url: "https://dev.azure.com/o/p/_git/r", baseBranch: "main", host: "azure-devops" }).success, false);
+  // Since slice 25 an Azure DevOps clone URL binds; a GitHub URL under that host does not.
+  assert.equal(repositoryBindingSchema.safeParse({ name: "app", url: "https://dev.azure.com/o/p/_git/r", baseBranch: "main", host: "azure-devops" }).success, true);
+  assert.equal(repositoryBindingSchema.safeParse({ name: "app", url: "https://github.com/acme/app", baseBranch: "main", host: "azure-devops" }).success, false);
 });
 
 test("git gets the token only as a per-command header in its environment", () => {
@@ -170,5 +172,62 @@ test("pr-per-unit pushes one unit branch each from the base and opens one pull r
       scratch: path.join(root, "escape-scratch"),
     }),
     /Refusing path/,
+  );
+});
+
+test("an Azure DevOps binding takes the clone URL, drops the organization user name, and refuses a password", async () => {
+  const { azureDevOpsRepository, normalizeRepositoryUrl } = await import("./repository.js");
+  assert.deepEqual(azureDevOpsRepository("https://dev.azure.com/acme/Shop%20App/_git/api"), {
+    organization: "acme",
+    project: "Shop App",
+    repo: "api",
+    apiBase: "https://dev.azure.com/acme",
+    webBase: "https://dev.azure.com/acme/Shop%20App/_git/api",
+  });
+  assert.equal(azureDevOpsRepository("https://acme.visualstudio.com/DefaultCollection/shop/_git/api")?.organization, "acme");
+  assert.equal(azureDevOpsRepository("https://github.com/acme/app"), null);
+  assert.equal(normalizeRepositoryUrl("azure-devops", "https://acme@dev.azure.com/acme/shop/_git/api"), "https://dev.azure.com/acme/shop/_git/api");
+  assert.equal(
+    repositoryBindingSchema.parse({ name: "api", url: "https://dev.azure.com/acme/shop/_git/api", baseBranch: "main", host: "azure-devops" }).host,
+    "azure-devops",
+  );
+  assert.equal(
+    repositoryBindingSchema.safeParse({ name: "api", url: "https://acme:pat@dev.azure.com/acme/shop/_git/api", baseBranch: "main", host: "azure-devops" }).success,
+    false,
+  );
+});
+
+test("the Azure DevOps provider opens a pull request, finds an active one, checks the base branch, and never echoes the token", async () => {
+  const { azureDevOpsProvider } = await import("./pull-request.js");
+  const url = "https://dev.azure.com/acme/shop/_git/api";
+  const created = fakeFetch([{ status: 201, body: { pullRequestId: 42 } }]);
+  const provider = azureDevOpsProvider({ url, token: "pat_secret", fetch: created.fetch });
+  const opened = await provider.open({ head: "aidlc/fix-1", base: "main", title: "Fix", body: "b" });
+  assert.deepEqual(opened, { number: 42, url: "https://dev.azure.com/acme/shop/_git/api/pullrequest/42", head: "aidlc/fix-1", created: true });
+  assert.equal(created.calls[0]?.url, "https://dev.azure.com/acme/shop/_apis/git/repositories/api/pullrequests?api-version=7.1");
+  assert.equal(created.calls[0]?.headers.authorization, `Basic ${Buffer.from(":pat_secret").toString("base64")}`);
+  assert.deepEqual(
+    [JSON.parse(created.calls[0]?.body ?? "{}").sourceRefName, JSON.parse(created.calls[0]?.body ?? "{}").targetRefName],
+    ["refs/heads/aidlc/fix-1", "refs/heads/main"],
+  );
+
+  const active = fakeFetch([
+    { status: 409, body: { message: "TF401179: An active pull request for the source and target branch already exists." } },
+    { status: 200, body: { value: [{ pullRequestId: 9 }] } },
+  ]);
+  const again = await azureDevOpsProvider({ url, token: "t", fetch: active.fetch }).open({ head: "aidlc/fix-1", base: "main", title: "Fix", body: "" });
+  assert.deepEqual([again.number, again.created], [9, false]);
+  assert.match(active.calls[1]?.url ?? "", /searchCriteria\.sourceRefName=refs%2Fheads%2Faidlc%2Ffix-1/);
+
+  const branches = fakeFetch([{ status: 200, body: { value: [{ name: "refs/heads/main" }] } }]);
+  await azureDevOpsProvider({ url, token: "t", fetch: branches.fetch }).check("main");
+  assert.match(branches.calls[0]?.url ?? "", /refs\?filter=heads%2Fmain&api-version=7\.1/);
+  const none = fakeFetch([{ status: 200, body: { value: [] } }]);
+  await assert.rejects(azureDevOpsProvider({ url, token: "t", fetch: none.fetch }).check("develop"), /no such project, repository or branch/);
+  // Without valid auth Azure DevOps answers 203 with a sign-in page instead of 401.
+  const signIn = fakeFetch([{ status: 203, body: {} }]);
+  await assert.rejects(
+    azureDevOpsProvider({ url, token: "pat_secret", fetch: signIn.fetch }).check("main"),
+    (error: unknown) => error instanceof ProviderError && /token was refused/.test(error.message) && !error.message.includes("pat_secret"),
   );
 });

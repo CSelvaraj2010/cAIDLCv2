@@ -1,5 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { githubGitAuth, githubProvider, platformCredential, secretKey, type GitAuth, type PullRequestProvider, type RepositoryBinding } from "@caidlc/core";
+import { azureDevOpsGitAuth, azureDevOpsProvider, githubGitAuth, githubProvider, platformCredential, secretKey, type GitAuth, type PullRequestProvider, type RepositoryBinding } from "@caidlc/core";
 import { PostgresCredentials, PostgresNotifications } from "@caidlc/space";
 import { ComposeError, suggestCompose, type ScopeChoice } from "./compose-ai.js";
 import { randomBytes } from "node:crypto";
@@ -81,11 +81,18 @@ export async function compose(databaseUrl: string) {
     spaceId: string,
     binding: RepositoryBinding,
   ): Promise<{ auth: GitAuth | null; provider: PullRequestProvider | null }> => {
-    if (binding.host !== "github") return { auth: null, provider: null };
-    const stored = credentials ? await credentials.resolve({ kind: "github", spaceId, personId: null }) : undefined;
-    const token = stored?.value ?? platformCredential("github", process.env);
-    if (!token) throw new Error("No GitHub token is set for this space. Add one in Space settings > Source control.");
-    return { auth: githubGitAuth(token), provider: githubProvider({ url: binding.url, token }) };
+    if (binding.host === "local") return { auth: null, provider: null };
+    const kind = binding.host === "github" ? "github" : "azure-devops";
+    const stored = credentials ? await credentials.resolve({ kind, spaceId, personId: null }) : undefined;
+    const token = stored?.value ?? platformCredential(kind, process.env);
+    if (!token) {
+      throw new Error(
+        `No ${kind === "github" ? "GitHub token" : "Azure DevOps personal access token"} is set for this space. Add one in Space settings > Source control.`,
+      );
+    }
+    return kind === "github"
+      ? { auth: githubGitAuth(token), provider: githubProvider({ url: binding.url, token }) }
+      : { auth: azureDevOpsGitAuth(token), provider: azureDevOpsProvider({ url: binding.url, token }) };
   };
   const session = new PostgresSession(pool);
   await session.migrate();

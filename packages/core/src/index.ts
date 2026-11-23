@@ -354,7 +354,9 @@ export type { PromptBlock, StageHeader, StagePromptInput } from "./stage-prompt.
 export {
   branchRecordSchema,
   checkpointMessage,
+  azureDevOpsRepository,
   githubRepository,
+  normalizeRepositoryUrl,
   intentBranch,
   repositoryBindingSchema,
   repositoryHostSchema,
@@ -477,5 +479,5 @@ export {
   zipStore,
 } from "./workspace-export.js";
 export type { AuditEntry, ExportFile, Harness, HarnessLayout, StateInput, StateStage } from "./workspace-export.js";
-export { ProviderError, githubProvider, openHostedDelivery } from "./pull-request.js";
+export { ProviderError, azureDevOpsProvider, githubProvider, openHostedDelivery } from "./pull-request.js";
 export type { HostedUnit, OpenedPullRequest, PullRequestProvider } from "./pull-request.js";

@@ -1058,7 +1058,7 @@ async function Workspace({
           ) : null}
           {changes.compareUrl ? (
             <p className="text-xs">
-              The branch lives on GitHub.{" "}
+              The branch lives on the repository host.{" "}
               <a href={changes.compareUrl} target="_blank" rel="noreferrer" className="font-medium text-brand hover:underline">
                 See its changes there
               </a>

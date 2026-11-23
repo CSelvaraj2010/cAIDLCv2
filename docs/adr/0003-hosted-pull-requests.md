@@ -32,3 +32,10 @@ Slice 3 (2026-11-16) built the engine-owned branch and per-stage commits on a lo
 - git receives the token only as an `http.extraHeader` in the command's environment (`GIT_CONFIG_COUNT`), never in a URL, on the command line, or in `.git/config`. The sandbox's checkout therefore carries no credential.
 - `intent-pr` opens one pull request from the intent branch the stages committed to. `pr-per-unit` pushes `<intent branch>--unit-<unit>` with that unit's declared files on the base branch, as this ADR names it. An already open pull request for the same head is found and reused, so a retried delivery does not fail.
 - The Changes tab links to the pull request and to GitHub's compare view, because the web app keeps no clone of a hosted repository.
+
+## Slice 25 (2026-11-22)
+
+- Azure DevOps binds by its HTTPS clone URL, `https://dev.azure.com/<org>/<project>/_git/<repo>` or the older `<org>.visualstudio.com` form. The portal's URL names the organization as a user (`https://org@dev.azure.com/...`); that name is dropped and the URL is stored without it. A URL with a password in it is refused.
+- Azure DevOps authenticates with a personal access token that has Code (Read & write), sent as Basic auth with an empty user name, both to git (as the per-command header) and to the REST API (`api-version=7.1`). A service principal is not built yet.
+- An already active pull request for the same source and target (TF401179) is found and reused. An unauthenticated call, which Azure DevOps answers with 203 and a sign-in page instead of 401, is reported as a refused token.
+- The Changes tab links to the pull request and to the repository's branch comparison.

@@ -426,3 +426,25 @@ test("a GitHub repository binds after the host confirms the token reaches its ba
   await refusal(bindRepository(deps, { url: "https://tok@github.com/acme/shop-api", baseBranch: "main" }), 400);
   assert.equal(calls.bound.length, 1);
 });
+
+test("an Azure DevOps clone URL binds as azure-devops, without the organization user name (slice 25)", async () => {
+  const { deps, calls } = fakeDeps();
+  const seen: { url: string; host: string; base: string }[] = [];
+  deps.repositoryAccess = async (_spaceId, binding) => ({
+    provider: {
+      async check(base: string) {
+        seen.push({ url: binding.url, host: binding.host, base });
+      },
+    },
+  });
+  const bound = await bindRepository(deps, { url: "https://acme@dev.azure.com/acme/Shop%20App/_git/orders-api", baseBranch: "main" });
+  assert.deepEqual(bound, {
+    name: "orders-api",
+    url: "https://dev.azure.com/acme/Shop%20App/_git/orders-api",
+    baseBranch: "main",
+    host: "azure-devops",
+  });
+  assert.deepEqual(seen, [{ url: "https://dev.azure.com/acme/Shop%20App/_git/orders-api", host: "azure-devops", base: "main" }]);
+  await refusal(bindRepository(deps, { url: "https://acme:pat@dev.azure.com/acme/shop/_git/api", baseBranch: "main" }), 400);
+  assert.equal(calls.bound.length, 1);
+});

@@ -1,6 +1,6 @@
 import { buildDelivery, environmentRecordSchema, pullRequestsFor, traceFiles, type DeliveryRecord, type EnvironmentRecord } from "./delivery.js";
 import { branchChanges, publishUnitBranch, type GitAuth } from "./engine-git.js";
-import { githubRepository, type RepositoryHost } from "./repository.js";
+import { azureDevOpsRepository, githubRepository, type RepositoryHost } from "./repository.js";
 import type { PrStrategy } from "./space.js";
 
 /**
@@ -83,6 +83,82 @@ export function githubProvider(input: { url: string; token: string; fetch?: Fetc
           const pulls = (await listed.json()) as { number: number; html_url: string }[];
           const existing = pulls[0];
           if (existing) return { number: existing.number, url: existing.html_url, head: request.head, created: false };
+        }
+      }
+      throw await failure(response, `open a pull request from ${request.head}`);
+    },
+  };
+}
+
+const AZURE_API = "api-version=7.1";
+
+/**
+ * Azure DevOps Repos with a personal access token (slice 25). The token needs Code (Read & write); it is
+ * sent as Basic auth with an empty user name, as Azure DevOps expects for a PAT.
+ */
+export function azureDevOpsProvider(input: { url: string; token: string; fetch?: Fetch }): PullRequestProvider {
+  const repository = azureDevOpsRepository(input.url);
+  if (!repository) throw new ProviderError(400, "Not an Azure DevOps repository URL");
+  const call = (input.fetch ?? (fetch as unknown as Fetch)) as Fetch;
+  const headers = {
+    accept: "application/json",
+    authorization: `Basic ${Buffer.from(`:${input.token}`).toString("base64")}`,
+    "user-agent": "caidlc",
+  };
+  const base = `${repository.apiBase}/${encodeURIComponent(repository.project)}/_apis/git/repositories/${encodeURIComponent(repository.repo)}`;
+  const pageOf = (id: number) => `${repository.webBase}/pullrequest/${id}`;
+  const failure = async (response: { status: number; json(): Promise<unknown> }, doing: string) => {
+    const body = (await response.json().catch(() => ({}))) as { message?: string };
+    const reason =
+      response.status === 401 || response.status === 203
+        ? "the Azure DevOps token was refused"
+        : response.status === 403
+          ? "the Azure DevOps token may not do this (it needs Code: Read & write on this project)"
+          : response.status === 404
+            ? "Azure DevOps found no such project, repository or branch for this token"
+            : (body.message ?? `Azure DevOps answered ${response.status}`);
+    return new ProviderError(response.status, `Could not ${doing}: ${reason}`);
+  };
+  const ref = (branch: string) => `refs/heads/${branch}`;
+  return {
+    host: "azure-devops",
+    async check(branch) {
+      const query = new URLSearchParams({ filter: `heads/${branch}` });
+      const response = await call(`${base}/refs?${query.toString()}&${AZURE_API}`, { method: "GET", headers });
+      // An unauthenticated call is answered 203 with a sign-in page, not 401.
+      if (!response.ok || response.status === 203) throw await failure(response, `read ${repository.project}/${repository.repo}@${branch}`);
+      const refs = (await response.json()) as { value?: { name: string }[] };
+      if (!(refs.value ?? []).some((item) => item.name === ref(branch))) {
+        throw await failure({ status: 404, json: async () => ({}) }, `read ${repository.project}/${repository.repo}@${branch}`);
+      }
+    },
+    async open(request) {
+      const response = await call(`${base}/pullrequests?${AZURE_API}`, {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({
+          sourceRefName: ref(request.head),
+          targetRefName: ref(request.base),
+          title: request.title.slice(0, 400),
+          description: request.body.slice(0, 4000),
+        }),
+      });
+      if (response.ok && response.status !== 203) {
+        const pull = (await response.json()) as { pullRequestId: number };
+        return { number: pull.pullRequestId, url: pageOf(pull.pullRequestId), head: request.head, created: true };
+      }
+      if (response.status === 409) {
+        // TF401179: an active pull request already exists for this source and target.
+        const query = new URLSearchParams({
+          "searchCriteria.sourceRefName": ref(request.head),
+          "searchCriteria.targetRefName": ref(request.base),
+          "searchCriteria.status": "active",
+        });
+        const listed = await call(`${base}/pullrequests?${query.toString()}&${AZURE_API}`, { method: "GET", headers });
+        if (listed.ok) {
+          const pulls = (await listed.json()) as { value?: { pullRequestId: number }[] };
+          const existing = pulls.value?.[0];
+          if (existing) return { number: existing.pullRequestId, url: pageOf(existing.pullRequestId), head: request.head, created: false };
         }
       }
       throw await failure(response, `open a pull request from ${request.head}`);

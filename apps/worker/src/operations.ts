@@ -16,7 +16,10 @@ import {
   learningEventName,
   learningGateId,
   remoteHasBranch,
+  normalizeRepositoryUrl,
   repositoryBindingSchema,
+  repositoryHostSchema,
+  type RepositoryHost,
   resumeTarget,
   restartSchema,
   type ExecutionHeader,
@@ -174,10 +177,19 @@ export async function bindRepository(
   request: { url?: unknown; baseBranch?: unknown; name?: unknown; spaceId?: unknown; host?: unknown },
   hasBranch: (url: string, branch: string) => Promise<boolean> = remoteHasBranch,
 ): Promise<RepositoryBinding> {
-  const url = typeof request.url === "string" ? request.url.trim() : "";
+  const given = typeof request.url === "string" ? request.url.trim() : "";
   const baseBranch = typeof request.baseBranch === "string" && request.baseBranch ? request.baseBranch : "main";
-  const host = typeof request.host === "string" && request.host ? request.host : /^https:\/\//i.test(url) ? "github" : "local";
-  const fallbackName = url.replace(/[\\/]+$/, "").split(/[\\/]/).pop()?.replace(/\.git$/, "") ?? "";
+  const host =
+    typeof request.host === "string" && request.host
+      ? request.host
+      : /^https:\/\/([^/@]+@)?(dev\.azure\.com|[A-Za-z0-9-]+\.visualstudio\.com)\//i.test(given)
+        ? "azure-devops"
+        : /^https:\/\//i.test(given)
+          ? "github"
+          : "local";
+  // Azure DevOps's clone URL names the organization as a user; that name is dropped, never stored.
+  const url = repositoryHostSchema.safeParse(host).success ? normalizeRepositoryUrl(host as RepositoryHost, given) : given;
+  const fallbackName = decodeURIComponent(url.replace(/[\\/]+$/, "").split(/[\\/]/).pop()?.replace(/\.git$/, "") ?? "").replace(/[^A-Za-z0-9._-]+/g, "-");
   const name = typeof request.name === "string" && request.name ? request.name : fallbackName;
   const parsed = repositoryBindingSchema.safeParse({ name, url, baseBranch, host });
   if (!parsed.success) {
