@@ -4,6 +4,7 @@ export {
   eventTypes,
   gateAnswerSchema,
   intentInputSchema,
+  restartSchema,
   toolCallPayloadSchema,
   toolResultPayloadSchema,
 } from "./event.js";
@@ -12,6 +13,7 @@ export type {
   EventType,
   GateAnswer,
   IntentInput,
+  Restart,
   ToolCallPayload,
   ToolResultPayload,
 } from "./event.js";

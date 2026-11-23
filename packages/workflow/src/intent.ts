@@ -182,6 +182,14 @@ export function createIntentWorkflow(
         if (input.autoStarted) {
           await execution.appendEvent(runId, "auto-started", { toggle: "auto-start", startedBy: input.startedBy ?? null });
         }
+        if (input.restart) {
+          await execution.appendEvent(runId, "restarted-from", {
+            of: input.restart.of,
+            fromStage: input.restart.fromStage,
+            guidance: input.restart.guidance,
+            revisedAnswers: input.restart.revisedAnswers.length,
+          });
+        }
         // The run's own copy of the toggle (ADR 0007): a later change to the space leaves this run as it was.
         // Runs pinned before slice 20b cached no value here, so they keep waiting for a person.
         const autoApprovePlans = header.settings?.automation.autoApprovePlans;
@@ -211,7 +219,7 @@ export function createIntentWorkflow(
       });
 
       await step.run("record-intent", async () => {
-        const event = await session.emitEvent(input.sessionId, "user", { text: input.text });
+        const event = await session.emitEvent(input.sessionId, "user", { text: input.restart ? input.restart.guidance : input.text });
         return { seq: event.seq };
       });
 
@@ -335,6 +343,80 @@ export function createIntentWorkflow(
         return { pending: plan.stages.length, skipped: (plan.skipped ?? []).length };
       });
 
+      // A restart (ADR 0008): carry the stages before fromStage, retire every later result, and find where
+      // the new branch starts on the earlier run's branch. Runs without a restart never take this step.
+      const restarted = input.restart
+        ? await step.run("prepare-restart", async () => {
+            const restart = input.restart!;
+            const index = plan.stages.findIndex((planned) => planned.stageId === restart.fromStage);
+            if (index < 0) {
+              await execution.setStatus(runId, "FAILED");
+              throw new Error(`Stage ${restart.fromStage} is not in this run's plan`);
+            }
+            if (!artifacts.retireExcept) {
+              await execution.setStatus(runId, "FAILED");
+              throw new Error("This artifact store cannot retire results, so the run cannot restart");
+            }
+            const carried = plan.stages.slice(0, index).map((planned) => planned.stageId);
+            const earlier = await execution.events(restart.of);
+            const prepared = [...earlier].reverse().find((event) => event.type === "restart-prepared")?.payload as
+              | { seed?: { branch: string; commit: string } | null; answers?: { stageId: string; text: string; answer: string }[] }
+              | undefined;
+            const retired = await artifacts.retireExcept(input.sessionId, carried);
+            await graph.retire?.(input.sessionId);
+            // The new branch starts at the last commit a carried stage made on the earlier branch.
+            const opened = [...earlier].reverse().find((event) => event.type === "branch-opened")?.payload as { branch?: string } | undefined;
+            const lastCommit = [...earlier]
+              .reverse()
+              .find((event) => {
+                const payload = event.payload as { stageId?: string; commit?: string | null };
+                return event.type === "stage-committed" && !!payload.commit && carried.includes(payload.stageId ?? "");
+              })?.payload as { commit?: string } | undefined;
+            const seed =
+              lastCommit?.commit && opened?.branch
+                ? { branch: opened.branch, commit: lastCommit.commit }
+                : carried.length > 0 && prepared?.seed
+                  ? prepared.seed
+                  : null;
+            // Answers carried from the earlier run (and its own restart), then the revised answers in their place.
+            const answers: { stageId: string; text: string; answer: string }[] = (prepared?.answers ?? []).filter((item) =>
+              carried.includes(item.stageId),
+            );
+            for (const question of await execution.questions(restart.of)) {
+              const stageId = question.stageInstanceId.slice(restart.of.length + 1);
+              if (question.answer === null || !carried.includes(stageId)) continue;
+              answers.push({ stageId, text: question.text, answer: question.answer });
+            }
+            for (const revised of restart.revisedAnswers) {
+              const at = answers.findIndex((item) => item.stageId === revised.stageId && item.text === revised.text);
+              if (at >= 0) answers[at] = revised;
+              else answers.push(revised);
+            }
+            // Delivery notes of carried stages come from their current artifacts.
+            const notes: { stageId: string; note: ReturnType<typeof snapshotStageDelivery> }[] = [];
+            for (const stageId of carried) {
+              const artifact = await artifacts.currentByStage(input.sessionId, stageId);
+              if (!artifact) continue;
+              try {
+                notes.push({ stageId, note: snapshotStageDelivery(stageId, artifact.body) });
+              } catch {
+                // A carried artifact that no longer parses adds nothing to delivery.
+              }
+            }
+            await execution.appendEvent(runId, "restart-prepared", {
+              of: restart.of,
+              fromStage: restart.fromStage,
+              carried,
+              retired,
+              seed,
+              answers,
+              revised: restart.revisedAnswers,
+            });
+            return { carried, seed, answers, notes };
+          })
+        : null;
+      const carriedStages = new Set(restarted?.carried ?? []);
+
       const branch = await step.run("open-branch", async () => {
         const binding = await spaces.repository(input.spaceId);
         if (!binding) return null;
@@ -343,6 +425,7 @@ export function createIntentWorkflow(
           repository: binding.name,
           base: binding.baseBranch,
           branch: name,
+          ...(restarted?.seed ? { from: restarted.seed } : {}),
         });
         return { repository: binding.name, url: binding.url, base: binding.baseBranch, name };
       });
@@ -509,6 +592,7 @@ export function createIntentWorkflow(
             decision: decision.decision,
             ...(decision.feedback ? { feedback: decision.feedback } : {}),
             ...(decision.skipTo ? { skipTo: decision.skipTo } : {}),
+            ...(decision.skipStages?.length ? { skipStages: decision.skipStages } : {}),
           });
           // A question gate answered with free text (the CLI) is a chat reply.
           const questions = spec.kind === "question" ? (parsed.questions ?? { mode: "chat" as const, answers: [], message: parsed.text }) : undefined;
@@ -543,7 +627,9 @@ export function createIntentWorkflow(
       let skipUntil: string | null = null;
       const planToggle = (pinned as { autoApprovePlans?: { on: boolean; setBy: { id: string; name: string } | null } | null } | undefined)
         ?.autoApprovePlans;
-      if (ceremony.planApproval && planToggle?.on) {
+      const reshaped = new Set<string>();
+      const presentsPlan = ceremony.planApproval || !!input.restart;
+      if (presentsPlan && planToggle?.on) {
         // Auto-approve plans answers this gate and no other; every later gate still waits for a member.
         await step.run("auto-approve-plan", async () => {
           const event = await execution.appendEvent(runId, "plan-approval-skipped", {
@@ -553,14 +639,24 @@ export function createIntentWorkflow(
           });
           return { seq: event.seq };
         });
-      } else if (ceremony.planApproval) {
+      } else if (presentsPlan) {
         const planDecision = await awaitPause(pauseSpec("plan-approval"), `${runId}:plan`, {
           open: "open-plan-approval",
           wait: "plan-approval",
           resume: "resume-plan-approval",
         });
         planNotes = planDecision?.feedback ?? null;
-        if (planDecision?.decision === "skip-to" && plan.stages.some((item) => item.stageId === planDecision.skipTo)) {
+        for (const stageId of planDecision?.skipStages ?? []) {
+          // The stage a restart starts from always runs; reshape cannot turn it off.
+          if (plan.stages.some((item) => item.stageId === stageId) && !carriedStages.has(stageId) && stageId !== input.restart?.fromStage) {
+            reshaped.add(stageId);
+          }
+        }
+        if (
+          planDecision?.decision === "skip-to" &&
+          plan.stages.some((item) => item.stageId === planDecision.skipTo) &&
+          !carriedStages.has(planDecision.skipTo ?? "")
+        ) {
           skipUntil = planDecision.skipTo ?? null;
         }
       }
@@ -580,6 +676,28 @@ export function createIntentWorkflow(
         const phase = planned.phaseId ?? null;
         const phaseChange = phase !== currentPhase ? { from: currentPhase, to: phase } : null;
         currentPhase = phase;
+        // A restart carries the stages before the one it restarted from (ADR 0008).
+        if (carriedStages.has(stageId)) {
+          const carriedPhase = phaseChange;
+          const from = input.restart?.of ?? null;
+          await step.run(`carry:${stageId}`, async () => {
+            if (carriedPhase?.from) {
+              await execution.appendEvent(runId, "phase-completed", { phase: carriedPhase.from });
+            }
+            if (carriedPhase?.to) {
+              await execution.appendEvent(runId, "phase-started", { phase: carriedPhase.to });
+            }
+            await execution.putStage({ executionId: runId, stageInstanceId, stageId, status: "SUCCEEDED", attempt: 1 });
+            const event = await execution.appendEvent(runId, "stage-carried", { stageInstanceId, stageId, from });
+            return { seq: event.seq };
+          });
+          const carriedNote = restarted?.notes.find((item) => item.stageId === stageId)?.note;
+          if (carriedNote && !notedAt.has(stageId)) {
+            notedAt.set(stageId, noted.length);
+            noted.push(carriedNote);
+          }
+          continue;
+        }
         // A person can skip ahead from plan approval or a stage approval; the stages between are skipped.
         if (skipUntil !== null && skipUntil !== stageId) {
           const skippedPhase = phaseChange;
@@ -602,6 +720,22 @@ export function createIntentWorkflow(
           continue;
         }
         skipUntil = null;
+        // Reshape: plan approval turned this stage off.
+        if (reshaped.has(stageId)) {
+          const reshapedPhase = phaseChange;
+          await step.run(`reshape:${stageId}`, async () => {
+            if (reshapedPhase?.from) {
+              await execution.appendEvent(runId, "phase-completed", { phase: reshapedPhase.from });
+            }
+            if (reshapedPhase?.to) {
+              await execution.appendEvent(runId, "phase-started", { phase: reshapedPhase.to });
+            }
+            await execution.putStage({ executionId: runId, stageInstanceId, stageId, status: "SKIPPED", attempt: 1 });
+            const event = await execution.appendEvent(runId, "stage-skipped", { stageInstanceId, stageId, reason: "reshaped" });
+            return { seq: event.seq };
+          });
+          continue;
+        }
         const laterStages = plan.stages.slice(plan.stages.findIndex((item) => item.stageId === stageId) + 1).map((item) => item.stageId);
         let feedback: string | null = null;
         let skipTo: string | null = null;
@@ -683,6 +817,7 @@ export function createIntentWorkflow(
                 base: branch.base,
                 branch: branch.name,
                 dir: path.join(workspace, REPO_DIR),
+                seed: restarted?.seed ?? null,
               });
             } catch (error) {
               await failStage(stageInstanceId, stageId, provisioned.id, error);
@@ -746,19 +881,23 @@ export function createIntentWorkflow(
                 },
                 revision: feedback ? { number: revision, of: MAX_REVISIONS, feedback } : null,
                 planNotes,
+                courseCorrection: input.restart ? { fromStage: input.restart.fromStage, guidance: input.restart.guidance } : null,
                 environments: spaces.environments ? await spaces.environments(input.spaceId) : [],
                 settings: {
                   depth: input.depth ?? null,
                   testStrategy: input.testStrategy ?? input.depth ?? null,
                   attachments: input.attachments ?? [],
                 },
-                answered: (await execution.questions(runId))
-                  .filter((question) => question.answer !== null && question.stageInstanceId !== stageInstanceId)
-                  .map((question) => ({
-                    stageId: question.stageInstanceId.slice(runId.length + 1),
-                    text: question.text,
-                    answer: question.answer ?? "",
-                  })),
+                answered: [
+                  ...(restarted?.answers ?? []),
+                  ...(await execution.questions(runId))
+                    .filter((question) => question.answer !== null && question.stageInstanceId !== stageInstanceId)
+                    .map((question) => ({
+                      stageId: question.stageInstanceId.slice(runId.length + 1),
+                      text: question.text,
+                      answer: question.answer ?? "",
+                    })),
+                ],
               });
               await stage.sandbox.writeFile(provisioned.id, PROMPT_FILE, prompt);
               return {

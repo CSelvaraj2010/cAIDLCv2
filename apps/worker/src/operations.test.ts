@@ -10,6 +10,7 @@ import {
   cancelRun,
   describeRun,
   OperationError,
+  restartRun,
   startIntent,
   type OperationDeps,
 } from "./operations.js";
@@ -29,6 +30,10 @@ function fakeDeps(options: {
   gates?: GateState[];
   /** null: a run pinned before engine versions were recorded. */
   engineVersion?: number | null;
+  /** More recorded events, after the pin and the plan. */
+  events?: { type: string; payload: unknown }[];
+  /** The run's workflow input. */
+  input?: unknown;
 } = {}) {
   const calls = {
     started: [] as unknown[],
@@ -56,7 +61,7 @@ function fakeDeps(options: {
           error.name = "WorkflowRunNotFoundError";
           throw error;
         }
-        return makeRun(options.run ?? "paused");
+        return { ...makeRun(options.run ?? "paused"), input: options.input } as WorkflowRun;
       },
       async cancelWorkflow(params) {
         calls.cancelled.push(params.runId);
@@ -96,6 +101,7 @@ function fakeDeps(options: {
           : [
               { type: "workflow-pinned", payload: { engineVersion: options.engineVersion ?? ENGINE_VERSION } },
               { type: "stages-planned", payload: { stageIds: PLANNED } },
+              ...(options.events ?? []),
             ];
       },
     },
@@ -336,4 +342,67 @@ test("a run that started under an older engine is not resumed, but can still be 
   );
   await cancelRun(old.deps, RUN);
   assert.deepEqual(old.calls.status, ["CANCELLED"]);
+});
+
+const earlierInput = {
+  sessionId: SESSION,
+  text: "Fix slugify",
+  scopeId: "bugfix",
+  spaceId: SPACE,
+  skipStages: ["reverse-engineering"],
+  attachments: [],
+  startedBy: "owner-1",
+};
+const reached = [
+  { type: "stage-started", payload: { stageId: "requirements-analysis" } },
+  { type: "stage-started", payload: { stageId: "code-generation" } },
+];
+
+test("restart starts a new run of the same intent from a reached stage, and cancels a waiting run first (ADR 0008)", async () => {
+  const { deps, calls } = fakeDeps({ input: earlierInput, events: reached });
+  const started = await restartRun(deps, RUN, {
+    fromStage: "code-generation",
+    guidance: "  Keep the public API unchanged.  ",
+    skipStages: ["requirements-analysis", "build-and-test"],
+    startedBy: "member-2",
+  });
+  assert.equal(started.restartOf, RUN);
+  assert.deepEqual(calls.status, ["CANCELLED"]);
+  const input = calls.started[0] as Record<string, unknown>;
+  assert.equal(input.sessionId, SESSION);
+  assert.equal(input.text, "Fix slugify");
+  assert.equal(input.startedBy, "member-2");
+  // A stage before the restart point is carried, so reshape cannot turn it off; the earlier run's skips stay.
+  assert.deepEqual(input.skipStages, ["reverse-engineering", "build-and-test"]);
+  assert.deepEqual(input.restart, { of: RUN, fromStage: "code-generation", guidance: "Keep the public API unchanged.", revisedAnswers: [] });
+  const restarted = calls.events.find((event) => event.type === "run-restarted");
+  assert.deepEqual(restarted?.payload, { as: RUN, fromStage: "code-generation", by: "member-2" });
+});
+
+test("restart refuses a run mid-stage, a stage it never reached, a missing guidance, and a second restart", async () => {
+  const running = fakeDeps({ input: earlierInput, events: reached, execution: "RUNNING" });
+  assert.match(await refusal(restartRun(running.deps, RUN, { fromStage: "code-generation", guidance: "x" }), 409), /middle of a stage/);
+  const unreached = fakeDeps({ input: earlierInput, events: reached });
+  assert.match(await refusal(restartRun(unreached.deps, RUN, { fromStage: "build-and-test", guidance: "x" }), 400), /never reached/);
+  assert.equal(unreached.calls.started.length, 0);
+  const silent = fakeDeps({ input: earlierInput, events: reached });
+  await refusal(restartRun(silent.deps, RUN, { fromStage: "code-generation", guidance: "   " }), 400);
+  const twice = fakeDeps({ input: earlierInput, events: [...reached, { type: "run-restarted", payload: { as: "run-2" } }] });
+  assert.match(await refusal(restartRun(twice.deps, RUN, { fromStage: "code-generation", guidance: "x" }), 409), /already restarted/);
+  const own = fakeDeps({ input: earlierInput, events: reached });
+  await refusal(restartRun(own.deps, RUN, { fromStage: "code-generation", guidance: "x", skipStages: ["code-generation"] }), 400);
+});
+
+test("a completed run restarts without a cancel, and a revised answer travels with the restart", async () => {
+  const { deps, calls } = fakeDeps({ input: earlierInput, events: reached, execution: "SUCCEEDED", run: "completed" });
+  await restartRun(deps, RUN, {
+    fromStage: "requirements-analysis",
+    guidance: "Use the new answer.",
+    revisedAnswers: [{ stageId: "requirements-analysis", text: "Which locale?", answer: "en-GB" }],
+  });
+  assert.deepEqual(calls.status, []);
+  assert.deepEqual(calls.cancelled, []);
+  const input = calls.started[0] as { restart: { revisedAnswers: unknown[] }; startedBy: string };
+  assert.equal(input.startedBy, "owner-1");
+  assert.deepEqual(input.restart.revisedAnswers, [{ stageId: "requirements-analysis", text: "Which locale?", answer: "en-GB" }]);
 });

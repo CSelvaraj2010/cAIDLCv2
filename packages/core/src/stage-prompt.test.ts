@@ -130,3 +130,24 @@ test("the prompt states how the engine runs gates, so a stage never waits inside
   assert.match(on, /Summary confirmation is off/);
   assert.doesNotMatch(assembleStagePrompt(base), /How this engine runs gates/);
 });
+
+test("a restarted run's stages read the course correction (ADR 0008)", () => {
+  const base = {
+    stageId: "code-generation",
+    scopeId: "bugfix",
+    intentText: "Fix slugify",
+    stageBody: requirementsAnalysis,
+    leadAgent: null,
+    supportAgents: [],
+    rules: [],
+  };
+  assert.doesNotMatch(assembleStagePrompt(base), /## Course correction/);
+  const prompt = assembleStagePrompt({
+    ...base,
+    courseCorrection: { fromStage: "code-generation", guidance: "Keep the API.\nDrop the cache." },
+  });
+  assert.match(prompt, /## Course correction/);
+  assert.match(prompt, /restarted this intent from the code-generation stage/);
+  assert.match(prompt, /> Keep the API\.\n> Drop the cache\./);
+  assert.match(prompt, /Stages before code-generation are kept/);
+});

@@ -44,7 +44,15 @@ export class PostgresArtifactStore implements ArtifactStore {
          returning version`,
         [write.sessionId, write.stage],
       );
-      const previous = superseded.rows.reduce((max, row) => Math.max(max, row.version), 0);
+      // A restart (ADR 0008) may have retired every version already, so number from the highest stored.
+      const stored = await client.query<{ version: number | null }>(
+        "select max(version) as version from artifacts where session_id = $1 and stage = $2",
+        [write.sessionId, write.stage],
+      );
+      const previous = Math.max(
+        superseded.rows.reduce((max, row) => Math.max(max, row.version), 0),
+        Number(stored.rows[0]?.version ?? 0),
+      );
       const inserted = await client.query<ArtifactRow>(
         `insert into artifacts (
            id, session_id, stage, version, body, execution_id, stage_instance_id,
@@ -96,6 +104,17 @@ export class PostgresArtifactStore implements ArtifactStore {
     );
     const row = result.rows[0];
     return row ? toArtifact(row) : undefined;
+  }
+
+  async retireExcept(sessionId: string, keep: readonly string[]): Promise<string[]> {
+    const result = await this.pool.query<{ stage: string }>(
+      `update artifacts
+       set superseded_at = now()
+       where session_id = $1 and superseded_at is null and not (stage = any($2::text[]))
+       returning stage`,
+      [sessionId, [...keep]],
+    );
+    return [...new Set(result.rows.map((row) => row.stage))].sort();
   }
 
   async listCurrent(sessionId: string, artifactType?: string): Promise<Artifact[]> {

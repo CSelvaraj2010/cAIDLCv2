@@ -8,6 +8,7 @@ import {
   suggestForDraft,
   describeRun,
   OperationError,
+  restartRun,
   startIntent,
   type OperationDeps,
 } from "./operations.js";
@@ -99,6 +100,11 @@ async function handle(
         const body = await readJson(request);
         await answerLearning(deps, runId, body.stageId, body.selections);
         send(response, 202, { runId });
+        return;
+      }
+      if (parts[2] === "restart") {
+        const body = await readJson(request);
+        send(response, 202, await restartRun(deps, runId, body));
         return;
       }
       if (parts[2] === "cancel") {

@@ -117,3 +117,22 @@ test("a failed stage holds at a stage-failed gate offering retry (within the cap
   assert.equal(decisionText({ decision: "skip", feedback: "flaky" }), "Skip the failed stage. flaky");
   assert.equal(gateDecisionSchema.parse({ decision: "retry" }).decision, "retry");
 });
+
+test("approving a plan can reshape it, and a restart needs guidance and a stage (slice 21)", async () => {
+  const { gateDecisionSchema } = await import("./gate-decision.js");
+  const { restartSchema, intentInputSchema } = await import("./event.js");
+  assert.deepEqual(gateDecisionSchema.parse({ decision: "approve", skipStages: ["build-and-test"] }).skipStages, ["build-and-test"]);
+  assert.equal(gateDecisionSchema.safeParse({ decision: "approve", skipStages: ["Not A Stage"] }).success, false);
+  const restart = restartSchema.parse({ of: "run_1", fromStage: "code-generation", guidance: "  Keep the API.  " });
+  assert.equal(restart.guidance, "Keep the API.");
+  assert.deepEqual(restart.revisedAnswers, []);
+  assert.equal(restartSchema.safeParse({ of: "run_1", fromStage: "code-generation", guidance: "   " }).success, false);
+  assert.equal(restartSchema.safeParse({ of: "run_1", fromStage: "../etc", guidance: "x" }).success, false);
+  const input = intentInputSchema.parse({
+    sessionId: "9b7e2c4a-1d3f-4e5a-8b6c-0f1e2d3c4b5a",
+    text: "Fix slugify",
+    spaceId: "6f1d1b3e-7a52-4a1c-9d7e-2b8c4e1f0a11",
+    restart,
+  });
+  assert.equal(input.restart?.fromStage, "code-generation");
+});

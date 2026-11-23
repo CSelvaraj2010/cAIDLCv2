@@ -117,6 +117,21 @@ export class PostgresGraph implements Graph {
     }
   }
 
+  async retire(intentId: string): Promise<void> {
+    const intent = graphCurrentSchema.shape.intentId.parse(intentId);
+    const client = await this.pool.connect();
+    try {
+      await client.query("begin");
+      await retireSuperseded(client, intent);
+      await client.query("commit");
+    } catch (error) {
+      await client.query("rollback").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   async current(intentId: string): Promise<GraphCurrent> {
     const intent = graphCurrentSchema.shape.intentId.parse(intentId);
     const sections = await this.pool.query<SectionRow>(

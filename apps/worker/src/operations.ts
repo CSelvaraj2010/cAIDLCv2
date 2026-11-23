@@ -18,6 +18,7 @@ import {
   remoteHasBranch,
   repositoryBindingSchema,
   resumeTarget,
+  restartSchema,
   type ExecutionHeader,
   type RepositoryBinding,
   type GateState,
@@ -319,6 +320,86 @@ export async function cancelRun(deps: OperationDeps, runId: string): Promise<voi
   await deps.execution.appendEvent(runId, "run-cancelled", { from: execution.status });
 }
 
+/**
+ * Restarts a run from one of its stages as a new run of the same intent (ADR 0008). The earlier run must
+ * have reached that stage and must not be mid-stage; a waiting run is cancelled first. The new run carries
+ * the stages before fromStage, runs the rest with the guidance, and presents its plan for approval.
+ */
+export async function restartRun(
+  deps: OperationDeps,
+  runId: string,
+  request: { fromStage?: unknown; guidance?: unknown; skipStages?: unknown; revisedAnswers?: unknown; startedBy?: unknown },
+): Promise<{ runId: string; restartOf: string }> {
+  const run = await loadRun(deps, runId);
+  const execution = await deps.execution.get(runId);
+  if (!execution) {
+    throw new OperationError(404, `Run ${runId} has no execution record`);
+  }
+  if (execution.status === "RUNNING") {
+    throw new OperationError(409, "This run is in the middle of a stage. Restart it once it waits at a gate, fails, or finishes.");
+  }
+  const earlier = intentInputSchema.safeParse(run.input);
+  if (!earlier.success) {
+    throw new OperationError(422, "This run's input cannot be read, so it cannot be restarted");
+  }
+  const restart = restartSchema.safeParse({
+    of: runId,
+    fromStage: request.fromStage,
+    guidance: request.guidance,
+    revisedAnswers: request.revisedAnswers ?? [],
+  });
+  if (!restart.success) {
+    throw new OperationError(400, restart.error.issues.map((issue) => `${issue.path.join(".") || "restart"}: ${issue.message}`).join("; "));
+  }
+  const events = await deps.execution.events(runId);
+  if (events.some((event) => event.type === "run-restarted")) {
+    throw new OperationError(409, "This run was already restarted. Restart the newer run instead.");
+  }
+  const stageOf = (event: { type: string; payload?: unknown }) =>
+    event.type === "stage-started" || event.type === "stage-carried" ? ((event.payload as { stageId?: string } | undefined)?.stageId ?? null) : null;
+  const reachedAt = events.findIndex((event) => stageOf(event) === restart.data.fromStage);
+  if (reachedAt < 0) {
+    throw new OperationError(400, `This run never reached ${restart.data.fromStage}, so it cannot restart from there`);
+  }
+  // Reshape turns off stages still to run. Stages before the restart point are carried and stay.
+  const before = new Set(events.slice(0, reachedAt).map(stageOf).filter((stageId): stageId is string => stageId !== null));
+  const reshape = (Array.isArray(request.skipStages) ? request.skipStages : []).filter(
+    (item): item is string => typeof item === "string" && !before.has(item),
+  );
+  const input = intentInputSchema.safeParse({
+    sessionId: earlier.data.sessionId,
+    text: earlier.data.text,
+    scopeId: earlier.data.scopeId,
+    spaceId: earlier.data.spaceId,
+    ...(earlier.data.depth ? { depth: earlier.data.depth } : {}),
+    ...(earlier.data.testStrategy ? { testStrategy: earlier.data.testStrategy } : {}),
+    skipStages: [...new Set([...earlier.data.skipStages, ...reshape])],
+    attachments: earlier.data.attachments,
+    ...(typeof request.startedBy === "string" && request.startedBy
+      ? { startedBy: request.startedBy }
+      : earlier.data.startedBy
+        ? { startedBy: earlier.data.startedBy }
+        : {}),
+    restart: restart.data,
+  });
+  if (!input.success) {
+    throw new OperationError(400, input.error.issues.map((issue) => issue.message).join("; "));
+  }
+  if (input.data.skipStages.includes(restart.data.fromStage)) {
+    throw new OperationError(400, `${restart.data.fromStage} is the stage the run restarts from, so it cannot be turned off`);
+  }
+  if (execution.status === "WAITING") {
+    await cancelRun(deps, runId);
+  }
+  const started = await deps.engine.startWorkflow({ workflowId: deps.workflowId, input: input.data });
+  await deps.execution.appendEvent(runId, "run-restarted", {
+    as: started.id,
+    fromStage: restart.data.fromStage,
+    by: input.data.startedBy ?? null,
+  });
+  return { runId: started.id, restartOf: runId };
+}
+
 export function pendingPause(gates: readonly GateState[]): Pick<PendingPause, "gateId" | "kind"> | undefined {
   const gate = gates.find((item) => item.status === "PENDING" && !item.gateId.startsWith("learning:"));
   if (!gate) return undefined;
@@ -357,8 +438,12 @@ export async function describePause(
     | { stageIds?: unknown }
     | undefined;
   const order = Array.isArray(planned?.stageIds) ? planned.stageIds.filter((id): id is string => typeof id === "string") : [];
+  // A restart carries the stages before its restart point (ADR 0008); a skip never lands on one of those.
+  const carried = ([...events].reverse().find((event) => event.type === "restart-prepared")?.payload as { carried?: unknown } | undefined)?.carried;
+  const kept = new Set(Array.isArray(carried) ? carried.filter((id): id is string => typeof id === "string") : []);
+  const ahead = order.filter((id) => !kept.has(id));
   const laterStages =
-    open.kind === "plan-approval" ? order.slice(1) : stageId && order.includes(stageId) ? order.slice(order.indexOf(stageId) + 1) : [];
+    open.kind === "plan-approval" ? ahead.slice(1) : stageId && ahead.includes(stageId) ? ahead.slice(ahead.indexOf(stageId) + 1) : [];
   return {
     ...open,
     ...(stageId && open.kind !== "plan-approval" ? { stageId } : {}),

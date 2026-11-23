@@ -99,7 +99,7 @@ export async function sessionHeader(runId: string): Promise<SessionHeader | unde
   }>(
     `select x.id, x.space_id, x.status, x.scope_id, x.cli, x.model, x.started_at,
        (select payload->>'text' from events e where e.session_id = x.intent_id and e.type = 'user' order by seq limit 1) as text,
-       exists (select 1 from execution_gates g where g.execution_id = x.id and g.status = 'PENDING') as pending
+       exists (select 1 from execution_gates g where g.execution_id = x.id and g.status = 'PENDING' and x.status <> 'CANCELLED') as pending
      from executions x where x.id = $1`,
     [runId],
   )
@@ -258,6 +258,13 @@ function eventDetail(type: string, payload: Record<string, unknown>): string {
     return setBy?.name ? `plan approved by Auto-approve plans (set by ${setBy.name})` : "plan approved by Auto-approve plans"
   }
   if (type === "auto-started") return "started by Auto-start runs"
+  if (type === "stage-carried") return `${String(payload.stageId)} carried from ${String(payload.from ?? "the earlier run")}`
+  if (type === "restarted-from") return `restart of ${String(payload.of)} from ${String(payload.fromStage)}`
+  if (type === "run-restarted") return `restarted as ${String(payload.as)} from ${String(payload.fromStage)}`
+  if (type === "restart-prepared") {
+    const retired = Array.isArray(payload.retired) ? payload.retired.length : 0
+    return `${retired} later result(s) set aside`
+  }
   if (payload.stageId) return String(payload.stageId)
   if (payload.phase) return String(payload.phase)
   if (payload.gateId) return gateLabel(String(payload.gateId)).kind
@@ -400,4 +407,39 @@ export async function phaseChecksOf(runId: string): Promise<(PhaseCheckView & { 
     coverage: payload.coverage ?? [],
     findings: payload.findings ?? [],
   }))
+}
+
+export type RestartLinks = {
+  /** This run was restarted: the run that took its place, and from which stage. */
+  restartedAs: { runId: string; fromStage: string } | null
+  /** This run is a restart of an earlier run (ADR 0008). */
+  restartOf: { runId: string; fromStage: string; guidance: string } | null
+  /** On a restart: the stages it carried from the earlier run. */
+  carried: string[]
+}
+
+/** How a run links to its restarts, both ways. */
+export async function restartLinks(runId: string): Promise<RestartLinks> {
+  const result = await pool().query<{ type: string; payload: Record<string, unknown> }>(
+    "select type, payload from execution_events where execution_id = $1 and type in ('run-restarted', 'restarted-from', 'restart-prepared') order by seq",
+    [runId],
+  )
+  const as = result.rows.find((row) => row.type === "run-restarted")?.payload
+  const of = result.rows.find((row) => row.type === "restarted-from")?.payload
+  return {
+    restartedAs: as ? { runId: String(as.as), fromStage: String(as.fromStage) } : null,
+    restartOf: of ? { runId: String(of.of), fromStage: String(of.fromStage), guidance: String(of.guidance ?? "") } : null,
+    carried: ((result.rows.find((row) => row.type === "restart-prepared")?.payload.carried as unknown[] | undefined) ?? []).map(String),
+  }
+}
+
+/** The questions a stage asked in this run that a person answered, oldest first. */
+export async function answeredQuestionsOf(runId: string, stageInstanceId: string): Promise<{ text: string; answer: string }[]> {
+  const result = await pool().query<{ text: string; answer: string }>(
+    `select text, answer from execution_questions
+     where execution_id = $1 and stage_instance_id = $2 and answer is not null
+     order by revision, round, question_id`,
+    [runId, stageInstanceId],
+  )
+  return result.rows
 }

@@ -18,7 +18,7 @@ export type GateView = {
   laterStages: string[]
 }
 
-export type GateAnswer = { decision: GateView["options"][number]; feedback?: string; skipTo?: string }
+export type GateAnswer = { decision: GateView["options"][number]; feedback?: string; skipTo?: string; skipStages?: string[] }
 
 export class WorkerUnavailable extends Error {}
 
@@ -66,6 +66,19 @@ export async function answerQuestions(runId: string, questions: QuestionsAnswer)
 
 export async function cancelRun(runId: string): Promise<void> {
   await call("POST", `intents/${encodeURIComponent(runId)}/cancel`, {})
+}
+
+export type RestartRequest = {
+  fromStage: string
+  guidance: string
+  skipStages?: string[]
+  revisedAnswers?: { stageId: string; text: string; answer: string }[]
+  startedBy?: string
+}
+
+/** Restarts a run from one of its stages as a new run of the same intent (ADR 0008). */
+export async function restartRun(runId: string, request: RestartRequest): Promise<{ runId: string; restartOf: string }> {
+  return call("POST", `intents/${encodeURIComponent(runId)}/restart`, request)
 }
 
 export async function answerGate(runId: string, answer: GateAnswer): Promise<void> {
