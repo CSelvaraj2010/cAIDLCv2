@@ -25,3 +25,11 @@ cAIDLCv2 is heading to hosting several customers on one install (`docs/parity-ve
 
 - An install per tenant, with no tenant id in the data. Rejected by the user: one install hosts several customer organizations.
 - WorkOS organizations as the tenant record. Rejected, for the reason ADR 0002 keeps the member row: the tenant row stays ours and may name its WorkOS organization.
+
+## Slice 31c addendum: the catalog per tenant
+
+- A catalog owner is `SYSTEM` or a tenant's id. `SYSTEM` is the imported baseline: install-wide and never edited. A tenant's forks and saved versions are owned by its id. They shadow `SYSTEM` for that tenant's spaces only.
+- The catalog writes (fork, edit, revert, save) take the tenant. A tenant's edit base is its own latest saved version, else the latest `SYSTEM` version. A save from another tenant's version is refused as stale.
+- Runs. A start may pin `SYSTEM`'s versions or its space's tenant's. Another tenant's version answers 404, "not in the catalog", so its existence is not revealed. A space's workflow choice resolves within its tenant, and Space settings lists only that tenant's versions and `SYSTEM`'s.
+- The Composer moved to `/tenant/workflows`, for the current tenant's admins (and operators). Its writes take the tenant from the server's current space, never from the browser. URLs say `fork` and `saved:n` instead of tenant ids. `/platform/workflows` redirects.
+- Migration. Rows owned by `default` move to the default tenant's id, along with every pin that names them: placements, scope and rule refs, parents, runs, and space choices. The catalog's foreign keys are dropped for the move and put back as they were.

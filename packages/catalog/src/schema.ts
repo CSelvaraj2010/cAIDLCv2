@@ -6,7 +6,7 @@ create table if not exists blobs (
 );
 
 create table if not exists blocks (
-  owner text not null check (owner in ('SYSTEM', 'default')),
+  owner text not null check (owner = 'SYSTEM' or owner ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'),
   block_type text not null check (block_type in (
     'stage', 'agent', 'scope', 'rule', 'sensor', 'artifact', 'knowledge', 'skill', 'template'
   )),
@@ -23,7 +23,7 @@ create unique index if not exists blocks_one_latest
   where latest;
 
 create table if not exists workflows (
-  owner text not null check (owner in ('SYSTEM', 'default')),
+  owner text not null check (owner = 'SYSTEM' or owner ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'),
   workflow_id text not null,
   version integer not null check (version > 0),
   latest boolean not null,
@@ -110,4 +110,59 @@ alter table workflows add column if not exists parent_version integer;
 alter table workflows add column if not exists saved_by text;
 alter table workflows add column if not exists saved_at timestamptz not null default now();
 alter table workflows add column if not exists note text;
+`;
+
+/**
+ * ADR 0010: forks and saved versions belong to a tenant. Rows owned by `default` (slices 28 to 30) move to the
+ * default tenant's id, with every pin that names them: placements, scope and rule refs, parents, runs, and
+ * space choices. The foreign keys between catalog tables are dropped for the move and put back as they were.
+ */
+export const tenantOwnerSql = `
+do $$
+declare
+  tenant text;
+  fk record;
+begin
+  alter table blocks drop constraint if exists blocks_owner_check;
+  alter table workflows drop constraint if exists workflows_owner_check;
+  if exists (select 1 from blocks where owner = 'default') or exists (select 1 from workflows where owner = 'default') then
+    if to_regclass('tenants') is null then
+      raise exception 'Tenants must exist before the catalog moves default rows to a tenant';
+    end if;
+    select id::text into tenant from tenants where slug = 'default';
+    create temp table catalog_fks on commit drop as
+      select conrelid::regclass::text as tbl, conname, pg_get_constraintdef(oid) as def
+      from pg_constraint
+      where contype = 'f' and conrelid in (
+        'workflow_phases'::regclass, 'workflow_placements'::regclass,
+        'workflow_scope_refs'::regclass, 'workflow_rule_refs'::regclass);
+    for fk in select * from catalog_fks loop
+      execute format('alter table %s drop constraint %I', fk.tbl, fk.conname);
+    end loop;
+    update blocks set owner = tenant where owner = 'default';
+    update workflows set owner = tenant where owner = 'default';
+    update workflows set parent_owner = tenant where parent_owner = 'default';
+    update workflow_phases set owner = tenant where owner = 'default';
+    update workflow_placements set owner = tenant where owner = 'default';
+    update workflow_placements set block_owner = tenant where block_owner = 'default';
+    update workflow_scope_refs set owner = tenant where owner = 'default';
+    update workflow_scope_refs set block_owner = tenant where block_owner = 'default';
+    update workflow_rule_refs set owner = tenant where owner = 'default';
+    update workflow_rule_refs set block_owner = tenant where block_owner = 'default';
+    for fk in select * from catalog_fks loop
+      execute format('alter table %s add constraint %I %s', fk.tbl, fk.conname, fk.def);
+    end loop;
+    if to_regclass('executions') is not null then
+      update executions set workflow_owner = tenant where workflow_owner = 'default';
+    end if;
+    if to_regclass('spaces') is not null then
+      update spaces set workflow = jsonb_set(workflow, '{pin,owner}', to_jsonb(tenant))
+      where workflow -> 'pin' ->> 'owner' = 'default';
+    end if;
+  end if;
+  alter table blocks add constraint blocks_owner_check
+    check (owner = 'SYSTEM' or owner ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$');
+  alter table workflows add constraint workflows_owner_check
+    check (owner = 'SYSTEM' or owner ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$');
+end $$;
 `;

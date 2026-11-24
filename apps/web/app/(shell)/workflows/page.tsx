@@ -7,5 +7,5 @@ export default async function WorkflowsRedirect({ searchParams }: { searchParams
     for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value]) params.append(key, item)
   }
   const text = params.toString()
-  redirect(text ? `/platform/workflows?${text}` : "/platform/workflows")
+  redirect(text ? `/tenant/workflows?${text}` : "/tenant/workflows")
 }

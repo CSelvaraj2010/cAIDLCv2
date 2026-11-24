@@ -113,7 +113,7 @@ export type StartRequest = {
   /** The tracker issue it was accepted from (slice 27). */
   tracker?: IntentTracker
   /** The workflow version Compose showed (slice 30). Absent, the worker uses the space's choice. */
-  workflow?: { owner: "SYSTEM" | "default"; workflowId: string; version: number }
+  workflow?: { owner: string; workflowId: string; version: number }
 }
 
 export type TrackerTeamView = { id: string; key: string; name: string }

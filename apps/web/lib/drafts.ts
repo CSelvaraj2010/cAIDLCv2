@@ -46,8 +46,13 @@ export type ComposeCatalog = {
  */
 export async function composeCatalog(spaceId?: string): Promise<ComposeCatalog> {
   const store = catalog()
-  const choice: SpaceWorkflow = spaceId ? await (await spaceStore()).workflow(spaceId) : { mode: "baseline" }
-  const pin = await chooseWorkflow(choice, store, SYSTEM_WORKFLOW_ID)
+  const spaces = await spaceStore()
+  const choice: SpaceWorkflow = spaceId ? await spaces.workflow(spaceId) : { mode: "baseline" }
+  // Within the space's tenant only (ADR 0010); with no space, the SYSTEM baseline.
+  const tenantId = spaceId ? await spaces.tenantOf(spaceId) : undefined
+  const pin = tenantId
+    ? await chooseWorkflow(choice, store, tenantId, SYSTEM_WORKFLOW_ID)
+    : await store.latestPin("SYSTEM", SYSTEM_WORKFLOW_ID)
   const composition = pin ? await store.getComposition(pin) : undefined
   if (!pin || !composition) return { scopes: [], stages: {}, workflow: null }
   const heads = await store.resolveBlocks(pin.owner)

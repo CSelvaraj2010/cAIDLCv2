@@ -1,3 +1,4 @@
+import { workflowLabel } from "@caidlc/core"
 import { Button } from "@workspace/ui/components/button"
 import { saveDefaultScopeAction, saveGeneralAction, saveWorkflowChoiceAction } from "@/app/(shell)/settings/actions"
 import { WorkflowChoice } from "@/components/settings/workflow-choice"
@@ -17,12 +18,14 @@ export default async function GeneralSettingsPage() {
   const profile = await store.profile(context.space.id)
   const automation = (await store.get(context.space.id))?.settings.automation
   const { scopes, workflow } = await composeCatalog(context.space.id)
+  // The tenant's own saved versions, then SYSTEM's: never another tenant's (ADR 0010).
+  const tenantId = await store.tenantOf(context.space.id)
   const versions = [
-    ...(await catalog().listWorkflows("default", "aidlc-v2")),
+    ...(tenantId ? await catalog().listWorkflows(tenantId, "aidlc-v2") : []),
     ...(await catalog().listWorkflows("SYSTEM", "aidlc-v2")),
   ].map((version) => ({
-    value: `${version.owner}:${version.version}`,
-    label: `${version.owner} v${version.version}${version.latest ? " (latest)" : ""}${version.owner === "default" && version.note ? `: ${version.note}` : ""}`,
+    value: `${version.owner === "SYSTEM" ? "SYSTEM" : "saved"}:${version.version}`,
+    label: `${workflowLabel(version)}${version.latest ? " (latest)" : ""}${"note" in version && version.note ? `: ${version.note}` : ""}`,
   }))
   const choice = await store.workflow(context.space.id)
   return (
@@ -78,7 +81,7 @@ export default async function GeneralSettingsPage() {
           <WorkflowChoice
             key={choice.mode === "pinned" ? `pinned:${choice.pin.owner}:${choice.pin.version}` : choice.mode}
             mode={choice.mode}
-            pinned={choice.mode === "pinned" ? `${choice.pin.owner}:${choice.pin.version}` : null}
+            pinned={choice.mode === "pinned" ? `${choice.pin.owner === "SYSTEM" ? "SYSTEM" : "saved"}:${choice.pin.version}` : null}
             versions={versions}
             canEdit={context.canEdit}
           />

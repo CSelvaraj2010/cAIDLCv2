@@ -1,5 +1,15 @@
 /** The Composer lives under Workflows in the shell. */
-export const WORKFLOWS_PATH = "/platform/workflows"
+export const WORKFLOWS_PATH = "/tenant/workflows"
+
+/** How an owner reads in a Composer URL: SYSTEM, or this tenant's fork (ADR 0010). Tenant ids stay out of URLs. */
+export function ownerParam(owner: string): "SYSTEM" | "fork" {
+  return owner === "SYSTEM" ? "SYSTEM" : "fork"
+}
+
+/** How a version reads in a Composer URL: SYSTEM:n, or saved:n for this tenant's own. */
+export function versionParam(version: { owner: string; version: number }): string {
+  return `${version.owner === "SYSTEM" ? "SYSTEM" : "saved"}:${version.version}`
+}
 
 export function modelQuery(model: {
   scopeId: string
@@ -20,7 +30,7 @@ export function modelQuery(model: {
     next.set("type", model.selection.type)
     next.set("id", model.selection.id)
     next.set("version", String(model.selection.version))
-    next.set("owner", model.selection.owner)
+    next.set("owner", ownerParam(model.selection.owner))
   }
   return next.toString()
 }

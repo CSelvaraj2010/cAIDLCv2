@@ -64,6 +64,7 @@ export function AppSidebar({
     },
   ]
   const tenant: NavItem[] = [
+    { title: "Workflows", href: "/tenant/workflows", icon: "workflows" },
     {
       title: "Tenant settings",
       href: "/tenant/settings",
@@ -78,11 +79,7 @@ export function AppSidebar({
       ],
     },
   ]
-  // Workflows stay with operators until the catalog is per tenant (slice 31c).
-  const operator: NavItem[] = [
-    { title: "Tenants", href: "/platform/tenants", icon: "platform" },
-    { title: "Workflows", href: "/platform/workflows", icon: "workflows" },
-  ]
+  const operator: NavItem[] = [{ title: "Tenants", href: "/platform/tenants", icon: "platform" }]
   return (
     <Sidebar collapsible="icon">
       <SidebarHeader>

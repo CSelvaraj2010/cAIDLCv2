@@ -3,7 +3,7 @@
 import { useActionState, useState, useTransition } from "react"
 import { GitForkIcon, RotateCcwIcon } from "lucide-react"
 import { Button } from "@workspace/ui/components/button"
-import { forkBlockAction, revertBlockAction, saveBlockAction, type BlockState } from "@/app/(shell)/platform/workflows/actions"
+import { forkBlockAction, revertBlockAction, saveBlockAction, type BlockState } from "@/app/(shell)/tenant/workflows/actions"
 
 function Problem({ state }: { state: BlockState }) {
   if (state.error) {

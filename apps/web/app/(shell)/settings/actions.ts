@@ -11,6 +11,7 @@ import {
   SYSTEM_WORKFLOW_ID,
   agentPolicyProblem,
   toolchainsOf,
+  workflowLabel,
   type BoardToggleId,
   type SpaceWorkflow,
 } from "@caidlc/core"
@@ -226,8 +227,8 @@ export async function bindRepositoryAction(
 }
 
 /**
- * Chooses the workflow version the space's new intents walk (slice 30): the SYSTEM baseline, the latest saved
- * version, or one version. Owner or Admin only. Runs already open keep the version they pinned.
+ * Chooses the workflow version the space's new intents walk (slice 30): the SYSTEM baseline, its tenant's latest
+ * saved version, or one version (SYSTEM's or its tenant's, ADR 0010). Owner or Admin only. Open runs keep theirs.
  */
 export async function saveWorkflowChoiceAction(spaceId: string, _previous: SettingsState, form: FormData): Promise<SettingsState> {
   try {
@@ -236,10 +237,12 @@ export async function saveWorkflowChoiceAction(spaceId: string, _previous: Setti
     let choice: SpaceWorkflow
     if (mode === "latest") choice = { mode: "latest" }
     else if (mode === "pinned") {
-      const match = /^(SYSTEM|default):([1-9]\d*)$/.exec(String(form.get("version") ?? ""))
+      const match = /^(SYSTEM|saved):([1-9]\d*)$/.exec(String(form.get("version") ?? ""))
       if (!match) return { error: "Choose the version to pin." }
-      const pin = { owner: match[1] as "SYSTEM" | "default", workflowId: SYSTEM_WORKFLOW_ID, version: Number(match[2]) }
-      if (!(await catalog().getWorkflow(pin))) return { error: `${pin.owner} v${pin.version} is not in the catalog.` }
+      const tenantId = await (await spaceStore()).tenantOf(spaceId)
+      if (!tenantId) return { error: "This space does not exist." }
+      const pin = { owner: match[1] === "SYSTEM" ? "SYSTEM" : tenantId, workflowId: SYSTEM_WORKFLOW_ID, version: Number(match[2]) }
+      if (!(await catalog().getWorkflow(pin))) return { error: `${workflowLabel(pin)} is not in the catalog.` }
       choice = { mode: "pinned", pin }
     } else choice = { mode: "baseline" }
     await (await spaceStore()).setWorkflow(spaceId, choice)

@@ -4,6 +4,7 @@ import { createHmac, timingSafeEqual } from "node:crypto"
 import {
   RECORD_DIR,
   SYSTEM_WORKFLOW_ID,
+  catalogOwnerSchema,
   aidlcStateFile,
   auditTrail,
   exportManifest,
@@ -281,7 +282,8 @@ export async function buildWorkspaceExport(runId: string, harness: Harness): Pro
   // Harness config: the pinned workflow's agents and rules, where this CLI reads them.
   const store = catalog()
   // A run on a saved default version exports its forks over the SYSTEM blocks (ADR 0004).
-  const owner = row?.workflow_owner === "default" ? "default" : "SYSTEM"
+  // A run on its tenant's saved version exports that tenant's forks over the SYSTEM blocks (ADR 0004, 0010).
+  const owner = catalogOwnerSchema.safeParse(row?.workflow_owner).data ?? "SYSTEM"
   const heads = await store.resolveBlocks(owner)
   let agents = 0
   let rules = 0

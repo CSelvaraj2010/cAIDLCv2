@@ -5,6 +5,7 @@ import {
   blockTypeSchema,
   blockTypes,
   catalogOwnerSchema,
+  isBaselineVersion,
   openedBody,
   stageDependencies,
   type BlockType,
@@ -131,7 +132,7 @@ function frontmatterList(body: string, key: string): string[] {
 }
 
 function versionOption(version: WorkflowVersion): VersionOption {
-  if (version.owner === "SYSTEM") {
+  if (isBaselineVersion(version)) {
     return {
       owner: "SYSTEM",
       version: version.version,
@@ -142,13 +143,13 @@ function versionOption(version: WorkflowVersion): VersionOption {
   }
   const when = version.savedAt ? new Date(version.savedAt).toISOString().slice(0, 16).replace("T", " ") : ""
   return {
-    owner: "default",
+    owner: version.owner,
     version: version.version,
     latest: version.latest,
-    label: `default v${version.version}`,
+    label: `saved v${version.version}`,
     detail:
       [
-        `Saved from ${version.parent.owner} v${version.parent.version}`,
+        `Saved from ${version.parent.owner === "SYSTEM" ? "SYSTEM" : "saved"} v${version.parent.version}`,
         version.savedBy ? `by ${version.savedBy}` : null,
         when ? `on ${when} UTC` : null,
       ]
@@ -157,19 +158,21 @@ function versionOption(version: WorkflowVersion): VersionOption {
   }
 }
 
-export async function loadComposer(params: Search): Promise<ComposerResult> {
+/** The Composer for one tenant (ADR 0010): SYSTEM, and that tenant's forks and saved versions only. */
+export async function loadComposer(params: Search, tenantId: string): Promise<ComposerResult> {
   try {
     const store = catalog()
     const workflowId = SYSTEM_WORKFLOW_ID
-    const base = await store.editBase(workflowId)
+    const base = await store.editBase(tenantId, workflowId)
     if (!base) {
       return { status: "empty", title: "No pinned workflow", description: "SYSTEM aidlc-v2 is not in the catalog." }
     }
-    const versions = [...(await store.listWorkflows("default", workflowId)), ...(await store.listWorkflows("SYSTEM", workflowId))]
+    const versions = [...(await store.listWorkflows(tenantId, workflowId)), ...(await store.listWorkflows("SYSTEM", workflowId))]
     const options = versions.map(versionOption)
-    // ?at=default:2 or ?at=SYSTEM:1 views another version; editing always starts from the base.
-    const at = /^(SYSTEM|default):([1-9]\d*)$/.exec(one(params.at) ?? "")
-    const wanted = at ? options.find((option) => option.owner === at[1] && option.version === Number(at[2])) : undefined
+    // ?at=saved:2 or ?at=SYSTEM:1 views another version; editing always starts from the base.
+    const at = /^(SYSTEM|saved):([1-9]\d*)$/.exec(one(params.at) ?? "")
+    const atOwner = at?.[1] === "SYSTEM" ? "SYSTEM" : tenantId
+    const wanted = at ? options.find((option) => option.owner === atOwner && option.version === Number(at[2])) : undefined
     const viewing = wanted ?? options.find((option) => option.owner === base.owner && option.version === base.version)
     if (!viewing) {
       return { status: "empty", title: "No pinned workflow", description: "The latest workflow version has no header." }
@@ -179,7 +182,7 @@ export async function loadComposer(params: Search): Promise<ComposerResult> {
     if (!composition) {
       return { status: "empty", title: "No composition", description: `${viewing.label} has a version marker and no composition.` }
     }
-    const resolved = await store.resolveBlocks("default")
+    const resolved = await store.resolveBlocks(tenantId)
     const stages: EditorStage[] = []
     for (const head of resolved.filter((block) => block.type === "stage")) {
       const text = (await store.getBlock({ owner: head.owner, type: "stage", id: head.id, version: head.version })) ?? ""
@@ -219,18 +222,20 @@ export async function loadComposer(params: Search): Promise<ComposerResult> {
 
     // The block panel: any owner and version by query, defaulting to the head the editor would resolve.
     const requestedId = one(params.id)
-    const ownerParse = catalogOwnerSchema.safeParse(one(params.owner) ?? "")
+    // ?owner=SYSTEM or ?owner=fork; only this tenant's forks open.
+    const ownerParam = one(params.owner)
+    const ownerParse = catalogOwnerSchema.safeParse(ownerParam === "fork" ? tenantId : ownerParam === "SYSTEM" ? "SYSTEM" : "")
     let body: BlockPanelModel | null = null
     let bodyMissing = false
     let selection: ComposerModel["selection"] = null
     if (requestedId) {
       const resolvedHead = resolved.find((block) => block.type === blockType && block.id === requestedId)
-      const forks = await store.listBlocks("default")
+      const forks = await store.listBlocks(tenantId)
       const systems = await store.listBlocks("SYSTEM")
       const forkHead = forks.find((block) => block.type === blockType && block.id === requestedId)
       const systemHead = systems.find((block) => block.type === blockType && block.id === requestedId)
       const owner: CatalogOwner = ownerParse.success ? ownerParse.data : (resolvedHead?.owner ?? "SYSTEM")
-      const head = owner === "default" ? forkHead : systemHead
+      const head = owner !== "SYSTEM" ? forkHead : systemHead
       const version = positiveInteger(one(params.version)) ?? head?.version
       if (!requestedType.success || version === undefined) {
         bodyMissing = true
@@ -240,7 +245,7 @@ export async function loadComposer(params: Search): Promise<ComposerResult> {
         if (text === undefined) {
           bodyMissing = true
         } else {
-          const forkListing = resolved.find((block) => block.owner === "default" && block.type === blockType && block.id === requestedId)
+          const forkListing = resolved.find((block) => block.owner !== "SYSTEM" && block.type === blockType && block.id === requestedId)
           body = {
             owner,
             type: blockType,
@@ -248,9 +253,9 @@ export async function loadComposer(params: Search): Promise<ComposerResult> {
             version,
             sourcePath: head?.sourcePath ?? "catalog",
             text,
-            editableFork: owner === "default" && forkHead?.version === version,
+            editableFork: owner !== "SYSTEM" && forkHead?.version === version,
             forkable: owner === "SYSTEM" && !forkHead && systemHead !== undefined,
-            basedOn: owner === "default" ? (forkListing?.basedOn ?? null) : null,
+            basedOn: owner !== "SYSTEM" ? (forkListing?.basedOn ?? null) : null,
             systemVersion: systemHead?.version ?? null,
             forkVersion: owner === "SYSTEM" ? (forkHead?.version ?? null) : null,
           }
