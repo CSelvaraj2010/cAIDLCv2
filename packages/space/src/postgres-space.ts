@@ -17,6 +17,7 @@ import {
 } from "@caidlc/core";
 import { spaceSchemaSql } from "./schema.js";
 import { deploymentEnvironmentsSchema, type DeploymentEnvironment } from "@caidlc/core";
+import { parseSpaceWorkflow, spaceWorkflowSchema, type SpaceWorkflow } from "@caidlc/core";
 
 const DEFAULT_SPACE_NAME = "default";
 
@@ -47,6 +48,8 @@ export class PostgresSpace implements SpaceStore {
     await this.pool.query(`alter table spaces add column if not exists automation jsonb`);
     // Slice 24: the host a repository lives on (ADR 0003). Bindings made before it are local.
     await this.pool.query(`alter table space_repositories add column if not exists host text not null default 'local'`);
+    // Slice 30: the workflow version the space's new intents walk (ADR 0004). Null is the baseline.
+    await this.pool.query(`alter table spaces add column if not exists workflow jsonb`);
     // Slice 27: the issue tracker a space's Intake lists (ADR 0006).
     await this.pool.query(`
       create table if not exists space_trackers (
@@ -166,6 +169,23 @@ export class PostgresSpace implements SpaceStore {
     const result = await this.pool.query<{ kind: string; teams: unknown }>("select kind, teams from space_trackers where space_id = $1", [spaceId]);
     const row = result.rows[0];
     return row ? trackerBindingSchema.parse({ kind: row.kind, teams: row.teams }) : undefined;
+  }
+
+  /** The workflow version the space's new intents walk (slice 30). Unset is the baseline. */
+  async workflow(spaceId: string): Promise<SpaceWorkflow> {
+    const result = await this.pool.query<{ workflow: unknown }>("select workflow from spaces where id = $1", [spaceId]);
+    return parseSpaceWorkflow(result.rows[0]?.workflow ?? null);
+  }
+
+  /** Chooses the space's workflow version. Runs already open keep the version they pinned. */
+  async setWorkflow(spaceId: string, choice: SpaceWorkflow): Promise<SpaceWorkflow> {
+    const parsed = spaceWorkflowSchema.parse(choice);
+    const result = await this.pool.query("update spaces set workflow = $2::jsonb where id = $1", [
+      spaceId,
+      parsed.mode === "baseline" ? null : JSON.stringify(parsed),
+    ]);
+    if (result.rowCount === 0) throw new Error(`Unknown space ${spaceId}`);
+    return parsed;
   }
 
   /** Binds the space's tracker, or removes the binding with null. */

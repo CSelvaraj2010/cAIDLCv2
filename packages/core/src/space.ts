@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { RepositoryBinding } from "./repository.js";
+import type { SpaceWorkflow } from "./catalog.js";
 import { stageCommand } from "./stage-cli.js";
 
 /** Headless CLIs the sample offers. This loop runs claude, codex, and opencode. kiro fails the run. */
@@ -180,6 +181,8 @@ export interface SpaceStore {
   repository(spaceId: string): Promise<RepositoryBinding | undefined>;
   /** The space's deployment environments (slice 19). */
   environments?(spaceId: string): Promise<DeploymentEnvironment[]>;
+  /** The workflow version the space's new intents walk (slice 30). Unset is the baseline. */
+  workflow?(spaceId: string): Promise<SpaceWorkflow>;
 }
 
 /** A deployment environment a space's Operation stages may target (Space settings > Environment). */

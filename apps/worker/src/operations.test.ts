@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { test } from "node:test";
-import { defaultRuntimeSettings, ENGINE_VERSION, type ExecutionHeader, type GateState } from "@caidlc/core";
+import { defaultRuntimeSettings, ENGINE_VERSION, type ExecutionHeader, type GateState, type SpaceWorkflow } from "@caidlc/core";
 import type { WorkflowRun } from "pg-workflows";
 import {
   answerLearning,
@@ -174,13 +174,40 @@ test("start opens a session in the default space and starts the intent workflow"
 test("start runs on a saved workflow version the catalog holds, and refuses one it does not", async () => {
   const { deps, calls } = fakeDeps();
   const saved = { owner: "default" as const, workflowId: "aidlc-v2", version: 2 };
-  deps.catalog = { getWorkflow: async (pin) => (pin.owner === "default" && pin.version === 2 ? { ...pin } : undefined) };
+  const held = (pin: { owner: string; version: number }) => pin.owner === "default" && pin.version === 2;
+  deps.catalog = {
+    getWorkflow: async (pin) => (held(pin) ? ({ ...pin } as never) : undefined),
+    latestPin: async () => ({ owner: "SYSTEM", workflowId: "aidlc-v2", version: 1 }),
+    editBase: async () => saved,
+  };
   await startIntent(deps, { text: "fix it", workflow: saved });
   assert.deepEqual((calls.started[0] as { workflow: unknown }).workflow, saved);
   const message = await refusal(startIntent(deps, { text: "fix it", workflow: { ...saved, version: 9 } }), 400);
   assert.match(message, /version 9 is not in the catalog/);
   await refusal(startIntent(deps, { text: "fix it", workflow: { owner: "someone", workflowId: "aidlc-v2", version: 1 } }), 400);
   assert.equal(calls.started.length, 1);
+});
+
+test("a start that names no version walks the space's choice; the baseline adds nothing", async () => {
+  const { deps, calls } = fakeDeps();
+  const saved = { owner: "default" as const, workflowId: "aidlc-v2", version: 2 };
+  deps.catalog = {
+    getWorkflow: async (pin) => (pin.owner === "default" && pin.version === 2 ? ({ ...pin } as never) : undefined),
+    latestPin: async () => ({ owner: "SYSTEM", workflowId: "aidlc-v2", version: 1 }),
+    editBase: async () => saved,
+  };
+  let choice: SpaceWorkflow = { mode: "baseline" };
+  deps.space.workflow = async () => choice;
+  await startIntent(deps, { text: "fix it" });
+  assert.equal((calls.started[0] as { workflow?: unknown }).workflow, undefined);
+  choice = { mode: "latest" };
+  await startIntent(deps, { text: "fix it" });
+  assert.deepEqual((calls.started[1] as { workflow?: unknown }).workflow, saved);
+  choice = { mode: "pinned", pin: { ...saved, version: 7 } };
+  assert.match(await refusal(startIntent(deps, { text: "fix it" }), 409), /choose another in Space settings/);
+  // A start that names its version keeps it, whatever the space chose.
+  await startIntent(deps, { text: "fix it", workflow: saved });
+  assert.deepEqual((calls.started[2] as { workflow?: unknown }).workflow, saved);
 });
 
 test("start defaults the scope to bugfix and refuses empty text", async () => {

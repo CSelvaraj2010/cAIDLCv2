@@ -237,6 +237,44 @@ export function normalizeDraft(draft: ParsedWorkflowDraft): {
   return { phases: [...draft.phases], placements, scopeIds: [...draft.scopeIds], ruleRefs: [...draft.ruleRefs] };
 }
 
+/**
+ * Which workflow version a space's new intents walk (ADR 0004, slice 30). The baseline is the latest SYSTEM
+ * version and is the default. latest follows the newest saved default version (else the baseline). pinned
+ * names one version. A run keeps the version it started on whatever the space chooses later.
+ */
+export const spaceWorkflowSchema = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("baseline") }),
+  z.object({ mode: z.literal("latest") }),
+  z.object({ mode: z.literal("pinned"), pin: workflowPinSchema }),
+]);
+
+export type SpaceWorkflow = z.infer<typeof spaceWorkflowSchema>;
+
+/** A stored choice; anything missing or malformed is the baseline. */
+export function parseSpaceWorkflow(value: unknown): SpaceWorkflow {
+  const parsed = spaceWorkflowSchema.safeParse(value);
+  return parsed.success ? parsed.data : { mode: "baseline" };
+}
+
+/** The version a space's choice names now, or undefined when the catalog does not hold it. */
+export async function chooseWorkflow(
+  choice: SpaceWorkflow,
+  catalog: Pick<Catalog, "latestPin" | "editBase" | "getWorkflow">,
+  workflowId: string = SYSTEM_WORKFLOW_ID,
+): Promise<WorkflowPin | undefined> {
+  if (choice.mode === "baseline") return catalog.latestPin("SYSTEM", workflowId);
+  if (choice.mode === "latest") return catalog.editBase(workflowId);
+  return (await catalog.getWorkflow(choice.pin)) ? workflowPinSchema.parse(choice.pin) : undefined;
+}
+
+/** How a choice reads in settings and on Compose. */
+export function describeWorkflowChoice(choice: SpaceWorkflow, pin: WorkflowPin | undefined): string {
+  const name = pin ? `${pin.owner} v${pin.version}` : "a version the catalog does not hold";
+  if (choice.mode === "baseline") return `the SYSTEM baseline (${name})`;
+  if (choice.mode === "latest") return `the latest saved version (${name})`;
+  return name;
+}
+
 /** A save or block edit that started from a version that is no longer the latest (ADR 0004). */
 export class CatalogConflict extends Error {
   constructor(

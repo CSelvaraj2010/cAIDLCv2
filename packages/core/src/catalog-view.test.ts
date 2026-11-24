@@ -61,3 +61,20 @@ test("a stored template body opens and an empty body does not", () => {
   assert.equal(openedBody(undefined), undefined);
   assert.equal(openedBody(""), undefined);
 });
+
+test("a space's workflow choice resolves to the baseline, the latest saved version, or its pin", async () => {
+  const { chooseWorkflow, parseSpaceWorkflow } = await import("./catalog.js");
+  const system = { owner: "SYSTEM" as const, workflowId: "aidlc-v2", version: 1 };
+  const saved = { owner: "default" as const, workflowId: "aidlc-v2", version: 3 };
+  const catalog = {
+    latestPin: async () => system,
+    editBase: async () => saved,
+    getWorkflow: async (pin: { owner: string; version: number }) => (pin.owner === "default" && pin.version <= 3 ? ({} as never) : undefined),
+  };
+  assert.deepEqual(parseSpaceWorkflow(null), { mode: "baseline" });
+  assert.deepEqual(parseSpaceWorkflow({ mode: "pinned" }), { mode: "baseline" });
+  assert.deepEqual(await chooseWorkflow({ mode: "baseline" }, catalog), system);
+  assert.deepEqual(await chooseWorkflow({ mode: "latest" }, catalog), saved);
+  assert.deepEqual(await chooseWorkflow({ mode: "pinned", pin: { ...saved, version: 2 } }, catalog), { ...saved, version: 2 });
+  assert.equal(await chooseWorkflow({ mode: "pinned", pin: { ...saved, version: 9 } }, catalog), undefined);
+});

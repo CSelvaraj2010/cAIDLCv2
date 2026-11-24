@@ -54,8 +54,13 @@ export {
   normalizeDraft,
   CatalogConflict,
   CatalogError,
+  spaceWorkflowSchema,
+  parseSpaceWorkflow,
+  chooseWorkflow,
+  describeWorkflowChoice,
 } from "./catalog.js";
 export type {
+  SpaceWorkflow,
   ForkListing,
   ResolvedBlock,
   WorkflowDraft,

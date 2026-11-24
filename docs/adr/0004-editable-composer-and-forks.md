@@ -51,3 +51,11 @@ None.
 - Unsaved edits are kept in session storage, keyed to the version they start from, until saved or discarded. A save that is refused because a newer version exists offers to reload it.
 - The library lists blocks as the `default` workflow resolves them, with a lock badge on `SYSTEM` blocks and a fork badge on forks. A `SYSTEM` block offers "Fork to edit". A fork's head edits in place, and each save names the version it started from. "Revert to SYSTEM" writes the `SYSTEM` body as a new fork version. The panel notes when `SYSTEM` has moved past the version a fork came from.
 - Every write is a server action that checks for a platform admin.
+
+## Slice 30 addendum: Space workflow selection
+
+- A space stores which version its new intents run (`spaces.workflow`). The choices are the SYSTEM baseline (the default, stored as null), the latest saved version (`latest`, which follows each save and falls back to the baseline), or one pinned version.
+- Owners and Admins choose in Space settings > General > Workflow. The version list comes from the catalog, and a pin must name a version the catalog holds.
+- Compose reads the chosen version's scopes and stages, using the blocks a `default` version resolves, and shows "Runs on …". Start sends that version, so the stage grid a draft was composed against is the one that runs.
+- A start that names no version (Intake, auto-start, the CLI) uses the space's choice. The baseline adds nothing to the input, so the worker walks its import as before. A pinned version the catalog no longer holds refuses the start with 409.
+- A run keeps the version it pinned. Changing the choice affects only runs that start afterwards. A restart keeps its run's version.

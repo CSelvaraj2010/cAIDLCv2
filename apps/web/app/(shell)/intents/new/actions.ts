@@ -71,7 +71,7 @@ export async function composeWithAiAction(draftId: string, text: string): Promis
   try {
     const { draft, personId } = await ownDraftWithPerson(draftId)
     if (text.trim().length === 0) return { error: "Describe the intent first." }
-    const { scopes } = await composeCatalog()
+    const { scopes } = await composeCatalog(draft.spaceId)
     const suggestion = await suggestCompose({
       spaceId: draft.spaceId,
       personId,
@@ -91,7 +91,7 @@ export async function startDraftAction(draftId: string): Promise<DraftActionStat
   let runId: string
   try {
     const { draft, personId } = await ownDraftWithPerson(draftId)
-    const { stages } = await composeCatalog()
+    const { stages, workflow } = await composeCatalog(draft.spaceId)
     const scopeStages = draft.scopeId ? (stages[draft.scopeId] ?? []).flatMap((phase) => phase.stageIds) : []
     const skipStages = draft.skipStages.filter((stageId) => scopeStages.includes(stageId))
     const problems = draftProblems(draft, scopeStages.length, skipStages.length)
@@ -107,6 +107,8 @@ export async function startDraftAction(draftId: string): Promise<DraftActionStat
       draftId: draft.id,
       startedBy: personId,
       ...(draft.tracker ? { tracker: draft.tracker } : {}),
+      // The run walks the version whose stages this draft was composed against.
+      ...(workflow ? { workflow: workflow.pin } : {}),
     })
     await (await drafts()).markStarted(draft.id, started.runId)
     runId = started.runId

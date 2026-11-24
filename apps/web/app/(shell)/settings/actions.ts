@@ -8,8 +8,11 @@ import {
   deploymentEnvironmentsSchema,
   runtimeSettingsSchema,
   boardToggles,
+  SYSTEM_WORKFLOW_ID,
   type BoardToggleId,
+  type SpaceWorkflow,
 } from "@caidlc/core"
+import { catalog } from "@/lib/catalog"
 import { AccessDenied, authorize } from "@/lib/auth"
 import { composeCatalog } from "@/lib/drafts"
 import { credentialStore, spaceStore } from "@/lib/settings"
@@ -216,6 +219,31 @@ export async function bindRepositoryAction(
   }
 }
 
+/**
+ * Chooses the workflow version the space's new intents walk (slice 30): the SYSTEM baseline, the latest saved
+ * version, or one version. Owner or Admin only. Runs already open keep the version they pinned.
+ */
+export async function saveWorkflowChoiceAction(spaceId: string, _previous: SettingsState, form: FormData): Promise<SettingsState> {
+  try {
+    await authorize(spaceId, "edit-settings")
+    const mode = String(form.get("mode") ?? "baseline")
+    let choice: SpaceWorkflow
+    if (mode === "latest") choice = { mode: "latest" }
+    else if (mode === "pinned") {
+      const match = /^(SYSTEM|default):([1-9]\d*)$/.exec(String(form.get("version") ?? ""))
+      if (!match) return { error: "Choose the version to pin." }
+      const pin = { owner: match[1] as "SYSTEM" | "default", workflowId: SYSTEM_WORKFLOW_ID, version: Number(match[2]) }
+      if (!(await catalog().getWorkflow(pin))) return { error: `${pin.owner} v${pin.version} is not in the catalog.` }
+      choice = { mode: "pinned", pin }
+    } else choice = { mode: "baseline" }
+    await (await spaceStore()).setWorkflow(spaceId, choice)
+    revalidatePath("/intents/new")
+    return saved("/settings/general")
+  } catch (error) {
+    return failed(error, "The workflow choice was not saved.")
+  }
+}
+
 function personName(person: { name: string | null; email: string }): string {
   return person.name ?? person.email.split("@")[0] ?? "member"
 }
@@ -262,7 +290,7 @@ export async function saveDefaultScopeAction(
     const current = await store.get(spaceId)
     if (!current) return { error: "This space does not exist." }
     const scopeId = String(form.get("defaultScopeId") ?? "").trim()
-    if (scopeId && !(await composeCatalog()).scopes.some((scope) => scope.id === scopeId)) {
+    if (scopeId && !(await composeCatalog(spaceId)).scopes.some((scope) => scope.id === scopeId)) {
       return { error: `Scope ${scopeId} is not in the catalog.` }
     }
     const automation = current.settings.automation
