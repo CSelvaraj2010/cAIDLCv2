@@ -31,3 +31,12 @@ The collaborative AI-DLC sample lets a platform admin edit workflows. Its compos
 ## Open
 
 None.
+
+## Slice 28 addendum: catalog writes and fork resolution
+
+- A saved version is `owner: default` with a `parent` pin, who saved it, when, and an optional note. A `SYSTEM` version keeps its repository, commit, and source digest. `workflowVersionSchema` is a union on the owner.
+- The catalog store writes `forkBlock`, `saveBlock`, `revertBlock`, and `saveWorkflow`, each in one transaction under one advisory lock. Forking twice returns the fork. Saving the head's bytes writes nothing. A block edit names the fork version it started from, and a newer head refuses it.
+- The edit base is the latest `default` version, else the latest `SYSTEM` version. A save whose parent is not the edit base is refused with `CatalogConflict`. A save renumbers positions within each phase and stores a scope a placement leaves out as `SKIP`.
+- A save pins each stage, scope, and rule to its fork head, else its `SYSTEM` head. A later fork edit does not change a saved version. Saving again picks the edit up.
+- Agents, sensors, templates, and knowledge resolve at run time through `resolveBlocks(owner)`. A `default` workflow sees forks over `SYSTEM` blocks. The `SYSTEM` workflow never sees forks.
+- A run names its version in `input.workflow`, else it walks the baseline the worker imported. `POST /intents` refuses a version the catalog does not hold. A restart walks the same version as the run it restarts. Choosing the version per space is slice 30.

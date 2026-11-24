@@ -166,10 +166,12 @@ export function createIntentWorkflow(
     INTENT_WORKFLOW_ID,
     async ({ step, input, runId }) => {
       const pinned = await step.run("pin-workflow", async () => {
-        const version = await catalog.getWorkflow(workflowPin);
+        // A run walks the version it names (a saved default version, ADR 0004), else the imported baseline.
+        const chosen = input.workflow ?? workflowPin;
+        const version = await catalog.getWorkflow(chosen);
         if (!version) {
           throw new Error(
-            `Workflow ${workflowPin.owner} ${workflowPin.workflowId} version ${workflowPin.version} is not in the catalog`,
+            `Workflow ${chosen.owner} ${chosen.workflowId} version ${chosen.version} is not in the catalog`,
           );
         }
         const pin = workflowPinSchema.parse({
@@ -248,13 +250,13 @@ export function createIntentWorkflow(
       const ceremony = await step.run("scope-ceremony", async () => {
         const pin = workflowPinSchema.parse(pinned);
         try {
-          const heads = await catalog.listBlocks(pin.owner);
+          const heads = await catalog.resolveBlocks(pin.owner);
           const scopeHead = heads.find((block) => block.type === "scope" && block.id === input.scopeId);
           if (!scopeHead) {
             throw new Error(`Scope ${input.scopeId} is not in the catalog`);
           }
           const scopeBody = await catalog.getBlock({
-            owner: pin.owner,
+            owner: scopeHead.owner,
             type: "scope",
             id: scopeHead.id,
             version: scopeHead.version,
@@ -282,12 +284,12 @@ export function createIntentWorkflow(
 
       await step.run("store-templates", async () => {
         const pin = workflowPinSchema.parse(pinned);
-        const heads = await catalog.listBlocks(pin.owner);
+        const heads = await catalog.resolveBlocks(pin.owner);
         const blocks: { type: string; id: string; body: string }[] = [];
         for (const head of heads) {
           if (head.type !== "template") continue;
           const body = await catalog.getBlock({
-            owner: pin.owner,
+            owner: head.owner,
             type: "template",
             id: head.id,
             version: head.version,
@@ -872,13 +874,14 @@ export function createIntentWorkflow(
               for (const attachment of input.attachments ?? []) {
                 await stage.sandbox.writeFile(provisioned.id, `${ATTACHMENTS_DIR}/${attachment.name}`, attachment.body);
               }
-              // Agents and rules resolve to the latest heads for the stage's owner. With one imported commit
-              // those are the pinned bytes; the versions used are returned so the run records what the prompt held.
-              const heads = await catalog.listBlocks(planned.blockOwner);
+              // Agents and rules resolve to the latest heads the workflow's owner sees: a default workflow
+              // prefers forks (ADR 0004). The versions used are returned so the run records what the prompt held.
+              const heads = await catalog.resolveBlocks(workflowPinSchema.parse(pinned).owner);
               const load = async (type: "agent" | "rule", id: string) => {
-                const version = heads.find((head) => head.type === type && head.id === id)?.version;
-                if (version === undefined) return undefined;
-                const text = await catalog.getBlock({ owner: planned.blockOwner, type, id, version });
+                const found = heads.find((head) => head.type === type && head.id === id);
+                if (found === undefined) return undefined;
+                const version = found.version;
+                const text = await catalog.getBlock({ owner: found.owner, type, id, version });
                 return text === undefined ? undefined : { id, version, body: text };
               };
               const header = stageHeader(body);
@@ -1202,10 +1205,10 @@ export function createIntentWorkflow(
           await guard(id("sense-writes"), async () => {
             try {
               const pin = workflowPinSchema.parse(pinned);
-              const heads = await catalog.listBlocks(pin.owner);
+              const heads = await catalog.resolveBlocks(pin.owner);
               const scopeHead = heads.find((block) => block.type === "scope" && block.id === input.scopeId);
               const scopeBody = scopeHead
-                ? await catalog.getBlock({ owner: pin.owner, type: "scope", id: scopeHead.id, version: scopeHead.version })
+                ? await catalog.getBlock({ owner: scopeHead.owner, type: "scope", id: scopeHead.id, version: scopeHead.version })
                 : undefined;
               if (!scopeBody || !scopeRunsSensors(scopeBody) || changed.length === 0) return { fired: [] };
               const stageBody = await catalog.getBlock({
@@ -1221,7 +1224,7 @@ export function createIntentWorkflow(
               for (const sensorId of sensorIds) {
                 const head = heads.find((block) => block.type === "sensor" && block.id === sensorId);
                 if (!head) continue;
-                const body = await catalog.getBlock({ owner: pin.owner, type: "sensor", id: head.id, version: head.version });
+                const body = await catalog.getBlock({ owner: head.owner, type: "sensor", id: head.id, version: head.version });
                 if (body === undefined) continue;
                 sensorBodies[sensorId] = body;
                 severities[sensorId] = /^default_severity:\s*blocking\s*$/m.test(body) ? "blocking" : "advisory";
@@ -1352,13 +1355,13 @@ export function createIntentWorkflow(
           await guard(id("sense"), async () => {
             try {
               const pin = workflowPinSchema.parse(pinned);
-              const heads = await catalog.listBlocks(pin.owner);
+              const heads = await catalog.resolveBlocks(pin.owner);
               const scopeHead = heads.find((block) => block.type === "scope" && block.id === input.scopeId);
               if (!scopeHead) {
                 throw new Error(`Scope ${input.scopeId} is not in the catalog`);
               }
               const scopeBody = await catalog.getBlock({
-                owner: pin.owner,
+                owner: scopeHead.owner,
                 type: "scope",
                 id: scopeHead.id,
                 version: scopeHead.version,
@@ -1385,7 +1388,7 @@ export function createIntentWorkflow(
                   throw new Error(`Sensor ${sensorId} is not in the catalog`);
                 }
                 const body = await catalog.getBlock({
-                  owner: pin.owner,
+                  owner: head.owner,
                   type: "sensor",
                   id: head.id,
                   version: head.version,
@@ -1472,11 +1475,11 @@ export function createIntentWorkflow(
               severity: finding.severity,
               finding: `${finding.location}: ${finding.finding}`,
             }));
-            const heads = await catalog.listBlocks(planned.blockOwner);
+            const heads = await catalog.resolveBlocks(workflowPinSchema.parse(pinned).owner);
             const load = async (type: "agent" | "knowledge", blockId: string) => {
-              const version = heads.find((head) => head.type === type && head.id === blockId)?.version;
-              if (version === undefined) return undefined;
-              return catalog.getBlock({ owner: planned.blockOwner, type, id: blockId, version });
+              const found = heads.find((head) => head.type === type && head.id === blockId);
+              if (found === undefined) return undefined;
+              return catalog.getBlock({ owner: found.owner, type, id: blockId, version: found.version });
             };
             const reviewerBody = await load("agent", declared.reviewer);
             if (reviewerBody === undefined) {

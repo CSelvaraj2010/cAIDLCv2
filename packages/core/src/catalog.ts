@@ -61,12 +61,26 @@ export const workflowPinSchema = z.object({
 
 export type WorkflowPin = z.infer<typeof workflowPinSchema>;
 
-export const workflowVersionSchema = workflowPinSchema.extend({
+/** An imported baseline version: the upstream repository and commit it came from. */
+export const baselineVersionSchema = workflowPinSchema.extend({
+  owner: z.literal("SYSTEM"),
   latest: z.boolean(),
   repository: z.literal(PLAN_REPOSITORY),
   commit: z.string().regex(/^[0-9a-f]{40}$/),
   sourceDigest: z.string().regex(/^sha256:[0-9a-f]{64}$/),
 });
+
+/** A saved default version (ADR 0004): it names the version it was saved from instead of a commit. */
+export const savedVersionSchema = workflowPinSchema.extend({
+  owner: z.literal("default"),
+  latest: z.boolean(),
+  parent: workflowPinSchema,
+  savedBy: z.string().nullable(),
+  savedAt: z.string(),
+  note: z.string().nullable(),
+});
+
+export const workflowVersionSchema = z.discriminatedUnion("owner", [baselineVersionSchema, savedVersionSchema]);
 
 export type WorkflowVersion = z.infer<typeof workflowVersionSchema>;
 
@@ -120,6 +134,127 @@ export const blockListingSchema = z.object({
 });
 
 export type BlockListing = z.infer<typeof blockListingSchema>;
+
+/** A block head as a workflow owner resolves it: a default fork shadows the SYSTEM block of the same id. */
+export const resolvedBlockSchema = blockListingSchema.extend({
+  owner: catalogOwnerSchema,
+  /** For a fork, the SYSTEM version it was forked or reverted from. */
+  basedOn: z.number().int().positive().nullable(),
+});
+
+export type ResolvedBlock = z.infer<typeof resolvedBlockSchema>;
+
+/** A fork head: the default block plus the SYSTEM version it started from. */
+export type ForkListing = BlockListing & { basedOn: number | null };
+
+/**
+ * The heads a workflow owner sees (ADR 0004). SYSTEM sees its own blocks. default sees its forks, and the
+ * SYSTEM block wherever it has no fork.
+ */
+export function overlayBlocks(
+  owner: CatalogOwner,
+  system: readonly BlockListing[],
+  forks: readonly ForkListing[],
+): ResolvedBlock[] {
+  const resolved = new Map<string, ResolvedBlock>();
+  for (const head of system) resolved.set(`${head.type}:${head.id}`, { ...head, owner: "SYSTEM", basedOn: null });
+  if (owner === "default") {
+    for (const fork of forks) resolved.set(`${fork.type}:${fork.id}`, { ...fork, owner: "default", basedOn: fork.basedOn });
+  }
+  return [...resolved.values()].sort((left, right) => left.type.localeCompare(right.type) || left.id.localeCompare(right.id));
+}
+
+/** The resolved head for one block, or undefined when neither owner has it. */
+export function resolvedHead(heads: readonly ResolvedBlock[], type: BlockType, id: string): ResolvedBlock | undefined {
+  return heads.find((head) => head.type === type && head.id === id);
+}
+
+const workflowIdPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/**
+ * What a Composer save sends (ADR 0004): the whole composition and the version it started from. Positions
+ * are renumbered by the store; a scope a placement leaves out is stored as SKIP.
+ */
+export const workflowDraftSchema = z
+  .object({
+    workflowId: z.string().regex(workflowIdPattern).max(80).default(SYSTEM_WORKFLOW_ID),
+    parent: workflowPinSchema,
+    phases: z.array(phaseIdSchema).min(1),
+    placements: z.array(baselinePlacementSchema).min(1).max(200),
+    scopeIds: z.array(z.string().min(1)).min(1).max(50),
+    ruleRefs: z.array(ruleRefSchema).max(200).default([]),
+    note: z.string().trim().max(500).optional(),
+  })
+  .superRefine((draft, context) => {
+    const issue = (path: (string | number)[], message: string) => context.addIssue({ code: "custom", path, message });
+    if (new Set(draft.phases).size !== draft.phases.length) issue(["phases"], "A phase appears twice");
+    if (new Set(draft.scopeIds).size !== draft.scopeIds.length) issue(["scopeIds"], "A scope appears twice");
+    const seen = new Set<string>();
+    draft.placements.forEach((placement, index) => {
+      if (seen.has(placement.stageId)) issue(["placements", index, "stageId"], `Stage ${placement.stageId} is placed twice`);
+      seen.add(placement.stageId);
+      if (!draft.phases.includes(placement.phaseId)) {
+        issue(["placements", index, "phaseId"], `Stage ${placement.stageId} is in phase ${placement.phaseId}, which the workflow does not have`);
+      }
+      for (const scopeId of Object.keys(placement.scopes)) {
+        if (!draft.scopeIds.includes(scopeId)) issue(["placements", index, "scopes"], `Stage ${placement.stageId} names unknown scope ${scopeId}`);
+      }
+    });
+    const rules = new Set<string>();
+    draft.ruleRefs.forEach((ref, index) => {
+      const key = `${ref.layer}:${ref.ruleId}`;
+      if (rules.has(key)) issue(["ruleRefs", index], `Rule ${ref.ruleId} is on the ${ref.layer} layer twice`);
+      rules.add(key);
+    });
+  });
+
+export type WorkflowDraft = z.input<typeof workflowDraftSchema>;
+
+export type ParsedWorkflowDraft = z.output<typeof workflowDraftSchema>;
+
+/**
+ * A draft in stored form: phases in the given order, placements renumbered 0..n within each phase by their
+ * given position (ties keep the given order), and every scope's membership present.
+ */
+export function normalizeDraft(draft: ParsedWorkflowDraft): {
+  phases: PhaseId[];
+  placements: BaselinePlacement[];
+  scopeIds: string[];
+  ruleRefs: RuleRef[];
+} {
+  const placements: BaselinePlacement[] = [];
+  for (const phaseId of draft.phases) {
+    const inPhase = draft.placements
+      .map((placement, index) => ({ placement, index }))
+      .filter((item) => item.placement.phaseId === phaseId)
+      .sort((left, right) => left.placement.position - right.placement.position || left.index - right.index);
+    inPhase.forEach(({ placement }, position) => {
+      const scopes: Record<string, ScopeMembership> = {};
+      for (const scopeId of draft.scopeIds) scopes[scopeId] = placement.scopes[scopeId] === "EXECUTE" ? "EXECUTE" : "SKIP";
+      placements.push({ stageId: placement.stageId, phaseId, position, scopes });
+    });
+  }
+  return { phases: [...draft.phases], placements, scopeIds: [...draft.scopeIds], ruleRefs: [...draft.ruleRefs] };
+}
+
+/** A save or block edit that started from a version that is no longer the latest (ADR 0004). */
+export class CatalogConflict extends Error {
+  constructor(
+    message: string,
+    readonly latest: number | null,
+  ) {
+    super(message);
+    this.name = "CatalogConflict";
+  }
+}
+
+/** A catalog write that names a block or version the catalog does not hold. */
+export class CatalogError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CatalogError";
+  }
+}
 
 /** A placement plus the block version it was pinned to. Bodies stay in the blob store. */
 export const compositionPlacementSchema = baselinePlacementSchema.extend({
@@ -203,4 +338,24 @@ export interface Catalog {
   getBlock(ref: BlockRef): Promise<string | undefined>;
   /** Latest block heads for an owner. Bodies stay in the blob store. */
   listBlocks(owner: CatalogOwner): Promise<BlockListing[]>;
+  /** The heads a workflow of this owner resolves: SYSTEM alone, or default forks over SYSTEM (ADR 0004). */
+  resolveBlocks(owner: CatalogOwner): Promise<ResolvedBlock[]>;
+  /** Every version of one workflow owner and id, newest first. */
+  listWorkflows(owner: CatalogOwner, workflowId: string): Promise<WorkflowVersion[]>;
+  /** Forks a SYSTEM block into the default owner with the same body. Forking a forked block returns its head. */
+  forkBlock(input: { type: BlockType; id: string; by?: string | null }): Promise<BlockRef>;
+  /**
+   * Writes a new version of a fork. `from` is the fork version the edit started from; a newer head refuses
+   * the write. The same bytes as the head write nothing and return the head.
+   */
+  saveBlock(input: { type: BlockType; id: string; body: string; from?: number; by?: string | null }): Promise<BlockRef>;
+  /** Writes the latest SYSTEM body as a new version of the fork. */
+  revertBlock(input: { type: BlockType; id: string; by?: string | null }): Promise<BlockRef>;
+  /**
+   * Saves a new immutable default workflow version. Each stage, scope, and rule resolves to its fork head,
+   * or the SYSTEM head, and is pinned to that version. A draft whose parent is not the latest is refused.
+   */
+  saveWorkflow(draft: WorkflowDraft, by?: string | null): Promise<WorkflowPin>;
+  /** The version a new save must start from: the latest default version, else the latest SYSTEM version. */
+  editBase(workflowId: string): Promise<WorkflowPin | undefined>;
 }

@@ -229,6 +229,7 @@ export async function compose(databaseUrl: string) {
       graph,
       sandbox,
       engine,
+      catalog,
       workflowId: INTENT_WORKFLOW_ID,
       repositoryAccess,
       trackerFor,
