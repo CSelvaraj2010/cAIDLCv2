@@ -6,7 +6,10 @@ import {
   type Tracker,
   type TrackerBinding,
   type TrackerIssue,
+  type TrackerKind,
   type TrackerTeam,
+  MAX_ATTACHMENTS,
+  MAX_ATTACHMENT_BYTES,
 } from "@caidlc/core";
 import { OperationError } from "./operations.js";
 
@@ -15,7 +18,8 @@ import { OperationError } from "./operations.js";
  * the space's tracker token; the web app reaches the tracker only through these operations.
  */
 export type TrackerDeps = {
-  trackerFor?: (spaceId: string) => Promise<Tracker>;
+  /** The space's tracker client: the kind asked for, else the bound one, else Linear. */
+  trackerFor?: (spaceId: string, kind?: TrackerKind) => Promise<Tracker>;
   space: {
     tracker?(spaceId: string): Promise<TrackerBinding | undefined>;
     bindTracker?(spaceId: string, binding: TrackerBinding | null): Promise<void>;
@@ -34,35 +38,50 @@ function refused(error: unknown, fallback: string): OperationError {
   return new OperationError(400, error instanceof Error ? error.message : fallback);
 }
 
-/** The Linear teams the space's key can see, for binding. */
-export async function trackerTeams(deps: TrackerDeps, spaceId: string): Promise<{ bound: TrackerBinding | null; teams: TrackerTeam[] }> {
+function kindOf(value: unknown): TrackerKind {
+  return value === "jira" ? "jira" : "linear";
+}
+
+const trackerName: Record<TrackerKind, string> = { linear: "Linear", jira: "Jira" };
+
+/** The Linear teams, or Jira projects, the space's key can see, for binding. */
+export async function trackerTeams(
+  deps: TrackerDeps,
+  spaceId: string,
+  kind?: unknown,
+): Promise<{ bound: TrackerBinding | null; teams: TrackerTeam[] }> {
   const ready = need(deps);
   const bound = (await ready.space.tracker(spaceId)) ?? null;
+  const chosen = kind === undefined || kind === null || kind === "" ? (bound?.kind ?? "linear") : kindOf(kind);
   try {
-    return { bound, teams: await (await ready.trackerFor(spaceId)).teams() };
+    return { bound, teams: await (await ready.trackerFor(spaceId, chosen)).teams() };
   } catch (error) {
-    throw refused(error, "Linear could not be reached");
+    throw refused(error, `${trackerName[chosen]} could not be reached`);
   }
 }
 
-/** Binds the space to the named Linear teams, or unbinds it with none. */
-export async function bindTrackerTeams(deps: TrackerDeps, spaceId: string, keys: unknown): Promise<TrackerBinding | null> {
+/** Binds the space to the named Linear teams or the one Jira project, or unbinds it with none. */
+export async function bindTrackerTeams(deps: TrackerDeps, spaceId: string, keys: unknown, kind?: unknown): Promise<TrackerBinding | null> {
   const ready = need(deps);
+  const chosen = kindOf(kind);
   const wanted = Array.isArray(keys) ? keys.filter((key): key is string => typeof key === "string") : [];
   if (wanted.length === 0) {
     await ready.space.bindTracker(spaceId, null);
     return null;
   }
+  if (chosen === "jira" && wanted.length !== 1) throw new OperationError(400, "A Jira space binds to exactly one project");
   let teams: TrackerTeam[];
   try {
-    teams = await (await ready.trackerFor(spaceId)).teams();
+    teams = await (await ready.trackerFor(spaceId, chosen)).teams();
   } catch (error) {
-    throw refused(error, "Linear could not be reached");
+    throw refused(error, `${trackerName[chosen]} could not be reached`);
   }
-  const chosen = teams.filter((team) => wanted.includes(team.key));
-  const missing = wanted.filter((key) => !chosen.some((team) => team.key === key));
-  if (missing.length > 0) throw new OperationError(400, `The Linear key cannot see team ${missing.join(", ")}`);
-  const binding: TrackerBinding = { kind: "linear", teams: chosen };
+  const picked = teams.filter((team) => wanted.includes(team.key));
+  const missing = wanted.filter((key) => !picked.some((team) => team.key === key));
+  if (missing.length > 0) {
+    throw new OperationError(400, `The ${trackerName[chosen]} account cannot see ${chosen === "jira" ? "project" : "team"} ${missing.join(", ")}`);
+  }
+  const binding: TrackerBinding = { kind: chosen, teams: picked };
   await ready.space.bindTracker(spaceId, binding);
   return binding;
 }
@@ -77,8 +96,19 @@ export async function trackerIssues(deps: TrackerDeps, spaceId: string, query?: 
     const issues = await tracker.issues({ teams: binding.teams.map((team) => team.key), ...(query ? { query: query.slice(0, 200) } : {}) });
     return { binding, issues };
   } catch (error) {
-    throw refused(error, "Linear could not be reached");
+    throw refused(error, `${trackerName[binding.kind]} could not be reached`);
   }
+}
+
+const TEXT_TYPES = /^(text\/|application\/(json|xml|yaml|x-yaml|csv|x-sh|javascript|typescript|sql))/;
+
+/** An attachment name the intent's attachments accept. */
+function attachmentName(title: string, taken: Set<string>): string {
+  const base = title.replace(/[^A-Za-z0-9._ -]+/g, "-").replace(/^[^A-Za-z0-9]+/, "").slice(0, 100) || "attachment";
+  let name = base;
+  for (let n = 2; taken.has(name); n++) name = `${n}-${base}`.slice(0, 120);
+  taken.add(name);
+  return name;
 }
 
 /** One issue as New Intent's text, with the tracker record the intent keeps. Only bound teams' issues. */
@@ -86,17 +116,38 @@ export async function trackerIssueIntent(
   deps: TrackerDeps,
   spaceId: string,
   key: string,
-): Promise<{ text: string; tracker: IntentTracker; attachments: { title: string; result: string }[] }> {
+): Promise<{
+  text: string;
+  tracker: IntentTracker;
+  attachments: { title: string; result: string }[];
+  /** Text attachments copied from the tracker (Jira), ready to attach to the intent. */
+  files: { name: string; body: string }[];
+}> {
   const ready = need(deps);
   const binding = await ready.space.tracker(spaceId);
   if (!binding) throw new OperationError(400, "This space has no tracker bound");
   try {
-    const issue = await (await ready.trackerFor(spaceId)).issue(key);
+    const tracker = await ready.trackerFor(spaceId, binding.kind);
+    const issue = await tracker.issue(key);
     if (!binding.teams.some((team) => team.key === issue.team)) {
-      throw new OperationError(404, `${issue.key} is not in a team this space is bound to`);
+      throw new OperationError(404, `${issue.key} is not in a ${binding.kind === "jira" ? "project" : "team"} this space is bound to`);
     }
-    const { text, attachments } = intentFromIssue(issue);
-    return { text, tracker: { kind: binding.kind, key: issue.key, id: issue.id, url: issue.url }, attachments };
+    // Jira hosts attachment files: small text ones are copied into the intent, each reporting its result.
+    const files: { name: string; body: string }[] = [];
+    const imported: { url: string; name: string }[] = [];
+    const taken = new Set<string>();
+    for (const attachment of issue.attachments) {
+      if (!tracker.download || files.length >= MAX_ATTACHMENTS) continue;
+      if (!attachment.mimeType || !TEXT_TYPES.test(attachment.mimeType)) continue;
+      if ((attachment.size ?? Number.MAX_SAFE_INTEGER) > MAX_ATTACHMENT_BYTES) continue;
+      const body = await tracker.download(attachment.url).catch(() => null);
+      if (body === null || Buffer.byteLength(body) > MAX_ATTACHMENT_BYTES) continue;
+      const name = attachmentName(attachment.title, taken);
+      files.push({ name, body });
+      imported.push({ url: attachment.url, name });
+    }
+    const { text, attachments } = intentFromIssue(issue, imported);
+    return { text, tracker: { kind: binding.kind, key: issue.key, id: issue.id, url: issue.url }, attachments, files };
   } catch (error) {
     throw refused(error, `Issue ${key} could not be read`);
   }
@@ -118,7 +169,7 @@ export async function syncTracker(
   },
 ): Promise<{ commented: boolean; completedAs: string | null }> {
   const ready = need(deps);
-  const tracker = await ready.trackerFor(input.spaceId);
+  const tracker = await ready.trackerFor(input.spaceId, input.tracker.kind);
   const base = (input.webUrl ?? process.env.CAIDLC_WEB_URL ?? "http://localhost:3000").replace(/\/+$/, "");
   await tracker.comment(
     input.tracker.id,

@@ -54,7 +54,7 @@ export default async function IntakePage({ searchParams }: { searchParams: Promi
     binding = listed.binding
     issues = listed.issues
   } catch (error) {
-    problem = error instanceof WorkerUnavailable ? error.message : error instanceof Error ? error.message : "Linear could not be reached."
+    problem = error instanceof WorkerUnavailable ? error.message : error instanceof Error ? error.message : "The tracker could not be reached."
   }
   const accepted = binding ? await acceptedIn(space.id) : new Map<string, { href: string; label: string }>()
   return (
@@ -63,7 +63,7 @@ export default async function IntakePage({ searchParams }: { searchParams: Promi
         <h1 className="text-xl font-semibold">Intake</h1>
         {binding ? (
           <span className="text-muted-foreground">
-            Linear: {binding.teams.map((team) => team.key).join(", ")}
+            {binding.kind === "jira" ? "Jira" : "Linear"}: {binding.teams.map((team) => team.key).join(", ")}
           </span>
         ) : null}
         {binding ? (
@@ -78,7 +78,7 @@ export default async function IntakePage({ searchParams }: { searchParams: Promi
         <p className="rounded-md border border-dashed p-6 text-muted-foreground">
           No tracker is linked to this space.{" "}
           <Link href="/settings/trackers" className="font-medium text-brand hover:underline">
-            Link Linear teams in Space settings
+            Link Linear teams or a Jira project in Space settings
           </Link>{" "}
           and their open issues appear here.
         </p>

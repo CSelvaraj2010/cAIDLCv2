@@ -15,6 +15,11 @@ export const trackerBindingSchema = z.object({
   kind: z.enum(trackerKinds),
   /** Linear team keys, like ENG. */
   teams: z.array(z.object({ id: z.string().min(1), key: z.string().regex(/^[A-Z][A-Z0-9]{0,9}$/), name: z.string().min(1) })).min(1).max(20),
+}).superRefine((value, context) => {
+  // A Jira binding names one site (from its credential) and one project, as the sample's delegation does.
+  if (value.kind === "jira" && value.teams.length !== 1) {
+    context.addIssue({ code: "custom", path: ["teams"], message: "A Jira space binds to exactly one project" });
+  }
 });
 
 export type TrackerBinding = z.infer<typeof trackerBindingSchema>;
@@ -36,7 +41,7 @@ export type TrackerIssue = {
 export type TrackerIssueDetail = TrackerIssue & {
   description: string;
   comments: { author: string; body: string; at: string }[];
-  attachments: { title: string; url: string }[];
+  attachments: { title: string; url: string; mimeType?: string; size?: number }[];
 };
 
 /** The tracker an intent came from, kept in its input and shown on its card. */
@@ -57,6 +62,8 @@ export interface Tracker {
   comment(issueId: string, body: string): Promise<void>;
   /** Moves the issue to its team's first completed state. Jira does not (ADR 0006). */
   complete?(issueId: string): Promise<string | null>;
+  /** An attachment's text, for one the tracker hosts itself (Jira); null when it will not fetch it. */
+  download?(url: string): Promise<string | null>;
 }
 
 export class TrackerError extends Error {
@@ -201,7 +208,10 @@ export function linearTracker(input: { token: string; fetch?: Fetch; endpoint?: 
  * New Intent's text from an accepted issue (ADR 0006): its title, its description, and its comments, with
  * attachments listed as links. Each attachment's result is reported, since Linear attachments are links.
  */
-export function intentFromIssue(issue: TrackerIssueDetail): { text: string; attachments: { title: string; result: string }[] } {
+export function intentFromIssue(
+  issue: TrackerIssueDetail,
+  imported: readonly { url: string; name: string }[] = [],
+): { text: string; attachments: { title: string; result: string }[] } {
   const parts = [`${issue.key}: ${issue.title}`];
   if (issue.description.trim()) parts.push("", issue.description.trim());
   if (issue.comments.length > 0) {
@@ -209,13 +219,19 @@ export function intentFromIssue(issue: TrackerIssueDetail): { text: string; atta
     for (const comment of issue.comments) parts.push("", `${comment.author} (${comment.at.slice(0, 10)}):`, comment.body.trim());
   }
   if (issue.attachments.length > 0) {
-    parts.push("", "Attachments on the issue (links):");
-    for (const attachment of issue.attachments) parts.push(`- [${attachment.title}](${attachment.url})`);
+    parts.push("", "Attachments on the issue:");
+    for (const attachment of issue.attachments) {
+      const copy = imported.find((item) => item.url === attachment.url);
+      parts.push(copy ? `- ${attachment.title}: attached to this intent as ${copy.name}` : `- [${attachment.title}](${attachment.url})`);
+    }
   }
   parts.push("", `Tracker: ${issue.url}`);
   return {
     text: parts.join("\n").slice(0, 20_000),
-    attachments: issue.attachments.map((attachment) => ({ title: attachment.title, result: "linked in the intent text; the file itself was not copied" })),
+    attachments: issue.attachments.map((attachment) => {
+      const copy = imported.find((item) => item.url === attachment.url);
+      return { title: attachment.title, result: copy ? `imported as ${copy.name}` : "linked in the intent text; the file itself was not copied" };
+    }),
   };
 }
 

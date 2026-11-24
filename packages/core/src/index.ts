@@ -493,3 +493,4 @@ export {
   trackerKinds,
 } from "./tracker.js";
 export type { IntentTracker, Tracker, TrackerBinding, TrackerIssue, TrackerIssueDetail, TrackerKind, TrackerTeam } from "./tracker.js";
+export { adfToMarkdown, jiraSite, jiraTracker, markdownToAdf } from "./jira.js";

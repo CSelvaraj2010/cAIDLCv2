@@ -61,7 +61,11 @@ export type DraftUpdate = z.infer<typeof draftUpdateSchema>;
 export interface DraftStore {
   migrate(): Promise<void>;
   /** A seed fills the text and tracker of a draft accepted from Intake (slice 27). */
-  create(spaceId: string, createdBy: string | null, seed?: { text: string; tracker: IntentTracker | null }): Promise<Draft>;
+  create(
+    spaceId: string,
+    createdBy: string | null,
+    seed?: { text: string; tracker: IntentTracker | null; attachments?: readonly Attachment[] },
+  ): Promise<Draft>;
   get(id: string): Promise<Draft | undefined>;
   list(spaceId: string): Promise<Draft[]>;
   update(id: string, change: DraftUpdate): Promise<Draft>;

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
-import { draftSchema, draftUpdateSchema, type Draft, type DraftStore, type DraftUpdate, type IntentTracker } from "@caidlc/core";
+import { draftSchema, draftUpdateSchema, type Draft, type DraftStore, type DraftUpdate, type IntentTracker, type Attachment } from "@caidlc/core";
 
 const draftSql = `
 create table if not exists intent_drafts (
@@ -52,12 +52,12 @@ export class PostgresDrafts implements DraftStore {
   async create(
     spaceId: string,
     createdBy: string | null,
-    seed?: { text: string; tracker: IntentTracker | null },
+    seed?: { text: string; tracker: IntentTracker | null; attachments?: readonly Attachment[] },
   ): Promise<Draft> {
     const id = randomUUID();
     await this.pool.query(
-      "insert into intent_drafts (id, space_id, created_by, text, tracker) values ($1, $2, $3, $4, $5::jsonb)",
-      [id, spaceId, createdBy, seed?.text ?? "", seed?.tracker ? JSON.stringify(seed.tracker) : null],
+      "insert into intent_drafts (id, space_id, created_by, text, tracker, attachments) values ($1, $2, $3, $4, $5::jsonb, $6::jsonb)",
+      [id, spaceId, createdBy, seed?.text ?? "", seed?.tracker ? JSON.stringify(seed.tracker) : null, JSON.stringify(seed?.attachments ?? [])],
     );
     const draft = await this.get(id);
     if (!draft) throw new Error(`Draft ${id} was not stored`);

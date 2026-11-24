@@ -30,3 +30,10 @@ The collaborative AI-DLC sample imports intents from GitHub Issues, GitLab Issue
 - The binding names one or more teams; the workspace is the one the key belongs to. Intake lists the teams' issues that are not completed or canceled, newest change first, searchable by text or key.
 - Accepting an issue makes the intent's text from the issue's key and title, description and comments, with attachments listed as links: Linear attachments are links, so each one's result is "linked, not copied". With Auto-start on (ADR 0007) the run starts at once; otherwise a draft opens in Compose with the tracker attached. Either way the key rides the run's input, shows on the Work card, leads the pull-request title, and is the run's `TRACKER` wait.
 - After delivery the engine's `tracker-sync` step comments with the intent, branch and pull requests, and closes the `TRACKER` wait. When the merge watcher (slice 26) finishes the run, it comments once more and moves the issue to the team's first completed state. Either failure is recorded as `tracker-sync-failed` and never fails the run.
+
+## Slice 27b (2026-11-23)
+
+- Jira Cloud authenticates with an Atlassian API token and the account's email (Basic auth), for the site stored with the token (`site`, `email` fields), else `CAIDLC_JIRA_TOKEN`, `CAIDLC_JIRA_SITE` and `CAIDLC_JIRA_EMAIL`. A Jira OAuth grant is not built yet. A space links to Linear or Jira, not both; a Jira binding names exactly one project.
+- Intake lists the project's issues that are not in the Done status category, by JQL (`text ~` for a search, `key =` for a key), newest change first. The description and comments are converted from Atlassian Document Format to Markdown.
+- Accepting copies the issue's small text attachments (text, JSON, XML, YAML, CSV, scripts; within the intent's five attachments of 256 KB) into the intent; others are listed as links. Each file's result is reported. The token is sent only to the site's own attachment URLs.
+- Delivery and merge comments are written as ADF. Jira is never moved to another status.

@@ -111,3 +111,59 @@ test("delivery comments on the issue; merge comments again and moves it to its c
   assert.match(calls.comments[1]?.body ?? "", /^Every pull request for this intent has merged\./);
   assert.deepEqual(calls.completed, ["uuid-1"]);
 });
+
+test("a Jira space binds one project, and accepting an issue copies its small text attachments (slice 27b)", async () => {
+  const downloads: string[] = [];
+  let binding: TrackerBinding | undefined;
+  const jira: Tracker = {
+    kind: "jira",
+    teams: async () => [
+      { id: "10000", key: "SHOP", name: "Shop" },
+      { id: "10001", key: "OPS", name: "Ops" },
+    ],
+    issues: async () => [],
+    issue: async () => ({
+      ...issue,
+      id: "10012",
+      key: "SHOP-12",
+      team: "SHOP",
+      url: "https://acme.atlassian.net/browse/SHOP-12",
+      attachments: [
+        { title: "cases.json", url: "https://acme.atlassian.net/a/1", mimeType: "application/json", size: 40 },
+        { title: "screen shot.png", url: "https://acme.atlassian.net/a/2", mimeType: "image/png", size: 900 },
+        { title: "huge.log", url: "https://acme.atlassian.net/a/3", mimeType: "text/plain", size: 10_000_000 },
+      ],
+    }),
+    comment: async () => undefined,
+    download: async (url) => {
+      downloads.push(url);
+      return '{"cases": ["a  b"]}';
+    },
+  };
+  const kinds: (string | undefined)[] = [];
+  const deps: TrackerDeps = {
+    trackerFor: async (_spaceId, kind) => {
+      kinds.push(kind);
+      return jira;
+    },
+    space: {
+      tracker: async () => binding,
+      bindTracker: async (_spaceId, next) => {
+        binding = next ?? undefined;
+      },
+    },
+  };
+  assert.match(await refusal(bindTrackerTeams(deps, SPACE, ["SHOP", "OPS"], "jira"), 400), /exactly one project/);
+  assert.deepEqual(await bindTrackerTeams(deps, SPACE, ["SHOP"], "jira"), { kind: "jira", teams: [{ id: "10000", key: "SHOP", name: "Shop" }] });
+  const accepted = await trackerIssueIntent(deps, SPACE, "SHOP-12");
+  assert.deepEqual(accepted.files, [{ name: "cases.json", body: '{"cases": ["a  b"]}' }]);
+  assert.deepEqual(downloads, ["https://acme.atlassian.net/a/1"]);
+  assert.deepEqual(
+    accepted.attachments.map((item) => item.result),
+    ["imported as cases.json", "linked in the intent text; the file itself was not copied", "linked in the intent text; the file itself was not copied"],
+  );
+  assert.match(accepted.text, /- cases\.json: attached to this intent as cases\.json/);
+  assert.match(accepted.text, /- \[screen shot\.png\]\(https:\/\/acme\.atlassian\.net\/a\/2\)/);
+  assert.equal(accepted.tracker.kind, "jira");
+  assert.deepEqual(kinds.at(-1), "jira");
+});
