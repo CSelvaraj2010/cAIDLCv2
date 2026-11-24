@@ -72,6 +72,8 @@ export function pauseNotice(kind: string, stageId: string | null): string {
       return `The agent has a question${where}`;
     case "stage-failed":
       return `A stage failed${where}; retry or skip it`;
+    case "delivery-failed":
+      return "Delivery failed; retry it or finish without the pull request";
     case "phase-boundary":
       return `A phase check found gaps${where}`;
     case "human-gate":

@@ -66,7 +66,10 @@ export type OperationDeps = {
   /** Compose with AI. Absent when the worker has no Anthropic credential. */
   suggest?: (spaceId: string, input: { text: string; scopes: readonly ScopeChoice[] }, personId: string | null) => Promise<ComposeSuggestion>;
   /** A hosted repository's access, for checking a binding (slice 24). */
-  repositoryAccess?: (spaceId: string, binding: RepositoryBinding) => Promise<{ provider: { check(base: string): Promise<void> } | null }>;
+  repositoryAccess?: (
+    spaceId: string,
+    binding: RepositoryBinding,
+  ) => Promise<{ provider: { check(base: string): Promise<void>; status?(number: number): Promise<"open" | "merged" | "closed"> } | null }>;
   space: {
     ensureDefault(): Promise<{ id: string }>;
     bindRepository(spaceId: string, binding: RepositoryBinding): Promise<RepositoryBinding>;
@@ -477,8 +480,12 @@ export async function describePause(
     revision,
     maxRevisions: MAX_REVISIONS,
     options: gateOptions({ kind: open.kind as Parameters<typeof gateOptions>[0]["kind"], revision, laterStages }),
-    laterStages: open.kind === "phase-boundary" || open.kind === "question" || open.kind === "stage-failed" ? [] : laterStages,
+    laterStages:
+      open.kind === "phase-boundary" || open.kind === "question" || open.kind === "stage-failed" || open.kind === "delivery-failed"
+        ? []
+        : laterStages,
     ...(open.kind === "stage-failed" ? { error: failureOf(events, stageId) } : {}),
+    ...(open.kind === "delivery-failed" ? { error: deliveryFailureOf(events) } : {}),
     ...(phase ? { phase } : {}),
     ...(round !== undefined ? { round, questions: questions ?? [] } : {}),
   };
@@ -548,6 +555,13 @@ async function assertOpenRun(deps: OperationDeps, runId: string): Promise<void> 
 }
 
 /** The latest failure message recorded for a stage's attempt. */
+/** The last delivery attempt's error (slice 26). */
+function deliveryFailureOf(events: readonly { type: string; payload?: unknown }[]): string {
+  const failed = [...events].reverse().find((event) => event.type === "delivery-failed");
+  const message = (failed?.payload as { message?: unknown } | undefined)?.message;
+  return typeof message === "string" ? message : "Delivery failed.";
+}
+
 function failureOf(events: readonly { type: string; payload?: unknown }[], stageId: string | undefined): string {
   const failed = [...events]
     .reverse()

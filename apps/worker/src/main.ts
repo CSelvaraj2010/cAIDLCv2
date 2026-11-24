@@ -12,6 +12,7 @@ import { compose, openRecords, type Worker } from "./compose.js";
 import { answerLearning, answerPause, bindRepository, cancelRun, describeRun, startIntent } from "./operations.js";
 import { startArgs } from "./cli-args.js";
 import { createControlServer } from "./server.js";
+import { startDeliveryPoll, type WatchDeps } from "./delivery-watch.js";
 
 const usage = `Usage:
   pnpm --filter @caidlc/worker dev serve
@@ -139,6 +140,9 @@ async function serve(databaseUrl: string): Promise<void> {
       server.listen(port, host, () => resolveListen());
     });
     console.log(JSON.stringify({ serving: `http://${host}:${port}` }));
+    // Pull-request waits until merge (slice 26): a pass every CAIDLC_PR_POLL_SECONDS (60 by default).
+    const stopPoll = startDeliveryPoll(worker as unknown as WatchDeps);
+    process.once("exit", stopPoll);
     await new Promise<void>((resolveStop) => {
       const stop = () => resolveStop();
       process.once("SIGINT", stop);

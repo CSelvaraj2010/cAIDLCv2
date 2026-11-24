@@ -7,9 +7,19 @@ export const integrationWaitSchema = z.object({
   executionId: z.string().min(1),
   waitId: z.string().regex(/^pr:[1-9][0-9]*$|^tracker:[A-Z][A-Z0-9]+-[1-9][0-9]*$/),
   kind: z.enum(["PR", "TRACKER"]),
-  status: z.literal("OPEN"),
+  /** OPEN until the host reports the pull request merged or closed without merging (slice 26). */
+  status: z.enum(["OPEN", "MERGED", "CLOSED"]),
   nextCheckAt: z.string().datetime().nullable(),
 });
+
+export const waitStatuses = ["OPEN", "MERGED", "CLOSED"] as const;
+
+export type WaitStatus = (typeof waitStatuses)[number];
+
+/** How long to wait before the next check: a minute normally, five after the host could not be reached. */
+export function nextWaitCheck(now: Date, failed: boolean): string {
+  return new Date(now.getTime() + (failed ? 5 * 60_000 : 60_000)).toISOString();
+}
 
 export type IntegrationWait = z.infer<typeof integrationWaitSchema>;
 

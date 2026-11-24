@@ -39,3 +39,10 @@ Slice 3 (2026-11-16) built the engine-owned branch and per-stage commits on a lo
 - Azure DevOps authenticates with a personal access token that has Code (Read & write), sent as Basic auth with an empty user name, both to git (as the per-command header) and to the REST API (`api-version=7.1`). A service principal is not built yet.
 - An already active pull request for the same source and target (TF401179) is found and reused. An unauthenticated call, which Azure DevOps answers with 203 and a sign-in page instead of 401, is reported as a refused token.
 - The Changes tab links to the pull request and to the repository's branch comparison.
+
+## Slice 26 (2026-11-23)
+
+- A `PR` wait now moves from `OPEN` to `MERGED` or `CLOSED`. The worker checks open waits about once a minute (`CAIDLC_PR_POLL_SECONDS`, 0 turns it off; five minutes after the host could not be reached), and Check delivery checks a run now. GitHub reports `merged`; Azure DevOps reports `completed` (merged) or `abandoned` (closed). A local repository has no pull-request page, so its wait closes when the intent branch is already in the base branch's history.
+- When every pull request of a run has merged, the worker answers the run's final gate ("Approved: every pull request merged."), so the run finishes and its Work card moves to Completed. A pull request closed without merging leaves the run waiting for a person.
+- Hosted pull requests are keyed by the host's number, which the `PR` wait needs. A local repository's intent branch that changed files is recorded as its pull request when no unit refs were opened, as `intent-pr` is on a host.
+- A failed delivery no longer fails the run: it holds at a `delivery-failed` gate with Retry (up to three times) or Skip (finish without the pull requests). The Review board shows it under Needs retry.

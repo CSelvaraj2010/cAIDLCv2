@@ -22,6 +22,7 @@ export function AppSidebar({
   attention,
   workAttention,
   unreadNotifications,
+  openReviews,
   canSignOut,
 }: {
   spaces: SpaceOption[]
@@ -31,6 +32,8 @@ export function AppSidebar({
   /** Gates waiting in the space being shown. */
   workAttention: number
   unreadNotifications: number
+  /** Pull requests in the space still waiting to merge. */
+  openReviews: number
   canSignOut: boolean
 }) {
   const home: NavItem[] = [
@@ -39,7 +42,7 @@ export function AppSidebar({
   ]
   const space: NavItem[] = [
     { title: "Work", href: "/work", icon: "work", badge: workAttention || undefined },
-    { title: "Review", href: "/review", icon: "review" },
+    { title: "Review", href: "/review", icon: "review", badge: openReviews || undefined, badgeTone: "brand" },
     { title: "Intake", href: "/intake", icon: "intake" },
     {
       title: "Space settings",

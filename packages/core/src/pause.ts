@@ -10,6 +10,7 @@ export const pauseKinds = [
   "phase-boundary",
   "question",
   "stage-failed",
+  "delivery-failed",
 ] as const;
 
 export type PauseKind = (typeof pauseKinds)[number];
@@ -48,6 +49,10 @@ function basePauseSpec(kind: PauseKind, stageId?: string, round = 1): PauseSpec 
   if (kind === "human-gate") {
     return { gateId: "human-gate", eventName: "gate-answered", kind };
   }
+  if (kind === "delivery-failed") {
+    // Delivery belongs to the run, not a stage (slice 26).
+    return { gateId: "delivery-failed", eventName: "delivery-failed-answered", kind };
+  }
   const id = requireStage(stageId, kind);
   if (kind === "stage-failed") {
     return { gateId: `failed:${id}`, eventName: `failed-answered:${id}`, kind };
@@ -78,6 +83,7 @@ export function resumeTarget(revisionedGateId: string): PauseSpec {
     if (gateId.startsWith("phase:")) return pauseSpec("phase-boundary", gateId.slice("phase:".length), revision);
     if (gateId.startsWith("question:")) return questionTarget(gateId, revision);
     if (gateId.startsWith("failed:")) return pauseSpec("stage-failed", gateId.slice("failed:".length), revision);
+    if (gateId === "delivery-failed") return pauseSpec("delivery-failed", undefined, revision);
     throw new Error(`Gate ${revisionedGateId} is not a pause`);
   }
   if (gateId === "plan-approval") return pauseSpec("plan-approval");
@@ -88,6 +94,7 @@ export function resumeTarget(revisionedGateId: string): PauseSpec {
   if (gateId.startsWith("phase:")) return pauseSpec("phase-boundary", gateId.slice("phase:".length));
   if (gateId.startsWith("question:")) return questionTarget(gateId, 0);
   if (gateId.startsWith("failed:")) return pauseSpec("stage-failed", gateId.slice("failed:".length));
+  if (gateId === "delivery-failed") return pauseSpec("delivery-failed");
   throw new Error(`Gate ${gateId} is not a pause`);
 }
 

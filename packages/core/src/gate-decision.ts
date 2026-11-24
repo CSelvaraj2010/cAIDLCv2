@@ -56,6 +56,10 @@ export function gateOptions(input: {
     if (input.laterStages.length > 0) options.push("skip-to");
     return options;
   }
+  if (input.kind === "delivery-failed") {
+    // Retry opens the pull requests again; skip finishes the run without them.
+    return input.revision < MAX_REVISIONS ? ["retry", "skip"] : ["skip"];
+  }
   if (input.kind === "stage-failed") {
     // Cancel is the run's own action (Cancel run), not a gate decision.
     return input.revision < MAX_REVISIONS ? ["retry", "skip"] : ["skip"];

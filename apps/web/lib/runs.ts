@@ -181,6 +181,7 @@ export function gateLabel(gateId: string): { kind: string; stageId: string | nul
   const base = gateId.replace(/#r\d+$/, "")
   if (base === "plan-approval") return { kind: "Plan approval", stageId: null, revision }
   if (base === "human-gate") return { kind: "Final approval", stageId: null, revision }
+  if (base === "delivery-failed") return { kind: "Delivery failed", stageId: null, revision }
   const [prefix, named] = base.split(":") as [string, string | undefined]
   // A question gate names its round after the stage: question:<stage>@<round>.
   const stageId = named?.split("@")[0]

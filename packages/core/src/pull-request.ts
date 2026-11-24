@@ -16,7 +16,11 @@ export interface PullRequestProvider {
   open(input: { head: string; base: string; title: string; body: string }): Promise<OpenedPullRequest>;
   /** Whether the token can reach the repository and its base branch, for binding it. */
   check(base: string): Promise<void>;
+  /** Where a pull request stands now (slice 26): open, merged, or closed without merging. */
+  status?(number: number): Promise<PullRequestState>;
 }
+
+export type PullRequestState = "open" | "merged" | "closed";
 
 /** A refusal from the host, with the token never in the message. */
 export class ProviderError extends Error {
@@ -61,6 +65,13 @@ export function githubProvider(input: { url: string; token: string; fetch?: Fetc
   };
   return {
     host: "github",
+    async status(number) {
+      const response = await call(`${base}/pulls/${number}`, { method: "GET", headers });
+      if (!response.ok) throw await failure(response, `read pull request #${number}`);
+      const pull = (await response.json()) as { state: string; merged?: boolean; merged_at?: string | null };
+      if (pull.merged || pull.merged_at) return "merged";
+      return pull.state === "closed" ? "closed" : "open";
+    },
     async check(branch) {
       const response = await call(`${base}/branches/${encodeURIComponent(branch)}`, { method: "GET", headers });
       if (!response.ok) throw await failure(response, `read ${repository.owner}/${repository.repo}@${branch}`);
@@ -122,6 +133,13 @@ export function azureDevOpsProvider(input: { url: string; token: string; fetch?:
   const ref = (branch: string) => `refs/heads/${branch}`;
   return {
     host: "azure-devops",
+    async status(number) {
+      const response = await call(`${base}/pullrequests/${number}?${AZURE_API}`, { method: "GET", headers });
+      if (!response.ok || response.status === 203) throw await failure(response, `read pull request ${number}`);
+      const pull = (await response.json()) as { status: string };
+      // completed is merged; abandoned is closed without merging.
+      return pull.status === "completed" ? "merged" : pull.status === "abandoned" ? "closed" : "open";
+    },
     async check(branch) {
       const query = new URLSearchParams({ filter: `heads/${branch}` });
       const response = await call(`${base}/refs?${query.toString()}&${AZURE_API}`, { method: "GET", headers });
@@ -205,7 +223,7 @@ export async function openHostedDelivery(input: {
     if (changed.length > 0) {
       const opened = await input.provider.open({ head: input.branch, base: input.base, title: input.title, body: input.body });
       pullRequests.push({
-        id: "intent",
+        id: String(opened.number),
         unitIds: plans[0]?.unitIds ?? [],
         head: input.branch,
         url: opened.url,
@@ -230,7 +248,7 @@ export async function openHostedDelivery(input: {
       if (changed.length === 0) continue;
       traced.push(...traceFiles([{ id: unit.id, paths: unit.files.map((file) => file.path) }], changed));
       const opened = await input.provider.open({ head, base: input.base, title: `${input.title}: ${unit.title}`.slice(0, 250), body: input.body });
-      pullRequests.push({ id: unit.id, unitIds: [unit.id], head, url: opened.url, number: opened.number, host: input.provider.host });
+      pullRequests.push({ id: String(opened.number), unitIds: [unit.id], head, url: opened.url, number: opened.number, host: input.provider.host });
     }
   }
   if (declared > 0 && traced.length === 0) {

@@ -1,3 +1,4 @@
+import { openReviewCount } from "@/lib/review"
 import { SidebarInset, SidebarProvider } from "@workspace/ui/components/sidebar"
 import { AppSidebar } from "@/components/shell/app-sidebar"
 import { ShellHeader } from "@/components/shell/shell-header"
@@ -15,6 +16,8 @@ export default async function ShellLayout({ children }: { children: React.ReactN
   // Work counts what waits in the space being shown; Notifications counts what happened to this person.
   const workAttention = attention.gates.filter((item) => item.spaceId === space?.id).length
   const unreadNotifications = await (await notifications()).unread(person.id).catch(() => 0)
+  // Open pull requests in the current space (slice 26).
+  const openReviews = space ? await openReviewCount(space.id).catch(() => 0) : 0
   return (
     <SidebarProvider>
       <AppSidebar
@@ -24,6 +27,7 @@ export default async function ShellLayout({ children }: { children: React.ReactN
         attention={attention.gates.length + attention.failed.length}
         workAttention={workAttention}
         unreadNotifications={unreadNotifications}
+        openReviews={openReviews}
         canSignOut={authMode() === "workos"}
       />
       <SidebarInset className="min-w-0">

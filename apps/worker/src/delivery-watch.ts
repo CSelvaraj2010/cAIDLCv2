@@ -1,0 +1,139 @@
+import {
+  branchMerged,
+  nextWaitCheck,
+  type DeliveryRecord,
+  type IntegrationWait,
+  type PullRequestState,
+  type RepositoryBinding,
+} from "@caidlc/core";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { answerPause, OperationError, type OperationDeps } from "./operations.js";
+
+/**
+ * Pull-request waits until merge (slice 26). Check delivery asks the host where each open pull request
+ * stands; a background poll does the same for every run on a schedule. When every pull request of a run
+ * has merged, its final gate is answered for it, so the run finishes and its Work card moves to Done.
+ */
+export type WatchDeps = OperationDeps & {
+  execution: OperationDeps["execution"] & {
+    delivery(executionId: string): Promise<DeliveryRecord>;
+    waits(executionId: string): Promise<IntegrationWait[]>;
+    setWaitStatus?(input: { executionId: string; waitId: string; status: IntegrationWait["status"]; nextCheckAt: string | null }): Promise<void>;
+    dueWaits?(now: string, limit: number): Promise<IntegrationWait[]>;
+  };
+  repositoryAccess?: (
+    spaceId: string,
+    binding: RepositoryBinding,
+  ) => Promise<{ provider: { status?(number: number): Promise<PullRequestState> } | null }>;
+  /** Replaced in tests: whether the intent branch is already in the base branch of a local repository. */
+  merged?: typeof branchMerged;
+};
+
+export type WaitCheck = { waitId: string; status: IntegrationWait["status"]; url: string | null; error?: string };
+
+export type DeliveryCheck = { runId: string; waits: WaitCheck[]; finished: boolean };
+
+const STATUS: Record<PullRequestState, IntegrationWait["status"]> = { open: "OPEN", merged: "MERGED", closed: "CLOSED" };
+
+export async function checkDelivery(deps: WatchDeps, runId: string, now = new Date()): Promise<DeliveryCheck> {
+  const header = await deps.execution.get(runId);
+  if (!header) throw new OperationError(404, `Run ${runId} has no execution record`);
+  if (!deps.execution.setWaitStatus) throw new OperationError(503, "This worker cannot record pull-request waits");
+  const record = await deps.execution.delivery(runId);
+  const waits = (await deps.execution.waits(runId)).filter((wait) => wait.kind === "PR");
+  const binding = header.spaceId ? await deps.space.repository(header.spaceId) : undefined;
+  const results: WaitCheck[] = [];
+  let localState: PullRequestState | null = null;
+  for (const wait of waits) {
+    const request = record.pullRequests.find((item) => `pr:${item.id}` === wait.waitId);
+    const url = request?.url ?? null;
+    if (wait.status !== "OPEN") {
+      results.push({ waitId: wait.waitId, status: wait.status, url });
+      continue;
+    }
+    try {
+      let state: PullRequestState;
+      if (request?.host && request.host !== "local" && request.number && binding && binding.host === request.host) {
+        const access = deps.repositoryAccess ? await deps.repositoryAccess(header.spaceId as string, binding) : null;
+        if (!access?.provider?.status) throw new Error(`No ${request.host} access to read the pull request`);
+        state = await access.provider.status(request.number);
+      } else {
+        // A local repository has pull-request refs but no page: the wait closes when the intent branch is merged.
+        if (!record.branch || !binding || binding.host !== "local") throw new Error("This delivery has no branch the worker can check");
+        localState ??= (await (deps.merged ?? branchMerged)({
+          remote: binding.url,
+          base: record.branch.base,
+          branch: record.branch.name,
+          scratch: path.join(tmpdir(), "caidlc-merge-check", `${runId}-${now.getTime()}`),
+        }))
+          ? "merged"
+          : "open";
+        state = localState;
+      }
+      const status = STATUS[state];
+      await deps.execution.setWaitStatus({
+        executionId: runId,
+        waitId: wait.waitId,
+        status,
+        nextCheckAt: status === "OPEN" ? nextWaitCheck(now, false) : null,
+      });
+      if (status !== "OPEN") {
+        await deps.execution.appendEvent(runId, status === "MERGED" ? "pr-merged" : "pr-closed", { waitId: wait.waitId, url });
+      }
+      results.push({ waitId: wait.waitId, status, url });
+    } catch (error) {
+      await deps.execution.setWaitStatus({ executionId: runId, waitId: wait.waitId, status: "OPEN", nextCheckAt: nextWaitCheck(now, true) });
+      results.push({ waitId: wait.waitId, status: "OPEN", url, error: error instanceof Error ? error.message : "The host could not be reached" });
+    }
+  }
+  let finished = false;
+  const allMerged = results.length > 0 && results.every((item) => item.status === "MERGED");
+  if (allMerged && header.status === "WAITING") {
+    const gates = await deps.execution.gates(runId);
+    if (gates.some((gate) => gate.gateId === "human-gate" && gate.status === "PENDING")) {
+      try {
+        await answerPause(deps, runId, "Approved: every pull request merged.");
+        await deps.execution.appendEvent(runId, "delivery-merged", { pullRequests: results.length });
+        finished = true;
+      } catch (error) {
+        // Someone answered first, or the run is no longer waiting: nothing more to do here.
+        if (!(error instanceof OperationError)) throw error;
+      }
+    }
+  }
+  return { runId, waits: results, finished };
+}
+
+/** One pass of the background poll: every run with an open pull request due for a check. */
+export async function pollDeliveries(deps: WatchDeps, now = new Date()): Promise<DeliveryCheck[]> {
+  if (!deps.execution.dueWaits) return [];
+  const due = await deps.execution.dueWaits(now.toISOString(), 25);
+  const runs = [...new Set(due.map((wait) => wait.executionId))];
+  const checked: DeliveryCheck[] = [];
+  for (const runId of runs) {
+    try {
+      checked.push(await checkDelivery(deps, runId, now));
+    } catch (error) {
+      console.error(`[worker] delivery check for ${runId} failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return checked;
+}
+
+/** Starts the background poll. CAIDLC_PR_POLL_SECONDS sets the pass interval; 0 turns it off. */
+export function startDeliveryPoll(deps: WatchDeps, seconds = Number(process.env.CAIDLC_PR_POLL_SECONDS ?? "60")): () => void {
+  if (!Number.isFinite(seconds) || seconds <= 0) return () => undefined;
+  let running = false;
+  const timer = setInterval(() => {
+    if (running) return;
+    running = true;
+    pollDeliveries(deps)
+      .catch((error: unknown) => console.error(`[worker] delivery poll failed: ${error instanceof Error ? error.message : String(error)}`))
+      .finally(() => {
+        running = false;
+      });
+  }, seconds * 1000);
+  timer.unref();
+  return () => clearInterval(timer);
+}

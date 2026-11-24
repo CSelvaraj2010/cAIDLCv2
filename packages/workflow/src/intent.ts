@@ -1799,7 +1799,10 @@ export function createIntentWorkflow(
         });
       }
 
-      await step.run("deliver", async () => {
+      // A failed delivery holds at a delivery-failed gate (slice 26): retry it, or finish without the pull
+      // requests. Runs delivered before slice 26 cached a success here and never reach the gate.
+      const deliverAttempt = (attempt: number) =>
+        step.run(attempt === 0 ? "deliver" : `deliver~r${attempt}`, async () => {
         try {
           const header = await execution.get(runId);
           const strategy = header?.settings?.prStrategy ?? "intent-pr";
@@ -1819,7 +1822,7 @@ export function createIntentWorkflow(
             }
           }
           const environments = noted.flatMap((item) => item.environments);
-          const root = path.join(tmpdir(), "caidlc-delivery", runId);
+          const root = path.join(tmpdir(), "caidlc-delivery", attempt === 0 ? runId : `${runId}-r${attempt}`);
           const hosted = await access();
           // A hosted repository gets real pull requests from the pushed branches (slice 24); a local one keeps
           // the local pull-request refs.
@@ -1862,6 +1865,11 @@ export function createIntentWorkflow(
                 })
               : [];
             record.branch = { repository: branch.repository, name: branch.name, base: branch.base, head, files };
+            // A local repository's branch that changed files is its pull request, as intent-pr is on a host
+            // (slice 26): it gets a PR wait and a Review card, which close when the branch is merged.
+            if (!hosted.provider && record.pullRequests.length === 0 && files.length > 0) {
+              record.pullRequests.push({ id: "1", unitIds: record.units.map((unit) => unit.id), head: branch.name, host: "local" });
+            }
           }
           await execution.recordDelivery(runId, record);
           await execution.appendEvent(runId, "delivery-recorded", {
@@ -1878,14 +1886,32 @@ export function createIntentWorkflow(
             environments: record.environments.length,
           };
         } catch (error) {
-          // A delivery failure fails the run, as a stage failure does, so the record does not stay RUNNING.
-          await execution.setStatus(runId, "FAILED");
-          await execution.appendEvent(runId, "delivery-failed", {
-            message: error instanceof Error ? error.message : "delivery failed",
-          });
-          throw error;
+          const message = error instanceof Error ? error.message : "delivery failed";
+          await execution.appendEvent(runId, "delivery-failed", { message, attempt });
+          return { failed: message };
         }
       });
+
+      let delivered = (await deliverAttempt(0)) as { failed?: string } | undefined;
+      for (let attempt = 0; delivered?.failed !== undefined; ) {
+        const failedAt = lastStageId ? `${runId}:${lastStageId}` : `${runId}:delivery`;
+        const held = await awaitPause(pauseSpec("delivery-failed", undefined, attempt), failedAt, {
+          open: attempt === 0 ? "open-delivery-failed" : `open-delivery-failed~r${attempt}`,
+          wait: attempt === 0 ? "delivery-failed" : `delivery-failed~r${attempt}`,
+          resume: attempt === 0 ? "resume-delivery-failed" : `resume-delivery-failed~r${attempt}`,
+        });
+        if (held?.decision === "retry" && attempt < MAX_REVISIONS) {
+          attempt += 1;
+          delivered = (await deliverAttempt(attempt)) as { failed?: string } | undefined;
+          continue;
+        }
+        const skippedAt = attempt;
+        await step.run(`skip-delivery~r${skippedAt}`, async () => {
+          const event = await execution.appendEvent(runId, "delivery-skipped", { attempt: skippedAt });
+          return { seq: event.seq };
+        });
+        break;
+      }
 
       await step.run("record-lanes", async () => {
         const units: { id: string; dependsOn: string[] }[] = [];
