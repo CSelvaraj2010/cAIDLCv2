@@ -4,7 +4,9 @@ import path from "node:path";
 import {
   MAX_REVISIONS,
   openHostedDelivery,
+  type DeliveryRecord,
   type GitAuth,
+  type IntentTracker,
   type PullRequestProvider,
   type RepositoryBinding,
   type RepositoryHost,
@@ -139,6 +141,11 @@ export type StageStep = {
    * cached in a step result, written to a record, or handed to the sandbox.
    */
   repositoryAccess?: (spaceId: string, binding: RepositoryBinding) => Promise<{ auth: GitAuth | null; provider: PullRequestProvider | null }>;
+  /**
+   * Comments on the intent's tracker issue after delivery (slice 27, ADR 0006). A failure is recorded and
+   * never fails the run.
+   */
+  trackerSync?: (input: { spaceId: string; tracker: IntentTracker; runId: string; delivery: DeliveryRecord; merged: boolean }) => Promise<void>;
   /** Opens the stage MCP endpoint. Its token stays on the command and is not a step result. */
   openMcp: (scope: StageMcpScope) => Promise<StageMcp>;
 };
@@ -192,6 +199,10 @@ export function createIntentWorkflow(
         });
         if (input.autoStarted) {
           await execution.appendEvent(runId, "auto-started", { toggle: "auto-start", startedBy: input.startedBy ?? null });
+        }
+        if (input.tracker) {
+          // The tracker issue this intent was accepted from (slice 27), for Intake and the Work card.
+          await execution.appendEvent(runId, "tracker-linked", { kind: input.tracker.kind, key: input.tracker.key, url: input.tracker.url });
         }
         if (input.restart) {
           await execution.appendEvent(runId, "restarted-from", {
@@ -1950,6 +1961,8 @@ export function createIntentWorkflow(
           }
         }
         const stored = await execution.delivery(runId);
+        // The issue an intent was accepted from is its own tracker wait (slice 27).
+        if (input.tracker && !trackers.includes(input.tracker.key)) trackers.unshift(input.tracker.key);
         const waits = integrationWaits({ pullRequests: stored.pullRequests, trackers });
         await execution.recordWaits(runId, waits);
         await execution.appendEvent(runId, "waits-recorded", {
@@ -1959,6 +1972,27 @@ export function createIntentWorkflow(
         });
         return { waits: waits.length };
       });
+
+      // The delivery comment on the intent's tracker issue; its TRACKER wait closes when the comment lands.
+      // Runs without a tracker never take this step.
+      if (input.tracker && stage.trackerSync) {
+        const tracker = input.tracker;
+        const sync = stage.trackerSync;
+        await step.run("tracker-sync", async () => {
+          try {
+            await sync({ spaceId: input.spaceId, tracker, runId, delivery: await execution.delivery(runId), merged: false });
+            await execution.setWaitStatus?.({ executionId: runId, waitId: `tracker:${tracker.key}`, status: "CLOSED", nextCheckAt: null });
+            const event = await execution.appendEvent(runId, "tracker-synced", { key: tracker.key, url: tracker.url });
+            return { seq: event.seq };
+          } catch (error) {
+            const event = await execution.appendEvent(runId, "tracker-sync-failed", {
+              key: tracker.key,
+              message: error instanceof Error ? error.message : "The tracker could not be reached",
+            });
+            return { seq: event.seq };
+          }
+        });
+      }
 
       await step.run("record-metrics", async () => {
         const events = await execution.events(runId);

@@ -3,6 +3,7 @@ import {
   nextWaitCheck,
   type DeliveryRecord,
   type IntegrationWait,
+  type IntentTracker,
   type PullRequestState,
   type RepositoryBinding,
 } from "@caidlc/core";
@@ -28,6 +29,8 @@ export type WatchDeps = OperationDeps & {
   ) => Promise<{ provider: { status?(number: number): Promise<PullRequestState> } | null }>;
   /** Replaced in tests: whether the intent branch is already in the base branch of a local repository. */
   merged?: typeof branchMerged;
+  /** The merge comment and the move to the issue's completed state (slice 27). Never fails the check. */
+  trackerMerged?: (input: { spaceId: string; tracker: IntentTracker; runId: string; delivery: DeliveryRecord }) => Promise<string | null>;
 };
 
 export type WaitCheck = { waitId: string; status: IntegrationWait["status"]; url: string | null; error?: string };
@@ -96,6 +99,19 @@ export async function checkDelivery(deps: WatchDeps, runId: string, now = new Da
         await answerPause(deps, runId, "Approved: every pull request merged.");
         await deps.execution.appendEvent(runId, "delivery-merged", { pullRequests: results.length });
         finished = true;
+        // The issue the intent came from hears that its work merged, and moves to its completed state.
+        const tracker = (await deps.engine.getRun({ runId }).catch(() => null))?.input as { tracker?: IntentTracker } | undefined;
+        if (tracker?.tracker && deps.trackerMerged && header.spaceId) {
+          try {
+            const completedAs = await deps.trackerMerged({ spaceId: header.spaceId, tracker: tracker.tracker, runId, delivery: record });
+            await deps.execution.appendEvent(runId, "tracker-completed", { key: tracker.tracker.key, state: completedAs });
+          } catch (error) {
+            await deps.execution.appendEvent(runId, "tracker-sync-failed", {
+              key: tracker.tracker.key,
+              message: error instanceof Error ? error.message : "The tracker could not be reached",
+            });
+          }
+        }
       } catch (error) {
         // Someone answered first, or the run is no longer waiting: nothing more to do here.
         if (!(error instanceof OperationError)) throw error;

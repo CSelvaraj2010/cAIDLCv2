@@ -23,3 +23,10 @@ The collaborative AI-DLC sample imports intents from GitHub Issues, GitLab Issue
 
 - GitHub Issues and GitLab Issues, as in the sample. Not chosen now. The tracker interface leaves room for them.
 - Azure Boards. Not chosen now.
+
+## Slice 27 (2026-11-23)
+
+- Linear is reached through its GraphQL API with the space's personal API key (sent as is) or an OAuth token (sent as Bearer), else the platform's `CAIDLC_LINEAR_TOKEN`. Every tracker call runs on the worker; the web app asks the worker, after checking the member.
+- The binding names one or more teams; the workspace is the one the key belongs to. Intake lists the teams' issues that are not completed or canceled, newest change first, searchable by text or key.
+- Accepting an issue makes the intent's text from the issue's key and title, description and comments, with attachments listed as links: Linear attachments are links, so each one's result is "linked, not copied". With Auto-start on (ADR 0007) the run starts at once; otherwise a draft opens in Compose with the tracker attached. Either way the key rides the run's input, shows on the Work card, leads the pull-request title, and is the run's `TRACKER` wait.
+- After delivery the engine's `tracker-sync` step comments with the intent, branch and pull requests, and closes the `TRACKER` wait. When the merge watcher (slice 26) finishes the run, it comments once more and moves the issue to the team's first completed state. Either failure is recorded as `tracker-sync-failed` and never fails the run.

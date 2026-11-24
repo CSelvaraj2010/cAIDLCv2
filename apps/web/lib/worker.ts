@@ -1,5 +1,7 @@
 import "server-only"
 
+import type { IntentTracker } from "@caidlc/core"
+
 /** What the worker reports about a run's open gate (apps/worker PendingPause). */
 export type GateView = {
   gateId: string
@@ -108,6 +110,42 @@ export type StartRequest = {
   /** The member starting it: their personal keys come first. */
   startedBy?: string
   autoStarted?: boolean
+  /** The tracker issue it was accepted from (slice 27). */
+  tracker?: IntentTracker
+}
+
+export type TrackerTeamView = { id: string; key: string; name: string }
+export type TrackerBindingView = { kind: "linear" | "jira"; teams: TrackerTeamView[] }
+export type TrackerIssueView = {
+  id: string
+  key: string
+  title: string
+  url: string
+  state: string
+  team: string
+  priority: number | null
+  labels: string[]
+  updatedAt: string
+}
+
+/** The Linear teams the space's key can see, and the current binding (slice 27). */
+export async function trackerTeams(spaceId: string): Promise<{ bound: TrackerBindingView | null; teams: TrackerTeamView[] }> {
+  return call("GET", `trackers/teams?${new URLSearchParams({ spaceId }).toString()}`, undefined, 20_000)
+}
+
+export async function bindTracker(spaceId: string, teams: string[]): Promise<{ binding: TrackerBindingView | null }> {
+  return call("PUT", "trackers", { spaceId, teams }, 20_000)
+}
+
+export async function trackerIssues(spaceId: string, q?: string): Promise<{ binding: TrackerBindingView | null; issues: TrackerIssueView[] }> {
+  return call("GET", `trackers/issues?${new URLSearchParams({ spaceId, ...(q ? { q } : {}) }).toString()}`, undefined, 20_000)
+}
+
+export async function trackerIssueIntent(
+  spaceId: string,
+  key: string,
+): Promise<{ text: string; tracker: IntentTracker; attachments: { title: string; result: string }[] }> {
+  return call("GET", `trackers/issue?${new URLSearchParams({ spaceId, key }).toString()}`, undefined, 20_000)
 }
 
 /** Starts a composed intent's run. */

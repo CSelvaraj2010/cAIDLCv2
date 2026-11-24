@@ -106,6 +106,7 @@ export async function startDraftAction(draftId: string): Promise<DraftActionStat
       attachments: draft.attachments,
       draftId: draft.id,
       startedBy: personId,
+      ...(draft.tracker ? { tracker: draft.tracker } : {}),
     })
     await (await drafts()).markStarted(draft.id, started.runId)
     runId = started.runId

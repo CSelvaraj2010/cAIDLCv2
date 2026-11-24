@@ -150,3 +150,25 @@ test("the poll checks every run with a due wait, and a finished run is not answe
   );
   assert.deepEqual(calls.triggered, []);
 });
+
+test("when the run came from a tracker issue, its merge also completes the issue (slice 27)", async () => {
+  const { deps: d, calls } = deps({ host: "github", state: "merged" });
+  const tracker = { kind: "linear" as const, key: "ENG-12", id: "uuid-1", url: "https://linear.app/acme/issue/ENG-12" };
+  d.engine.getRun = async () => ({ id: RUN, status: "paused", input: { tracker } }) as unknown as WorkflowRun;
+  const synced: string[] = [];
+  d.trackerMerged = async (input) => {
+    synced.push(input.tracker.key);
+    return "Done";
+  };
+  const result = await checkDelivery(d, RUN, NOW);
+  assert.equal(result.finished, true);
+  assert.deepEqual(synced, ["ENG-12"]);
+  assert.deepEqual(calls.events.at(-1), { type: "tracker-completed", payload: { key: "ENG-12", state: "Done" } });
+  const failing = deps({ host: "github", state: "merged" });
+  failing.deps.engine.getRun = d.engine.getRun;
+  failing.deps.trackerMerged = async () => {
+    throw new Error("Linear answered 500");
+  };
+  assert.equal((await checkDelivery(failing.deps, RUN, NOW)).finished, true);
+  assert.equal(failing.calls.events.at(-1)?.type, "tracker-sync-failed");
+});

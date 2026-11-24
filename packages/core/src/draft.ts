@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { intentTrackerSchema, type IntentTracker } from "./tracker.js";
 
 /**
  * A draft intent: what members compose before a run starts (ADR 0002). Starting it snapshots the prompt,
@@ -45,6 +46,8 @@ export const draftSchema = z.object({
   runId: z.string().nullable(),
   createdBy: z.string().nullable(),
   updatedAt: z.string().datetime(),
+  /** The tracker issue this draft was accepted from in Intake (slice 27). */
+  tracker: intentTrackerSchema.nullable().default(null),
 });
 
 export type Draft = z.infer<typeof draftSchema>;
@@ -57,7 +60,8 @@ export type DraftUpdate = z.infer<typeof draftUpdateSchema>;
 
 export interface DraftStore {
   migrate(): Promise<void>;
-  create(spaceId: string, createdBy: string | null): Promise<Draft>;
+  /** A seed fills the text and tracker of a draft accepted from Intake (slice 27). */
+  create(spaceId: string, createdBy: string | null, seed?: { text: string; tracker: IntentTracker | null }): Promise<Draft>;
   get(id: string): Promise<Draft | undefined>;
   list(spaceId: string): Promise<Draft[]>;
   update(id: string, change: DraftUpdate): Promise<Draft>;
