@@ -9,10 +9,13 @@ import {
   runtimeSettingsSchema,
   boardToggles,
   SYSTEM_WORKFLOW_ID,
+  agentPolicyProblem,
+  toolchainsOf,
   type BoardToggleId,
   type SpaceWorkflow,
 } from "@caidlc/core"
 import { catalog } from "@/lib/catalog"
+import { platformStore, STANDARD_IMAGE } from "@/lib/platform"
 import { AccessDenied, authorize } from "@/lib/auth"
 import { composeCatalog } from "@/lib/drafts"
 import { credentialStore, spaceStore } from "@/lib/settings"
@@ -80,6 +83,9 @@ export async function saveAgentAction(
       ),
       prStrategy: String(form.get("prStrategy") ?? current.settings.prStrategy),
     })
+    // The platform decides which CLIs and models a space may choose (slice 31).
+    const problem = agentPolicyProblem((await (await platformStore()).get()).agents, settings)
+    if (problem) return { error: problem }
     await store.saveSettings(spaceId, settings)
     return saved("/settings/agent")
   } catch (error) {
@@ -241,6 +247,24 @@ export async function saveWorkflowChoiceAction(spaceId: string, _previous: Setti
     return saved("/settings/general")
   } catch (error) {
     return failed(error, "The workflow choice was not saved.")
+  }
+}
+
+/** Picks the published toolchain image the space's stages run in (slice 31). Empty is the platform default. */
+export async function saveToolchainAction(spaceId: string, _previous: SettingsState, form: FormData): Promise<SettingsState> {
+  try {
+    await authorize(spaceId, "edit-settings")
+    const picked = String(form.get("toolchain") ?? "").trim()
+    if (picked) {
+      const settings = await (await platformStore()).get()
+      if (!toolchainsOf(settings, STANDARD_IMAGE).some((toolchain) => toolchain.id === picked)) {
+        return { error: `The platform does not publish a toolchain ${picked}.` }
+      }
+    }
+    await (await spaceStore()).setToolchain(spaceId, picked || null)
+    return saved("/settings/environment")
+  } catch (error) {
+    return failed(error, "The toolchain was not saved.")
   }
 }
 

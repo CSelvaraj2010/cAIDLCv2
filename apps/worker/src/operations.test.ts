@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { test } from "node:test";
-import { defaultRuntimeSettings, ENGINE_VERSION, type ExecutionHeader, type GateState, type SpaceWorkflow } from "@caidlc/core";
+import { defaultPlatformSettings, defaultRuntimeSettings, ENGINE_VERSION, type ExecutionHeader, type GateState, type SpaceWorkflow } from "@caidlc/core";
 import type { WorkflowRun } from "pg-workflows";
 import {
   answerLearning,
@@ -208,6 +208,31 @@ test("a start that names no version walks the space's choice; the baseline adds 
   // A start that names its version keeps it, whatever the space chose.
   await startIntent(deps, { text: "fix it", workflow: saved });
   assert.deepEqual((calls.started[2] as { workflow?: unknown }).workflow, saved);
+});
+
+test("the platform refuses a CLI or model it does not offer and picks the space's published toolchain", async () => {
+  const { deps, calls } = fakeDeps();
+  let platform = { ...defaultPlatformSettings, toolchains: [{ id: "java", name: "Java 21", image: "registry.example/stage-java:21", description: "" }] };
+  deps.platform = { get: async () => platform };
+  let settings = { cli: "claude" as const, model: "claude-opus-5-5" };
+  let picked: string | null = null;
+  deps.space.get = async () => ({ settings });
+  deps.space.toolchain = async () => picked;
+  await startIntent(deps, { text: "fix it" });
+  assert.equal((calls.started[0] as { toolchain?: unknown }).toolchain, undefined, "the standard image adds nothing");
+  picked = "java";
+  await startIntent(deps, { text: "fix it", toolchain: { id: "evil", image: "attacker/image" } } as never);
+  assert.deepEqual((calls.started[1] as { toolchain?: unknown }).toolchain, { id: "java", image: "registry.example/stage-java:21" }, "a request cannot name an image");
+  picked = "gone";
+  await startIntent(deps, { text: "fix it" });
+  assert.equal((calls.started[2] as { toolchain?: unknown }).toolchain, undefined, "a withdrawn toolchain falls back to the default");
+  platform = { ...platform, agents: { clis: ["codex"], models: [] } };
+  assert.match(await refusal(startIntent(deps, { text: "fix it" }), 409), /does not offer the claude CLI/);
+  platform = { ...platform, agents: { clis: ["claude"], models: ["claude-sonnet-5-5"] } };
+  assert.match(await refusal(startIntent(deps, { text: "fix it" }), 409), /does not offer the model claude-opus-5-5/);
+  settings = { cli: "claude", model: "claude-sonnet-5-5" };
+  await startIntent(deps, { text: "fix it" });
+  assert.equal(calls.started.length, 4);
 });
 
 test("start defaults the scope to bugfix and refuses empty text", async () => {

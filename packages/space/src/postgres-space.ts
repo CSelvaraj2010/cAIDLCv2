@@ -50,6 +50,8 @@ export class PostgresSpace implements SpaceStore {
     await this.pool.query(`alter table space_repositories add column if not exists host text not null default 'local'`);
     // Slice 30: the workflow version the space's new intents walk (ADR 0004). Null is the baseline.
     await this.pool.query(`alter table spaces add column if not exists workflow jsonb`);
+    // Slice 31: the published toolchain image the space's stages run in. Null is the platform's default.
+    await this.pool.query(`alter table spaces add column if not exists toolchain text`);
     // Slice 27: the issue tracker a space's Intake lists (ADR 0006).
     await this.pool.query(`
       create table if not exists space_trackers (
@@ -186,6 +188,60 @@ export class PostgresSpace implements SpaceStore {
     ]);
     if (result.rowCount === 0) throw new Error(`Unknown space ${spaceId}`);
     return parsed;
+  }
+
+  /** The toolchain id the space picked (slice 31), or null for the platform's default. */
+  async toolchain(spaceId: string): Promise<string | null> {
+    const result = await this.pool.query<{ toolchain: string | null }>("select toolchain from spaces where id = $1", [spaceId]);
+    return result.rows[0]?.toolchain ?? null;
+  }
+
+  async setToolchain(spaceId: string, toolchainId: string | null): Promise<void> {
+    const result = await this.pool.query("update spaces set toolchain = $2 where id = $1", [spaceId, toolchainId]);
+    if (result.rowCount === 0) throw new Error(`Unknown space ${spaceId}`);
+  }
+
+  /**
+   * Every space with what it binds and runs, for Platform settings (slice 31): never a credential.
+   */
+  async overview(): Promise<
+    {
+      id: string
+      name: string
+      cli: string
+      model: string
+      toolchain: string | null
+      repository: { host: string; url: string; baseBranch: string } | null
+      tracker: { kind: string; teams: string[] } | null
+    }[]
+  > {
+    const result = await this.pool.query<{
+      id: string
+      name: string
+      cli: string
+      model: string
+      toolchain: string | null
+      host: string | null
+      url: string | null
+      base_branch: string | null
+      kind: string | null
+      teams: { key: string }[] | null
+    }>(
+      `select s.id, s.name, s.cli, s.model, s.toolchain, r.host, r.url, r.base_branch, t.kind, t.teams
+       from spaces s
+       left join space_repositories r on r.space_id = s.id
+       left join space_trackers t on t.space_id = s.id
+       order by s.name`,
+    );
+    return result.rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      cli: row.cli,
+      model: row.model,
+      toolchain: row.toolchain,
+      repository: row.url ? { host: row.host ?? "local", url: row.url, baseBranch: row.base_branch ?? "main" } : null,
+      tracker: row.kind ? { kind: row.kind, teams: (row.teams ?? []).map((team) => team.key) } : null,
+    }));
   }
 
   /** Binds the space's tracker, or removes the binding with null. */

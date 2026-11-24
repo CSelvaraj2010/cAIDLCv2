@@ -4,6 +4,7 @@ import { MAX_ATTACHMENTS, attachmentSchema, depthSchema, testStrategySchema } fr
 import { questionAnswerSchema } from "./question.js";
 import { gateDecisionSchema } from "./gate-decision.js";
 import { workflowPinSchema } from "./catalog.js";
+import { imageRefSchema } from "./platform.js";
 
 export const eventTypes = ["user", "assistant", "tool_call", "tool_result", "artifact", "plan"] as const;
 
@@ -62,6 +63,8 @@ export const intentInputSchema = z.object({
   tracker: intentTrackerSchema.optional(),
   /** The workflow version this run walks (ADR 0004). Absent runs walk the baseline the worker imported. */
   workflow: workflowPinSchema.optional(),
+  /** The published toolchain image the space picked (slice 31). Absent, stages run in the standard image. */
+  toolchain: z.object({ id: z.string().min(1).max(40), image: imageRefSchema }).optional(),
 });
 
 export type IntentInput = z.infer<typeof intentInputSchema>;

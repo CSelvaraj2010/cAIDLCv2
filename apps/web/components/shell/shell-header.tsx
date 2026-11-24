@@ -30,6 +30,14 @@ const titles: Record<string, string> = {
   notifications: "Notifications",
 }
 
+/** Platform pages whose segment means something else under a space. */
+const platformTitles: Record<string, string> = {
+  settings: "Platform settings",
+  users: "Users",
+  agents: "Agents",
+  environments: "Environments",
+}
+
 /** sidebar-07's inset header: the collapse toggle, then where you are, tenant or platform. */
 type Crumb = { label: string; href: string }
 
@@ -46,7 +54,7 @@ function crumbsFor(pathname: string): { scope: "space" | "platform" | "overview"
   return {
     scope: platform ? "platform" : "space",
     crumbs: rest.map((part, index) => ({
-      label: titles[part] ?? part,
+      label: (platform ? platformTitles[part] : undefined) ?? titles[part] ?? part,
       href: `/${[...base, ...rest.slice(0, index + 1)].join("/")}`,
     })),
   }

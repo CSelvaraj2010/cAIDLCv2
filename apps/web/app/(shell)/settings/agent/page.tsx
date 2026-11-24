@@ -5,6 +5,7 @@ import { ActionForm } from "@/components/settings/action-form"
 import { Credentials } from "@/components/settings/credentials"
 import { NotMember, SettingsFrame } from "@/components/settings/settings-frame"
 import { credentialViews, settingsContext, spaceStore } from "@/lib/settings"
+import { platformStore } from "@/lib/platform"
 
 export const dynamic = "force-dynamic"
 
@@ -20,6 +21,8 @@ export default async function AgentSettingsPage() {
   if (!context) return <NotMember />
   const space = await (await spaceStore()).get(context.space.id)
   const settings = space?.settings
+  const policy = (await (await platformStore()).get()).agents
+  const offered = clis.filter((cli) => policy.clis.some((id) => id === cli.id) || cli.id === settings?.cli)
   const views = await credentialViews(context.space.id, context.person.id, [
     "anthropic",
     "openai",
@@ -34,7 +37,7 @@ export default async function AgentSettingsPage() {
         <h2 className="font-semibold">Runtime</h2>
         <p className="text-xs text-muted-foreground">
           A run copies these when it starts; changing them does not change a run
-          already going.
+          already going. The CLIs and models on offer are set in Platform settings.
         </p>
         {settings ? (
           <ActionForm
@@ -49,21 +52,38 @@ export default async function AgentSettingsPage() {
                 disabled={!context.canEdit}
                 className="h-9 w-full rounded-md border bg-background px-2"
               >
-                {clis.map((cli) => (
+                {offered.map((cli) => (
                   <option key={cli.id} value={cli.id}>
                     {cli.label}
+                    {policy.clis.some((id) => id === cli.id) ? "" : " (no longer offered)"}
                   </option>
                 ))}
               </select>
             </label>
             <label className="space-y-1">
               <span className="text-xs font-medium">Model</span>
-              <input
-                name="model"
-                defaultValue={settings.model}
-                disabled={!context.canEdit}
-                className="h-9 w-full rounded-md border bg-background px-2 font-mono text-xs"
-              />
+              {policy.models.length > 0 ? (
+                <select
+                  name="model"
+                  defaultValue={settings.model}
+                  disabled={!context.canEdit}
+                  className="h-9 w-full rounded-md border bg-background px-2 font-mono text-xs"
+                >
+                  {[...new Set([...policy.models, settings.model])].map((model) => (
+                    <option key={model} value={model}>
+                      {model}
+                      {policy.models.includes(model) ? "" : " (no longer offered)"}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  name="model"
+                  defaultValue={settings.model}
+                  disabled={!context.canEdit}
+                  className="h-9 w-full rounded-md border bg-background px-2 font-mono text-xs"
+                />
+              )}
             </label>
             <label className="space-y-1">
               <span className="text-xs font-medium">

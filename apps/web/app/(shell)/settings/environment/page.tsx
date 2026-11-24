@@ -1,8 +1,11 @@
 import { Button } from "@workspace/ui/components/button"
+import { chooseToolchain, toolchainsOf } from "@caidlc/core"
 import {
   addEnvironmentAction,
   removeEnvironmentAction,
+  saveToolchainAction,
 } from "@/app/(shell)/settings/actions"
+import { platformStore, STANDARD_IMAGE } from "@/lib/platform"
 import { ActionForm } from "@/components/settings/action-form"
 import { NotMember, SettingsFrame } from "@/components/settings/settings-frame"
 import { settingsContext, spaceStore } from "@/lib/settings"
@@ -13,13 +16,51 @@ export const dynamic = "force-dynamic"
 export default async function EnvironmentSettingsPage() {
   const context = await settingsContext()
   if (!context) return <NotMember />
-  const environments = await (await spaceStore()).environments(context.space.id)
+  const store = await spaceStore()
+  const environments = await store.environments(context.space.id)
+  const platform = await (await platformStore()).get()
+  const toolchains = toolchainsOf(platform, STANDARD_IMAGE)
+  const picked = await store.toolchain(context.space.id)
+  const running = chooseToolchain(platform, STANDARD_IMAGE, picked)
+  const defaultName = chooseToolchain(platform, STANDARD_IMAGE, null).name
   return (
     <SettingsFrame
       tab="environment"
       spaceName={context.space.name}
       canEdit={context.canEdit}
     >
+      <section aria-labelledby="toolchain-heading" className="space-y-2 border-b pb-5">
+        <h2 id="toolchain-heading" className="font-semibold">
+          Toolchain
+        </h2>
+        <p className="text-xs text-muted-foreground">
+          The image every stage of this space runs in. Platform admins publish toolchains in Platform settings. Stages now run in{" "}
+          <span className="font-medium">{running.name}</span> (<code>{running.image}</code>)
+          {picked && picked !== running.id ? `; the picked toolchain ${picked} is no longer published` : ""}. A run keeps the image it started in.
+        </p>
+        <ActionForm action={saveToolchainAction.bind(null, context.space.id)} className="flex flex-wrap items-center gap-2">
+          <select
+            name="toolchain"
+            defaultValue={picked ?? ""}
+            disabled={!context.canEdit}
+            aria-label="Toolchain"
+            className="h-9 w-full max-w-md rounded-md border bg-background px-2"
+          >
+            <option value="">Platform default ({defaultName})</option>
+            {toolchains.map((toolchain) => (
+              <option key={toolchain.id} value={toolchain.id}>
+                {toolchain.name} ({toolchain.image})
+              </option>
+            ))}
+          </select>
+          {context.canEdit ? (
+            <Button type="submit" variant="outline" size="sm">
+              Save toolchain
+            </Button>
+          ) : null}
+        </ActionForm>
+      </section>
+      <h2 className="font-semibold">Deployment environments</h2>
       <p className="text-xs text-muted-foreground">
         Every stage&apos;s prompt lists these, so deployment stages target a
         real environment by name. A protected environment is named as needing a

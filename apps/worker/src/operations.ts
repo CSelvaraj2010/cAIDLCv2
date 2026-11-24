@@ -28,6 +28,11 @@ import {
   type WorkflowPin,
   type Catalog,
   type SpaceWorkflow,
+  type PlatformSettings,
+  type CliId,
+  STANDARD_TOOLCHAIN_ID,
+  agentPolicyProblem,
+  chooseToolchain,
   chooseWorkflow,
   describeWorkflowChoice,
 } from "@caidlc/core";
@@ -83,7 +88,12 @@ export type OperationDeps = {
     repository(spaceId: string): Promise<RepositoryBinding | undefined>;
     /** The workflow version the space's new intents walk. Absent in stores from before slice 30. */
     workflow?(spaceId: string): Promise<SpaceWorkflow>;
+    /** The space's settings and its toolchain pick, checked against the platform's (slice 31). */
+    get?(spaceId: string): Promise<{ settings: { cli: CliId; model: string } } | undefined>;
+    toolchain?(spaceId: string): Promise<string | null>;
   };
+  /** Platform settings (slice 31): the CLIs and models offered, and the published toolchains. */
+  platform?: { get(): Promise<PlatformSettings> };
 };
 
 export type PendingPause = {
@@ -173,6 +183,18 @@ export async function startIntent(
   if (workflow && deps.catalog && !(await deps.catalog.getWorkflow(workflow))) {
     throw new OperationError(400, `Workflow ${workflow.owner} ${workflow.workflowId} version ${workflow.version} is not in the catalog`);
   }
+  // The platform decides which CLIs, models, and toolchains spaces may use (slice 31).
+  let chosenToolchain: { id: string; image: string } | undefined;
+  if (deps.platform) {
+    const platform = await deps.platform.get();
+    const space = deps.space.get ? await deps.space.get(spaceId) : undefined;
+    const problem = space ? agentPolicyProblem(platform.agents, space.settings) : null;
+    if (problem) throw new OperationError(409, `${problem} Choose another in Space settings > Agent.`);
+    const picked = deps.space.toolchain ? await deps.space.toolchain(spaceId) : null;
+    // Only the platform's published list names an image: a request cannot.
+    const toolchain = chooseToolchain(platform, "standard", picked);
+    if (toolchain.id !== STANDARD_TOOLCHAIN_ID) chosenToolchain = { id: toolchain.id, image: toolchain.image };
+  }
   // A start that names no version walks the space's choice (slice 30). The baseline stays the worker's import.
   if (!workflow && deps.catalog && deps.space.workflow) {
     const choice = await deps.space.workflow(spaceId);
@@ -191,6 +213,7 @@ export async function startIntent(
     spaceId,
     ...(request.scopeId ? { scopeId: request.scopeId } : {}),
     ...composed.data,
+    ...(chosenToolchain ? { toolchain: chosenToolchain } : {}),
   });
   if (!parsed.success) {
     throw new OperationError(400, parsed.error.issues.map((issue) => issue.message).join("; "));
@@ -434,8 +457,9 @@ export async function restartRun(
     ...(earlier.data.testStrategy ? { testStrategy: earlier.data.testStrategy } : {}),
     skipStages: [...new Set([...earlier.data.skipStages, ...reshape])],
     attachments: earlier.data.attachments,
-    // A restart walks the same workflow version as the run it restarts.
+    // A restart walks the same workflow version, in the same toolchain, as the run it restarts.
     ...(earlier.data.workflow ? { workflow: earlier.data.workflow } : {}),
+    ...(earlier.data.toolchain ? { toolchain: earlier.data.toolchain } : {}),
     ...(typeof request.startedBy === "string" && request.startedBy
       ? { startedBy: request.startedBy }
       : earlier.data.startedBy

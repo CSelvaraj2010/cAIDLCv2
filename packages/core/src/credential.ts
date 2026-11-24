@@ -3,7 +3,8 @@ import { z } from "zod";
 
 /**
  * Credentials (slice 19). A key is stored at one of three levels and a run uses the first one it finds:
- * the member who started it (personal), then the space, then the platform (the worker's environment).
+ * the member who started it (personal), then the space, then the platform: one a platform admin stored
+ * (slice 31), else the worker's environment.
  * Values are encrypted at rest with AES-256-GCM under CAIDLC_SECRET_KEY. No value is ever returned to a
  * browser: listings carry the last four characters and who set it. Values never reach a stage's prompt,
  * a step result, or a log; the stage command gets the model key in its environment only.
@@ -41,15 +42,23 @@ export const credentialListingSchema = z.object({
 
 export type CredentialListing = z.infer<typeof credentialListingSchema>;
 
+/** The owner id a platform-level credential is stored under. */
+export const PLATFORM_OWNER = "platform";
+
 export interface CredentialStore {
   migrate(): Promise<void>;
-  /** Encrypts and stores a value, replacing any at the same level and owner. */
-  set(input: { kind: CredentialKind; level: "personal" | "space"; ownerId: string; value: string; meta?: Record<string, string>; setBy: string }): Promise<CredentialListing>;
-  remove(input: { kind: CredentialKind; level: "personal" | "space"; ownerId: string }): Promise<void>;
-  /** Listings for a space and one person: values are never included. */
+  /** Encrypts and stores a value, replacing any at the same level and owner. Platform level uses PLATFORM_OWNER. */
+  set(input: { kind: CredentialKind; level: CredentialLevel; ownerId: string; value: string; meta?: Record<string, string>; setBy: string }): Promise<CredentialListing>;
+  remove(input: { kind: CredentialKind; level: CredentialLevel; ownerId: string }): Promise<void>;
+  /** Listings for a space and one person, and the platform's: values are never included. */
   list(input: { spaceId: string; personId: string | null }): Promise<CredentialListing[]>;
-  /** The value a run uses: personal, then space. Undefined means fall back to the platform. */
-  resolve(input: { kind: CredentialKind; spaceId: string; personId: string | null }): Promise<{ value: string; level: "personal" | "space"; meta: Record<string, string> } | undefined>;
+  /** The platform-level listings only (Platform settings). */
+  listPlatform(): Promise<CredentialListing[]>;
+  /**
+   * The value a run uses: personal, then space, then the one a platform admin stored. Undefined means fall
+   * back to the worker's environment.
+   */
+  resolve(input: { kind: CredentialKind; spaceId: string; personId: string | null }): Promise<{ value: string; level: CredentialLevel; meta: Record<string, string> } | undefined>;
 }
 
 /** The 32-byte key from CAIDLC_SECRET_KEY (any string of 32+ characters, hashed to a key). */
