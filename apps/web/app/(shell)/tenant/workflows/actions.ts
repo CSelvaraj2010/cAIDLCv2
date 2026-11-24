@@ -3,15 +3,18 @@
 import { revalidatePath } from "next/cache"
 import { redirect } from "next/navigation"
 import { CatalogConflict, CatalogError, blockTypeSchema, workflowDraftSchema, type WorkflowPin } from "@caidlc/core"
-import { requireViewer } from "@/lib/auth"
 import { catalog, publicDatabaseError } from "@/lib/catalog"
 import { WORKFLOWS_PATH } from "@/lib/query"
+import { tenantContext } from "@/lib/tenant"
 
-/** Only an operator edits workflows and blocks until the catalog belongs to tenants (ADR 0004, ADR 0010). Members read the Composer. */
-async function platformAdmin(): Promise<string> {
-  const person = await requireViewer()
-  if (!person.platformAdmin) throw new CatalogError("Only an operator edits workflows until they belong to tenants")
-  return person.name ?? person.email
+/**
+ * The tenant whose workflows the viewer edits: the current space's (ADR 0010). Only its admins (and operators)
+ * edit. The tenant comes from the server's view of the current space, never from the browser.
+ */
+async function editor(): Promise<{ tenantId: string; by: string }> {
+  const context = await tenantContext()
+  if (!context?.isAdmin) throw new CatalogError("Only this tenant's admins edit its workflows")
+  return { tenantId: context.tenant.id, by: context.person.name ?? context.person.email }
 }
 
 export type BlockState = { error?: string; saved?: string }
@@ -30,13 +33,13 @@ function blockPath(type: string, id: string, owner: string, version: number): st
   return `${WORKFLOWS_PATH}?${query.toString()}`
 }
 
-/** Saves the editor's composition as a new default version, from the version it started at. */
+/** Saves the editor's composition as the tenant's next version, from the version it started at. */
 export async function saveWorkflowAction(draft: unknown): Promise<SaveWorkflowResult> {
   try {
-    const by = await platformAdmin()
+    const { tenantId, by } = await editor()
     const parsed = workflowDraftSchema.safeParse(draft)
     if (!parsed.success) return { ok: false, conflict: false, error: parsed.error.issues.map((issue) => issue.message).join("; ") }
-    const pin = await catalog().saveWorkflow(parsed.data, by)
+    const pin = await catalog().saveWorkflow(tenantId, parsed.data, by)
     revalidatePath(WORKFLOWS_PATH)
     return { ok: true, pin }
   } catch (error) {
@@ -44,12 +47,12 @@ export async function saveWorkflowAction(draft: unknown): Promise<SaveWorkflowRe
   }
 }
 
-/** Forks a SYSTEM block into the default owner and opens the fork. */
+/** Forks a SYSTEM block into the tenant and opens the fork. */
 export async function forkBlockAction(type: string, id: string): Promise<BlockState> {
   let target: string
   try {
-    const by = await platformAdmin()
-    const ref = await catalog().forkBlock({ type: blockTypeSchema.parse(type), id, by })
+    const { tenantId, by } = await editor()
+    const ref = await catalog().forkBlock({ tenantId, type: blockTypeSchema.parse(type), id, by })
     target = blockPath(ref.type, ref.id, ref.owner, ref.version)
   } catch (error) {
     return { error: problem(error) }
@@ -62,13 +65,13 @@ export async function forkBlockAction(type: string, id: string): Promise<BlockSt
 export async function saveBlockAction(_previous: BlockState, form: FormData): Promise<BlockState> {
   let target: string
   try {
-    const by = await platformAdmin()
+    const { tenantId, by } = await editor()
     const type = blockTypeSchema.parse(String(form.get("type") ?? ""))
     const id = String(form.get("id") ?? "")
     const from = Number(form.get("from"))
     const body = String(form.get("body") ?? "").replace(/\r\n/g, "\n")
     if (body.length > 200_000) return { error: "A block body is at most 200,000 characters" }
-    const ref = await catalog().saveBlock({ type, id, body, from: Number.isInteger(from) && from > 0 ? from : undefined, by })
+    const ref = await catalog().saveBlock({ tenantId, type, id, body, from: Number.isInteger(from) && from > 0 ? from : undefined, by })
     if (ref.version === from) return { saved: "No changes to save." }
     target = blockPath(ref.type, ref.id, ref.owner, ref.version)
   } catch (error) {
@@ -82,8 +85,8 @@ export async function saveBlockAction(_previous: BlockState, form: FormData): Pr
 export async function revertBlockAction(type: string, id: string): Promise<BlockState> {
   let target: string
   try {
-    const by = await platformAdmin()
-    const ref = await catalog().revertBlock({ type: blockTypeSchema.parse(type), id, by })
+    const { tenantId, by } = await editor()
+    const ref = await catalog().revertBlock({ tenantId, type: blockTypeSchema.parse(type), id, by })
     target = blockPath(ref.type, ref.id, ref.owner, ref.version)
   } catch (error) {
     return { error: problem(error) }

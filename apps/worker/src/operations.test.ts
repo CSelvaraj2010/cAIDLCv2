@@ -171,10 +171,14 @@ test("start opens a session in the default space and starts the intent workflow"
   await assert.rejects(startIntent(deps, { text: "x", attachments: [{ name: "../etc/passwd", body: "" }] }), /attachment names/);
 });
 
-test("start runs on a saved workflow version the catalog holds, and refuses one it does not", async () => {
+const TENANT = "8b9a2a0e-1c1f-4f3b-9b7e-3f0e7a1c2d4e";
+const OTHER = "1f0e2d3c-4b5a-4968-8776-655443322110";
+
+test("start runs on its tenant's saved version the catalog holds, and never on another tenant's", async () => {
   const { deps, calls } = fakeDeps();
-  const saved = { owner: "default" as const, workflowId: "aidlc-v2", version: 2 };
-  const held = (pin: { owner: string; version: number }) => pin.owner === "default" && pin.version === 2;
+  const saved = { owner: TENANT, workflowId: "aidlc-v2", version: 2 };
+  const held = (pin: { owner: string; version: number }) => pin.owner !== "SYSTEM" && pin.version === 2;
+  deps.space.tenantOf = async () => TENANT;
   deps.catalog = {
     getWorkflow: async (pin) => (held(pin) ? ({ ...pin } as never) : undefined),
     latestPin: async () => ({ owner: "SYSTEM", workflowId: "aidlc-v2", version: 1 }),
@@ -183,18 +187,25 @@ test("start runs on a saved workflow version the catalog holds, and refuses one 
   await startIntent(deps, { text: "fix it", workflow: saved });
   assert.deepEqual((calls.started[0] as { workflow: unknown }).workflow, saved);
   const message = await refusal(startIntent(deps, { text: "fix it", workflow: { ...saved, version: 9 } }), 400);
-  assert.match(message, /version 9 is not in the catalog/);
+  assert.match(message, /saved v9 of aidlc-v2 is not in the catalog/);
+  // Another tenant's version, held by the catalog, reads as missing.
+  assert.match(await refusal(startIntent(deps, { text: "fix it", workflow: { ...saved, owner: OTHER } }), 404), /not in the catalog/);
   await refusal(startIntent(deps, { text: "fix it", workflow: { owner: "someone", workflowId: "aidlc-v2", version: 1 } }), 400);
   assert.equal(calls.started.length, 1);
 });
 
-test("a start that names no version walks the space's choice; the baseline adds nothing", async () => {
+test("a start that names no version walks the space's choice within its tenant; the baseline adds nothing", async () => {
   const { deps, calls } = fakeDeps();
-  const saved = { owner: "default" as const, workflowId: "aidlc-v2", version: 2 };
+  const saved = { owner: TENANT, workflowId: "aidlc-v2", version: 2 };
+  const asked: string[] = [];
+  deps.space.tenantOf = async () => TENANT;
   deps.catalog = {
-    getWorkflow: async (pin) => (pin.owner === "default" && pin.version === 2 ? ({ ...pin } as never) : undefined),
+    getWorkflow: async (pin) => (pin.owner !== "SYSTEM" && pin.version === 2 ? ({ ...pin } as never) : undefined),
     latestPin: async () => ({ owner: "SYSTEM", workflowId: "aidlc-v2", version: 1 }),
-    editBase: async () => saved,
+    editBase: async (tenantId) => {
+      asked.push(tenantId);
+      return saved;
+    },
   };
   let choice: SpaceWorkflow = { mode: "baseline" };
   deps.space.workflow = async () => choice;
@@ -203,7 +214,10 @@ test("a start that names no version walks the space's choice; the baseline adds 
   choice = { mode: "latest" };
   await startIntent(deps, { text: "fix it" });
   assert.deepEqual((calls.started[1] as { workflow?: unknown }).workflow, saved);
+  assert.deepEqual(asked, [TENANT]);
   choice = { mode: "pinned", pin: { ...saved, version: 7 } };
+  assert.match(await refusal(startIntent(deps, { text: "fix it" }), 409), /choose another in Space settings/);
+  choice = { mode: "pinned", pin: { ...saved, owner: OTHER } };
   assert.match(await refusal(startIntent(deps, { text: "fix it" }), 409), /choose another in Space settings/);
   // A start that names its version keeps it, whatever the space chose.
   await startIntent(deps, { text: "fix it", workflow: saved });

@@ -1,6 +1,6 @@
 # Editable Composer and block forks
 
-Status: accepted, 2026-11-16. It replaces the lines in `docs/adr/0001-sample-models-on-postgres.md` that table block forks and keep the `default` owner unused.
+Status: accepted, 2026-11-16. Since `docs/adr/0010-tenants.md` (slice 31c), what this calls the `default` owner is each tenant: forks and saved versions belong to a tenant, and a platform admin is that tenant's admin. It replaces the lines in `docs/adr/0001-sample-models-on-postgres.md` that table block forks and keep the `default` owner unused.
 
 The collaborative AI-DLC sample lets a platform admin edit workflows. Its composer has horizontal phase lanes, drag-and-drop stages between lanes, a searchable block palette, and a per-scope `EXECUTE`/`SKIP` map. Chips warn "No scope — never runs". An insights panel flags cycles, orphaned artifacts, and zero-scope placements. Forks shadow `SYSTEM` blocks, which stay read-only and lock-badged. Each save writes an immutable version. cAIDLCv2 already has the two owners (`SYSTEM` and `default` in `catalogOwners`), versioned blocks, content-addressed bodies, and a read-only Composer. This decision makes it editable to mirror the sample.
 

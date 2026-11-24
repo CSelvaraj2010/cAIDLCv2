@@ -1,12 +1,20 @@
 import { z } from "zod";
 import { PLAN_REPOSITORY } from "./plan.js";
 
-/** Ownership namespaces from the sample. SYSTEM is the imported baseline. default shadows it. */
-export const catalogOwners = ["SYSTEM", "default"] as const;
+/**
+ * Who owns a block or a workflow version (ADR 0004, ADR 0010). SYSTEM is the imported baseline, install-wide.
+ * A tenant's forks and saved versions are owned by that tenant's id and shadow SYSTEM for its spaces only.
+ */
+export const SYSTEM_OWNER = "SYSTEM";
 
-export const catalogOwnerSchema = z.enum(catalogOwners);
+export const catalogOwnerSchema = z.union([z.literal(SYSTEM_OWNER), z.string().uuid()]);
 
 export type CatalogOwner = z.infer<typeof catalogOwnerSchema>;
+
+/** Whether an owner is a tenant (a fork or a saved version) rather than the SYSTEM baseline. */
+export function isTenantOwner(owner: string): boolean {
+  return owner !== SYSTEM_OWNER;
+}
 
 /** Block types in the sample library. A stage is one of them, not a separate store. */
 export const blockTypes = [
@@ -70,9 +78,9 @@ export const baselineVersionSchema = workflowPinSchema.extend({
   sourceDigest: z.string().regex(/^sha256:[0-9a-f]{64}$/),
 });
 
-/** A saved default version (ADR 0004): it names the version it was saved from instead of a commit. */
+/** A tenant's saved version (ADR 0004, ADR 0010): it names the version it was saved from instead of a commit. */
 export const savedVersionSchema = workflowPinSchema.extend({
-  owner: z.literal("default"),
+  owner: z.string().uuid(),
   latest: z.boolean(),
   parent: workflowPinSchema,
   savedBy: z.string().nullable(),
@@ -80,9 +88,18 @@ export const savedVersionSchema = workflowPinSchema.extend({
   note: z.string().nullable(),
 });
 
-export const workflowVersionSchema = z.discriminatedUnion("owner", [baselineVersionSchema, savedVersionSchema]);
+export const workflowVersionSchema = z.union([baselineVersionSchema, savedVersionSchema]);
 
 export type WorkflowVersion = z.infer<typeof workflowVersionSchema>;
+
+export type BaselineVersion = z.infer<typeof baselineVersionSchema>;
+
+export type SavedVersion = z.infer<typeof savedVersionSchema>;
+
+/** An imported SYSTEM version, rather than a tenant's saved one. */
+export function isBaselineVersion(version: WorkflowVersion): version is BaselineVersion {
+  return version.owner === SYSTEM_OWNER && "commit" in version;
+}
 
 export const baselineBlockSchema = z.object({
   type: blockTypeSchema,
@@ -135,7 +152,7 @@ export const blockListingSchema = z.object({
 
 export type BlockListing = z.infer<typeof blockListingSchema>;
 
-/** A block head as a workflow owner resolves it: a default fork shadows the SYSTEM block of the same id. */
+/** A block head as a workflow owner resolves it: a tenant's fork shadows the SYSTEM block of the same id. */
 export const resolvedBlockSchema = blockListingSchema.extend({
   owner: catalogOwnerSchema,
   /** For a fork, the SYSTEM version it was forked or reverted from. */
@@ -144,12 +161,12 @@ export const resolvedBlockSchema = blockListingSchema.extend({
 
 export type ResolvedBlock = z.infer<typeof resolvedBlockSchema>;
 
-/** A fork head: the default block plus the SYSTEM version it started from. */
+/** A fork head: the tenant's block plus the SYSTEM version it started from. */
 export type ForkListing = BlockListing & { basedOn: number | null };
 
 /**
- * The heads a workflow owner sees (ADR 0004). SYSTEM sees its own blocks. default sees its forks, and the
- * SYSTEM block wherever it has no fork.
+ * The heads a workflow owner sees (ADR 0004, ADR 0010). SYSTEM sees its own blocks. A tenant sees its forks,
+ * and the SYSTEM block wherever it has no fork. One tenant never sees another's forks.
  */
 export function overlayBlocks(
   owner: CatalogOwner,
@@ -158,8 +175,8 @@ export function overlayBlocks(
 ): ResolvedBlock[] {
   const resolved = new Map<string, ResolvedBlock>();
   for (const head of system) resolved.set(`${head.type}:${head.id}`, { ...head, owner: "SYSTEM", basedOn: null });
-  if (owner === "default") {
-    for (const fork of forks) resolved.set(`${fork.type}:${fork.id}`, { ...fork, owner: "default", basedOn: fork.basedOn });
+  if (isTenantOwner(owner)) {
+    for (const fork of forks) resolved.set(`${fork.type}:${fork.id}`, { ...fork, owner, basedOn: fork.basedOn });
   }
   return [...resolved.values()].sort((left, right) => left.type.localeCompare(right.type) || left.id.localeCompare(right.id));
 }
@@ -239,8 +256,8 @@ export function normalizeDraft(draft: ParsedWorkflowDraft): {
 
 /**
  * Which workflow version a space's new intents walk (ADR 0004, slice 30). The baseline is the latest SYSTEM
- * version and is the default. latest follows the newest saved default version (else the baseline). pinned
- * names one version. A run keeps the version it started on whatever the space chooses later.
+ * version and is the default. latest follows the newest version its tenant saved (else the baseline). pinned
+ * names one version, SYSTEM's or its tenant's. A run keeps the version it started on.
  */
 export const spaceWorkflowSchema = z.discriminatedUnion("mode", [
   z.object({ mode: z.literal("baseline") }),
@@ -256,20 +273,35 @@ export function parseSpaceWorkflow(value: unknown): SpaceWorkflow {
   return parsed.success ? parsed.data : { mode: "baseline" };
 }
 
-/** The version a space's choice names now, or undefined when the catalog does not hold it. */
+/** Whether a space of this tenant may run this version: SYSTEM's, or its own tenant's (ADR 0010). */
+export function workflowVisibleTo(pin: Pick<WorkflowPin, "owner">, tenantId: string): boolean {
+  return pin.owner === SYSTEM_OWNER || pin.owner === tenantId;
+}
+
+/**
+ * The version a space's choice names now, or undefined when the catalog does not hold it or it belongs to
+ * another tenant.
+ */
 export async function chooseWorkflow(
   choice: SpaceWorkflow,
   catalog: Pick<Catalog, "latestPin" | "editBase" | "getWorkflow">,
+  tenantId: string,
   workflowId: string = SYSTEM_WORKFLOW_ID,
 ): Promise<WorkflowPin | undefined> {
-  if (choice.mode === "baseline") return catalog.latestPin("SYSTEM", workflowId);
-  if (choice.mode === "latest") return catalog.editBase(workflowId);
+  if (choice.mode === "baseline") return catalog.latestPin(SYSTEM_OWNER, workflowId);
+  if (choice.mode === "latest") return catalog.editBase(tenantId, workflowId);
+  if (!workflowVisibleTo(choice.pin, tenantId)) return undefined;
   return (await catalog.getWorkflow(choice.pin)) ? workflowPinSchema.parse(choice.pin) : undefined;
+}
+
+/** A version's name for people: SYSTEM vN, or the tenant's own (`saved vN`). */
+export function workflowLabel(pin: Pick<WorkflowPin, "owner" | "version">): string {
+  return pin.owner === SYSTEM_OWNER ? `SYSTEM v${pin.version}` : `saved v${pin.version}`;
 }
 
 /** How a choice reads in settings and on Compose. */
 export function describeWorkflowChoice(choice: SpaceWorkflow, pin: WorkflowPin | undefined): string {
-  const name = pin ? `${pin.owner} v${pin.version}` : "a version the catalog does not hold";
+  const name = pin ? workflowLabel(pin) : "a version the catalog does not hold";
   if (choice.mode === "baseline") return `the SYSTEM baseline (${name})`;
   if (choice.mode === "latest") return `the latest saved version (${name})`;
   return name;
@@ -376,24 +408,25 @@ export interface Catalog {
   getBlock(ref: BlockRef): Promise<string | undefined>;
   /** Latest block heads for an owner. Bodies stay in the blob store. */
   listBlocks(owner: CatalogOwner): Promise<BlockListing[]>;
-  /** The heads a workflow of this owner resolves: SYSTEM alone, or default forks over SYSTEM (ADR 0004). */
+  /** The heads a workflow of this owner resolves: SYSTEM alone, or a tenant's forks over SYSTEM (ADR 0004, 0010). */
   resolveBlocks(owner: CatalogOwner): Promise<ResolvedBlock[]>;
   /** Every version of one workflow owner and id, newest first. */
   listWorkflows(owner: CatalogOwner, workflowId: string): Promise<WorkflowVersion[]>;
-  /** Forks a SYSTEM block into the default owner with the same body. Forking a forked block returns its head. */
-  forkBlock(input: { type: BlockType; id: string; by?: string | null }): Promise<BlockRef>;
+  /** Forks a SYSTEM block into a tenant with the same body. Forking a forked block returns its head. */
+  forkBlock(input: { tenantId: string; type: BlockType; id: string; by?: string | null }): Promise<BlockRef>;
   /**
    * Writes a new version of a fork. `from` is the fork version the edit started from; a newer head refuses
    * the write. The same bytes as the head write nothing and return the head.
    */
-  saveBlock(input: { type: BlockType; id: string; body: string; from?: number; by?: string | null }): Promise<BlockRef>;
-  /** Writes the latest SYSTEM body as a new version of the fork. */
-  revertBlock(input: { type: BlockType; id: string; by?: string | null }): Promise<BlockRef>;
+  saveBlock(input: { tenantId: string; type: BlockType; id: string; body: string; from?: number; by?: string | null }): Promise<BlockRef>;
+  /** Writes the latest SYSTEM body as a new version of the tenant's fork. */
+  revertBlock(input: { tenantId: string; type: BlockType; id: string; by?: string | null }): Promise<BlockRef>;
   /**
-   * Saves a new immutable default workflow version. Each stage, scope, and rule resolves to its fork head,
-   * or the SYSTEM head, and is pinned to that version. A draft whose parent is not the latest is refused.
+   * Saves a new immutable version owned by the tenant. Each stage, scope, and rule resolves to the tenant's
+   * fork head, or the SYSTEM head, and is pinned to that version. A draft whose parent is not the latest is
+   * refused, and so is a parent another tenant owns.
    */
-  saveWorkflow(draft: WorkflowDraft, by?: string | null): Promise<WorkflowPin>;
-  /** The version a new save must start from: the latest default version, else the latest SYSTEM version. */
-  editBase(workflowId: string): Promise<WorkflowPin | undefined>;
+  saveWorkflow(tenantId: string, draft: WorkflowDraft, by?: string | null): Promise<WorkflowPin>;
+  /** The version a tenant's next save must start from: its latest saved version, else the latest SYSTEM version. */
+  editBase(tenantId: string, workflowId: string): Promise<WorkflowPin | undefined>;
 }

@@ -33,7 +33,11 @@ export {
   scopeMembership,
   blockTypes,
   catalogOwnerSchema,
-  catalogOwners,
+  SYSTEM_OWNER,
+  isTenantOwner,
+  workflowVisibleTo,
+  workflowLabel,
+  isBaselineVersion,
   phaseIdSchema,
   phaseIds,
   ruleLayerSchema,
@@ -60,6 +64,8 @@ export {
   describeWorkflowChoice,
 } from "./catalog.js";
 export type {
+  BaselineVersion,
+  SavedVersion,
   SpaceWorkflow,
   ForkListing,
   ResolvedBlock,

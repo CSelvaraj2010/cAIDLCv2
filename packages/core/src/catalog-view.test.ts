@@ -9,10 +9,10 @@ test("a default workflow sees its forks over SYSTEM blocks; the SYSTEM workflow 
   ];
   const forks = [{ type: "stage" as const, id: "code-generation", version: 2, sourcePath: "stages/code-generation.md", basedOn: 3 }];
   assert.deepEqual(
-    overlayBlocks("default", system, forks).map((head) => [head.id, head.owner, head.version, head.basedOn]),
+    overlayBlocks("8b9a2a0e-1c1f-4f3b-9b7e-3f0e7a1c2d4e", system, forks).map((head) => [head.id, head.owner, head.version, head.basedOn]),
     [
       ["developer", "SYSTEM", 1, null],
-      ["code-generation", "default", 2, 3],
+      ["code-generation", "8b9a2a0e-1c1f-4f3b-9b7e-3f0e7a1c2d4e", 2, 3],
     ],
   );
   assert.deepEqual(overlayBlocks("SYSTEM", system, forks).map((head) => head.owner), ["SYSTEM", "SYSTEM"]);
@@ -62,19 +62,30 @@ test("a stored template body opens and an empty body does not", () => {
   assert.equal(openedBody(""), undefined);
 });
 
-test("a space's workflow choice resolves to the baseline, the latest saved version, or its pin", async () => {
-  const { chooseWorkflow, parseSpaceWorkflow } = await import("./catalog.js");
+test("a space's workflow choice resolves to the baseline, its tenant's latest saved version, or its pin", async () => {
+  const { chooseWorkflow, parseSpaceWorkflow, workflowVisibleTo } = await import("./catalog.js");
+  const tenant = "8b9a2a0e-1c1f-4f3b-9b7e-3f0e7a1c2d4e";
+  const other = "1f0e2d3c-4b5a-4968-8776-655443322110";
   const system = { owner: "SYSTEM" as const, workflowId: "aidlc-v2", version: 1 };
-  const saved = { owner: "default" as const, workflowId: "aidlc-v2", version: 3 };
+  const saved = { owner: tenant, workflowId: "aidlc-v2", version: 3 };
+  const asked: string[] = [];
   const catalog = {
     latestPin: async () => system,
-    editBase: async () => saved,
-    getWorkflow: async (pin: { owner: string; version: number }) => (pin.owner === "default" && pin.version <= 3 ? ({} as never) : undefined),
+    editBase: async (tenantId: string) => {
+      asked.push(tenantId);
+      return saved;
+    },
+    getWorkflow: async (pin: { owner: string; version: number }) => (pin.owner !== "SYSTEM" && pin.version <= 3 ? ({} as never) : undefined),
   };
   assert.deepEqual(parseSpaceWorkflow(null), { mode: "baseline" });
   assert.deepEqual(parseSpaceWorkflow({ mode: "pinned" }), { mode: "baseline" });
-  assert.deepEqual(await chooseWorkflow({ mode: "baseline" }, catalog), system);
-  assert.deepEqual(await chooseWorkflow({ mode: "latest" }, catalog), saved);
-  assert.deepEqual(await chooseWorkflow({ mode: "pinned", pin: { ...saved, version: 2 } }, catalog), { ...saved, version: 2 });
-  assert.equal(await chooseWorkflow({ mode: "pinned", pin: { ...saved, version: 9 } }, catalog), undefined);
+  assert.deepEqual(await chooseWorkflow({ mode: "baseline" }, catalog, tenant), system);
+  assert.deepEqual(await chooseWorkflow({ mode: "latest" }, catalog, tenant), saved);
+  assert.deepEqual(asked, [tenant]);
+  assert.deepEqual(await chooseWorkflow({ mode: "pinned", pin: { ...saved, version: 2 } }, catalog, tenant), { ...saved, version: 2 });
+  assert.equal(await chooseWorkflow({ mode: "pinned", pin: { ...saved, version: 9 } }, catalog, tenant), undefined);
+  // Another tenant's saved version is never chosen, even when the catalog holds it.
+  assert.equal(await chooseWorkflow({ mode: "pinned", pin: { ...saved, owner: other, version: 2 } }, catalog, tenant), undefined);
+  assert.equal(workflowVisibleTo(system, tenant), true);
+  assert.equal(workflowVisibleTo({ owner: other }, tenant), false);
 });

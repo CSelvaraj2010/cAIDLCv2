@@ -35,6 +35,8 @@ import {
   chooseToolchain,
   chooseWorkflow,
   describeWorkflowChoice,
+  workflowLabel,
+  workflowVisibleTo,
 } from "@caidlc/core";
 import type { WorkflowRun } from "pg-workflows";
 
@@ -91,6 +93,8 @@ export type OperationDeps = {
     /** The space's settings and its toolchain pick, checked against its tenant's (slice 31, ADR 0010). */
     get?(spaceId: string): Promise<{ settings: { cli: CliId; model: string } } | undefined>;
     toolchain?(spaceId: string): Promise<string | null>;
+    /** The tenant that owns the space: a run may walk only SYSTEM's versions and its own tenant's (ADR 0010). */
+    tenantOf?(spaceId: string): Promise<string | undefined>;
   };
   /** The space's tenant settings (slice 31, ADR 0010): the CLIs and models offered, and the published toolchains. */
   tenantSettings?: { forSpace(spaceId: string): Promise<TenantSettings> };
@@ -178,10 +182,15 @@ export async function startIntent(
   if (!composed.success) {
     throw new OperationError(400, composed.error.issues.map((issue) => issue.message).join("; "));
   }
-  // A saved workflow version must exist before a session is opened for it.
+  // A saved workflow version must exist, and be SYSTEM's or the space's own tenant's, before a session opens.
   const workflow = composed.data.workflow;
+  const tenantId = deps.space.tenantOf ? await deps.space.tenantOf(spaceId) : undefined;
+  if (workflow && tenantId && !workflowVisibleTo(workflow, tenantId)) {
+    // Another tenant's version reads as missing: its existence is not this tenant's to know.
+    throw new OperationError(404, `Workflow ${workflowLabel(workflow)} of ${workflow.workflowId} is not in the catalog`);
+  }
   if (workflow && deps.catalog && !(await deps.catalog.getWorkflow(workflow))) {
-    throw new OperationError(400, `Workflow ${workflow.owner} ${workflow.workflowId} version ${workflow.version} is not in the catalog`);
+    throw new OperationError(400, `Workflow ${workflowLabel(workflow)} of ${workflow.workflowId} is not in the catalog`);
   }
   // The space's tenant decides which CLIs, models, and toolchains it may use (slice 31, ADR 0010).
   let chosenToolchain: { id: string; image: string } | undefined;
@@ -196,10 +205,10 @@ export async function startIntent(
     if (toolchain.id !== STANDARD_TOOLCHAIN_ID) chosenToolchain = { id: toolchain.id, image: toolchain.image };
   }
   // A start that names no version walks the space's choice (slice 30). The baseline stays the worker's import.
-  if (!workflow && deps.catalog && deps.space.workflow) {
+  if (!workflow && deps.catalog && deps.space.workflow && tenantId) {
     const choice = await deps.space.workflow(spaceId);
     if (choice.mode !== "baseline") {
-      const chosen = await chooseWorkflow(choice, deps.catalog);
+      const chosen = await chooseWorkflow(choice, deps.catalog, tenantId);
       if (!chosen) {
         throw new OperationError(409, `This space runs workflow ${describeWorkflowChoice(choice, undefined)}; choose another in Space settings`);
       }

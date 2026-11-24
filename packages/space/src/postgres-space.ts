@@ -211,7 +211,13 @@ export class PostgresSpace implements SpaceStore {
     return parsed;
   }
 
-  /** The toolchain id the space picked (slice 31), or null for the platform's default. */
+  /** The tenant that owns the space (ADR 0010). */
+  async tenantOf(spaceId: string): Promise<string | undefined> {
+    const result = await this.pool.query<{ tenant_id: string }>("select tenant_id from spaces where id = $1", [spaceId]);
+    return result.rows[0]?.tenant_id;
+  }
+
+  /** The toolchain id the space picked (slice 31), or null for its tenant's default. */
   async toolchain(spaceId: string): Promise<string | null> {
     const result = await this.pool.query<{ toolchain: string | null }>("select toolchain from spaces where id = $1", [spaceId]);
     return result.rows[0]?.toolchain ?? null;

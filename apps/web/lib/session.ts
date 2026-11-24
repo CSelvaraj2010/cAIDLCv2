@@ -6,7 +6,7 @@ import { execFile } from "node:child_process"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { promisify } from "node:util"
-import { SYSTEM_WORKFLOW_ID, stageCheckbox, upstreamEvent, type StageStatus } from "@caidlc/core"
+import { SYSTEM_WORKFLOW_ID, catalogOwnerSchema, stageCheckbox, upstreamEvent, type StageStatus } from "@caidlc/core"
 import { catalog } from "@/lib/catalog"
 import { pool } from "@/lib/db"
 import { gateLabel, titleOf, type IntentStatus } from "@/lib/runs"
@@ -129,8 +129,8 @@ export async function stagesOf(runId: string): Promise<{ stages: StageRow[]; pha
   )
   const row = pinned.rows[0]
   const pin =
-    row && (row.workflow_owner === "SYSTEM" || row.workflow_owner === "default")
-      ? { owner: row.workflow_owner as "SYSTEM" | "default", workflowId: row.workflow_id, version: Number(row.workflow_version) }
+    row && catalogOwnerSchema.safeParse(row.workflow_owner).success
+      ? { owner: row.workflow_owner, workflowId: row.workflow_id, version: Number(row.workflow_version) }
       : await store.latestPin("SYSTEM", SYSTEM_WORKFLOW_ID)
   const composition = pin ? await store.getComposition(pin) : undefined
   const phaseOrder = new Map((composition?.phases ?? []).map((phase) => [phase.phaseId, phase.position]))

@@ -22,7 +22,7 @@ import { Button } from "@workspace/ui/components/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@workspace/ui/components/card"
 import { Input } from "@workspace/ui/components/input"
 import { cn } from "@workspace/ui/lib/utils"
-import { saveWorkflowAction } from "@/app/(shell)/platform/workflows/actions"
+import { saveWorkflowAction } from "@/app/(shell)/tenant/workflows/actions"
 import type { EditorDraft, EditorPlacement, EditorStage } from "@/lib/composer"
 import { phaseTone } from "@/lib/phase"
 import { withQuery } from "@/lib/query"
@@ -237,7 +237,7 @@ export function WorkflowEditor(props: Props) {
     return withQuery(props.query, {
       type: "stage",
       id: stageId,
-      owner: stage?.owner ?? "SYSTEM",
+      owner: stage?.owner && stage.owner !== "SYSTEM" ? "fork" : "SYSTEM",
       version: stage ? String(stage.version) : null,
     })
   }
@@ -382,7 +382,7 @@ export function WorkflowEditor(props: Props) {
                       >
                         {membership}
                       </button>
-                      {stage?.owner === "default" ? (
+                      {stage && stage.owner !== "SYSTEM" ? (
                         <Badge variant="secondary" className="gap-1">
                           <GitForkIcon /> fork v{stage.version}
                         </Badge>
@@ -393,7 +393,7 @@ export function WorkflowEditor(props: Props) {
                       )}
                       {was && stage && (was.blockOwner !== stage.owner || was.blockVersion !== stage.version) ? (
                         <span className="text-[11px] text-muted-foreground" title="A save pins the newer head">
-                          was {was.blockOwner} v{was.blockVersion}
+                          was {was.blockOwner === "SYSTEM" ? "SYSTEM" : "fork"} v{was.blockVersion}
                         </span>
                       ) : null}
                     </div>
