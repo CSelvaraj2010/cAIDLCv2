@@ -364,6 +364,8 @@ export {
 export type { RunnableCli, StageResult, StageUsage } from "./stage-cli.js";
 export { assembleStagePrompt, stageHeader, stageRuleRefs } from "./stage-prompt.js";
 export type { PromptBlock, StageHeader, StagePromptInput } from "./stage-prompt.js";
+export { stageDependencies, workflowInsights } from "./composer-insights.js";
+export type { Insight, InsightInput, InsightKind, StageDependencies } from "./composer-insights.js";
 export {
   branchRecordSchema,
   checkpointMessage,

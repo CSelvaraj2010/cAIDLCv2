@@ -6,8 +6,11 @@ export function modelQuery(model: {
   view: "composition" | "library"
   blockType: string
   selection: { owner: string; type: string; id: string; version: number } | null
+  /** The version being viewed, when it is not the edit base: owner:version. */
+  at?: string | null
 }): string {
   const next = new URLSearchParams()
+  if (model.at) next.set("at", model.at)
   next.set("scope", model.scopeId)
   if (model.view === "library") {
     next.set("view", "library")
