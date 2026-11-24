@@ -5,6 +5,8 @@ import {
   repositoryBindingSchema,
   type RepositoryBinding,
   runtimeSettingsSchema,
+  trackerBindingSchema,
+  type TrackerBinding,
   parseBoardAutomation,
   spaceCreateSchema,
   spaceSchema,
@@ -45,6 +47,14 @@ export class PostgresSpace implements SpaceStore {
     await this.pool.query(`alter table spaces add column if not exists automation jsonb`);
     // Slice 24: the host a repository lives on (ADR 0003). Bindings made before it are local.
     await this.pool.query(`alter table space_repositories add column if not exists host text not null default 'local'`);
+    // Slice 27: the issue tracker a space's Intake lists (ADR 0006).
+    await this.pool.query(`
+      create table if not exists space_trackers (
+        space_id uuid primary key references spaces (id),
+        kind text not null check (kind in ('linear', 'jira')),
+        teams jsonb not null,
+        updated_at timestamptz not null default now()
+      )`);
   }
 
   /** Name and description, for Space settings > General. */
@@ -150,6 +160,26 @@ export class PostgresSpace implements SpaceStore {
       [spaceId, parsed.name, parsed.url, parsed.baseBranch, parsed.host],
     );
     return parsed;
+  }
+
+  async tracker(spaceId: string): Promise<TrackerBinding | undefined> {
+    const result = await this.pool.query<{ kind: string; teams: unknown }>("select kind, teams from space_trackers where space_id = $1", [spaceId]);
+    const row = result.rows[0];
+    return row ? trackerBindingSchema.parse({ kind: row.kind, teams: row.teams }) : undefined;
+  }
+
+  /** Binds the space's tracker, or removes the binding with null. */
+  async bindTracker(spaceId: string, binding: TrackerBinding | null): Promise<void> {
+    if (!binding) {
+      await this.pool.query("delete from space_trackers where space_id = $1", [spaceId]);
+      return;
+    }
+    const parsed = trackerBindingSchema.parse(binding);
+    await this.pool.query(
+      `insert into space_trackers (space_id, kind, teams) values ($1, $2, $3::jsonb)
+       on conflict (space_id) do update set kind = excluded.kind, teams = excluded.teams, updated_at = now()`,
+      [spaceId, parsed.kind, JSON.stringify(parsed.teams)],
+    );
   }
 
   async repository(spaceId: string): Promise<RepositoryBinding | undefined> {

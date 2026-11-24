@@ -13,7 +13,7 @@ import {
 import { AccessDenied, authorize } from "@/lib/auth"
 import { composeCatalog } from "@/lib/drafts"
 import { credentialStore, spaceStore } from "@/lib/settings"
-import { bindRepository, WorkerUnavailable } from "@/lib/worker"
+import { bindRepository, bindTracker, WorkerUnavailable } from "@/lib/worker"
 
 export type SettingsState = { error?: string; saved?: string }
 
@@ -280,5 +280,21 @@ export async function saveDefaultScopeAction(
     return saved("/settings/general")
   } catch (error) {
     return failed(error, "The default scope was not saved.")
+  }
+}
+
+/** Binds the space's Intake to the ticked Linear teams (slice 27). Ticking none unbinds it. */
+export async function bindTrackerAction(
+  spaceId: string,
+  _previous: SettingsState,
+  form: FormData
+): Promise<SettingsState> {
+  try {
+    await authorize(spaceId, "edit-settings")
+    await bindTracker(spaceId, form.getAll("teams").map(String).slice(0, 20))
+    revalidatePath("/intake")
+    return saved("/settings/trackers")
+  } catch (error) {
+    return failed(error, "The teams were not saved.")
   }
 }

@@ -131,6 +131,7 @@ export async function startIntent(
     draftId?: unknown;
     startedBy?: unknown;
     autoStarted?: unknown;
+    tracker?: unknown;
   },
 ): Promise<{ sessionId: string; runId: string }> {
   if (typeof request.text !== "string" || request.text.trim().length === 0) {
@@ -142,7 +143,7 @@ export async function startIntent(
   // A composed intent names its space; a CLI start runs in the default space.
   const spaceId = typeof request.spaceId === "string" && request.spaceId ? request.spaceId : (await deps.space.ensureDefault()).id;
   const composed = intentInputSchema
-    .pick({ depth: true, testStrategy: true, skipStages: true, attachments: true, draftId: true, startedBy: true, autoStarted: true })
+    .pick({ depth: true, testStrategy: true, skipStages: true, attachments: true, draftId: true, startedBy: true, autoStarted: true, tracker: true })
     .safeParse({
       ...(request.depth !== undefined ? { depth: request.depth } : {}),
       ...(request.testStrategy !== undefined ? { testStrategy: request.testStrategy } : {}),
@@ -151,6 +152,7 @@ export async function startIntent(
       ...(request.draftId !== undefined ? { draftId: request.draftId } : {}),
       ...(request.startedBy !== undefined ? { startedBy: request.startedBy } : {}),
       ...(request.autoStarted !== undefined ? { autoStarted: request.autoStarted } : {}),
+      ...(request.tracker !== undefined ? { tracker: request.tracker } : {}),
     });
   if (!composed.success) {
     throw new OperationError(400, composed.error.issues.map((issue) => issue.message).join("; "));

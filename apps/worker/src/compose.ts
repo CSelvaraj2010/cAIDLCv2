@@ -1,5 +1,6 @@
+import { syncTracker } from "./trackers.js";
 import Anthropic from "@anthropic-ai/sdk";
-import { azureDevOpsGitAuth, azureDevOpsProvider, githubGitAuth, githubProvider, platformCredential, secretKey, type GitAuth, type PullRequestProvider, type RepositoryBinding } from "@caidlc/core";
+import { azureDevOpsGitAuth, azureDevOpsProvider, githubGitAuth, githubProvider, linearTracker, platformCredential, type DeliveryRecord, type IntentTracker, type Tracker, secretKey, type GitAuth, type PullRequestProvider, type RepositoryBinding } from "@caidlc/core";
 import { PostgresCredentials, PostgresNotifications } from "@caidlc/space";
 import { ComposeError, suggestCompose, type ScopeChoice } from "./compose-ai.js";
 import { randomBytes } from "node:crypto";
@@ -77,6 +78,14 @@ export async function compose(databaseUrl: string) {
    * A hosted repository's access (slice 24): the space's GitHub token, else the platform's. It stays in the
    * worker: git gets it as a per-command header and the provider as a bearer, never the sandbox or a record.
    */
+  /** The space's Linear key, else the platform's (slice 27). It stays in the worker, like a repository token. */
+  const trackerFor = async (spaceId: string): Promise<Tracker> => {
+    const stored = credentials ? await credentials.resolve({ kind: "linear", spaceId, personId: null }) : undefined;
+    const token = stored?.value ?? platformCredential("linear", process.env);
+    if (!token) throw new Error("No Linear key is set for this space. Add one in Space settings > Trackers.");
+    return linearTracker({ token });
+  };
+
   const repositoryAccess = async (
     spaceId: string,
     binding: RepositoryBinding,
@@ -125,6 +134,7 @@ export async function compose(databaseUrl: string) {
         modelToken,
         repositoryAccess,
         notify: (notice) => notifications.notify(notice),
+        trackerSync: (sync) => syncTracker({ trackerFor, space }, sync).then(() => undefined),
         openMcp: async (scope) => {
           const token = randomBytes(32).toString("base64url");
           const http = await serveGraphHttp({
@@ -210,6 +220,9 @@ export async function compose(databaseUrl: string) {
       engine,
       workflowId: INTENT_WORKFLOW_ID,
       repositoryAccess,
+      trackerFor,
+      trackerMerged: (sync: { spaceId: string; tracker: IntentTracker; runId: string; delivery: DeliveryRecord }) =>
+        syncTracker({ trackerFor, space }, { ...sync, merged: true }).then((result) => result.completedAs),
       // Compose with AI runs here, with the composing member's Anthropic key, then the space's, then the platform's.
       suggest: async (spaceId: string, input: { text: string; scopes: readonly ScopeChoice[] }, personId: string | null) => {
         const apiKey = await modelToken("anthropic", { spaceId, personId });

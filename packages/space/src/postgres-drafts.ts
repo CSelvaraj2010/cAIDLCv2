@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
-import { draftSchema, draftUpdateSchema, type Draft, type DraftStore, type DraftUpdate } from "@caidlc/core";
+import { draftSchema, draftUpdateSchema, type Draft, type DraftStore, type DraftUpdate, type IntentTracker } from "@caidlc/core";
 
 const draftSql = `
 create table if not exists intent_drafts (
@@ -34,9 +34,10 @@ type Row = {
   run_id: string | null;
   created_by: string | null;
   updated_at: Date;
+  tracker: unknown;
 };
 
-const columns = "id, space_id, text, scope_id, depth, test_strategy, skip_stages, attachments, status, run_id, created_by, updated_at";
+const columns = "id, space_id, text, scope_id, depth, test_strategy, skip_stages, attachments, status, run_id, created_by, updated_at, tracker";
 
 /** Draft intents (ADR 0002): what members compose before a run starts. */
 export class PostgresDrafts implements DraftStore {
@@ -44,11 +45,20 @@ export class PostgresDrafts implements DraftStore {
 
   async migrate(): Promise<void> {
     await this.pool.query(draftSql);
+    // Slice 27: the tracker issue a draft was accepted from.
+    await this.pool.query("alter table intent_drafts add column if not exists tracker jsonb");
   }
 
-  async create(spaceId: string, createdBy: string | null): Promise<Draft> {
+  async create(
+    spaceId: string,
+    createdBy: string | null,
+    seed?: { text: string; tracker: IntentTracker | null },
+  ): Promise<Draft> {
     const id = randomUUID();
-    await this.pool.query("insert into intent_drafts (id, space_id, created_by) values ($1, $2, $3)", [id, spaceId, createdBy]);
+    await this.pool.query(
+      "insert into intent_drafts (id, space_id, created_by, text, tracker) values ($1, $2, $3, $4, $5::jsonb)",
+      [id, spaceId, createdBy, seed?.text ?? "", seed?.tracker ? JSON.stringify(seed.tracker) : null],
+    );
     const draft = await this.get(id);
     if (!draft) throw new Error(`Draft ${id} was not stored`);
     return draft;
@@ -112,5 +122,6 @@ function toDraft(row: Row): Draft {
     runId: row.run_id,
     createdBy: row.created_by,
     updatedAt: row.updated_at.toISOString(),
+    tracker: row.tracker ?? null,
   });
 }

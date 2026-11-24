@@ -1,3 +1,4 @@
+import { bindTrackerTeams, trackerIssueIntent, trackerIssues, trackerTeams, type TrackerDeps } from "./trackers.js";
 import { checkDelivery, type WatchDeps } from "./delivery-watch.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -66,6 +67,28 @@ async function handle(
       const body = await readJson(request);
       send(response, 200, await bindRepository(deps, { url: body.url, baseBranch: body.baseBranch, name: body.name, spaceId: body.spaceId, host: body.host }));
       return;
+    }
+    // Intake from Linear (slice 27): the worker holds the key; the web app checks membership first.
+    if (parts[0] === "trackers") {
+      const spaceId = url.searchParams.get("spaceId") ?? "";
+      const tracker = deps as unknown as TrackerDeps;
+      if (parts.length === 2 && parts[1] === "teams" && method === "GET") {
+        send(response, 200, await trackerTeams(tracker, spaceId));
+        return;
+      }
+      if (parts.length === 1 && method === "PUT") {
+        const body = await readJson(request);
+        send(response, 200, { binding: await bindTrackerTeams(tracker, String(body.spaceId ?? ""), body.teams) });
+        return;
+      }
+      if (parts.length === 2 && parts[1] === "issues" && method === "GET") {
+        send(response, 200, await trackerIssues(tracker, spaceId, url.searchParams.get("q") ?? undefined));
+        return;
+      }
+      if (parts.length === 2 && parts[1] === "issue" && method === "GET") {
+        send(response, 200, await trackerIssueIntent(tracker, spaceId, url.searchParams.get("key") ?? ""));
+        return;
+      }
     }
     if (parts[0] === "compose" && parts.length === 1 && method === "POST") {
       const body = await readJson(request);

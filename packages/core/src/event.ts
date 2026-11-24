@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { intentTrackerSchema } from "./tracker.js";
 import { MAX_ATTACHMENTS, attachmentSchema, depthSchema, testStrategySchema } from "./draft.js";
 import { questionAnswerSchema } from "./question.js";
 import { gateDecisionSchema } from "./gate-decision.js";
@@ -56,6 +57,8 @@ export const intentInputSchema = z.object({
   autoStarted: z.boolean().optional(),
   /** Set when this run restarts an earlier run of the same intent from a stage (slice 21). */
   restart: restartSchema.optional(),
+  /** The tracker issue this intent was accepted from in Intake (slice 27). */
+  tracker: intentTrackerSchema.optional(),
 });
 
 export type IntentInput = z.infer<typeof intentInputSchema>;

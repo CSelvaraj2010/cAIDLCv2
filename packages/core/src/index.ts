@@ -482,3 +482,14 @@ export {
 export type { AuditEntry, ExportFile, Harness, HarnessLayout, StateInput, StateStage } from "./workspace-export.js";
 export { ProviderError, azureDevOpsProvider, githubProvider, openHostedDelivery } from "./pull-request.js";
 export type { HostedUnit, OpenedPullRequest, PullRequestProvider, PullRequestState } from "./pull-request.js";
+export {
+  TrackerError,
+  deliveryComment,
+  intentFromIssue,
+  intentTrackerSchema,
+  issueKeySchema,
+  linearTracker,
+  trackerBindingSchema,
+  trackerKinds,
+} from "./tracker.js";
+export type { IntentTracker, Tracker, TrackerBinding, TrackerIssue, TrackerIssueDetail, TrackerKind, TrackerTeam } from "./tracker.js";

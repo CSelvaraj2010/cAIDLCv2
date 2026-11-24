@@ -58,6 +58,8 @@ export type IntentCard = {
   pendingGate: string | null
   needsApproval: boolean
   updatedAt: string
+  /** The tracker issue the intent was accepted from (slice 27). */
+  trackerKey: string | null
 }
 
 const phaseColumn: Record<string, Column> = {
@@ -89,6 +91,7 @@ type Row = {
   done: string
   total: string
   pending_gate: string | null
+  tracker_key: string | null
 }
 
 function statusOf(status: string, pendingGate: string | null): IntentStatus {
@@ -118,7 +121,8 @@ export async function intentsOf(spaceId: string, search?: string): Promise<Inten
        (select payload->>'phase' from execution_events v where v.execution_id = x.id and v.type = 'phase-started' order by seq desc limit 1) as current_phase,
        (select count(*) from execution_stages s where s.execution_id = x.id and s.status = 'SUCCEEDED') as done,
        (select count(*) from execution_stages s where s.execution_id = x.id and s.status <> 'SKIPPED') as total,
-       (select g.gate_id from execution_gates g where g.execution_id = x.id and g.status = 'PENDING' and x.status <> 'CANCELLED' limit 1) as pending_gate
+       (select g.gate_id from execution_gates g where g.execution_id = x.id and g.status = 'PENDING' and x.status <> 'CANCELLED' limit 1) as pending_gate,
+       (select payload->>'key' from execution_events t where t.execution_id = x.id and t.type = 'tracker-linked' limit 1) as tracker_key
      from executions x
      where x.space_id = $1
        -- A restarted run leaves the board; its restart takes its place (ADR 0008).
@@ -153,6 +157,7 @@ export async function intentsOf(spaceId: string, search?: string): Promise<Inten
       done: Number(row.done),
       total: Number(row.total),
       pendingGate: row.pending_gate,
+      trackerKey: row.tracker_key,
       needsApproval: row.pending_gate !== null && !row.pending_gate.startsWith("learning:"),
       updatedAt: row.updated_at.toISOString(),
     }

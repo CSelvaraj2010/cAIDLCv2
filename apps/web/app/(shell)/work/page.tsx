@@ -127,6 +127,7 @@ function DraftCard({ draft }: { draft: Draft }) {
     >
       <div className="font-medium leading-snug">{draftTitle(draft)}</div>
       <div className="flex flex-wrap gap-1 text-xs text-muted-foreground">
+        {draft.tracker ? <span className="rounded border px-1 font-mono text-foreground">{draft.tracker.key}</span> : null}
         <span>{draft.scopeId ?? "no scope yet"}</span>
         {draft.attachments.length > 0 ? <span>· {draft.attachments.length} attached</span> : null}
       </div>
@@ -191,6 +192,7 @@ function Board({ cards, drafts }: { cards: IntentCard[]; drafts: Draft[] }) {
               >
                 <div className="font-medium leading-snug">{card.title}</div>
                 <div className="flex flex-wrap gap-1 text-xs text-muted-foreground">
+                  {card.trackerKey ? <span className="rounded border px-1 font-mono text-foreground">{card.trackerKey}</span> : null}
                   {card.scopeId ? <span>{card.scopeId}</span> : null}
                   {card.cli ? <span>· {card.cli}</span> : null}
                   {card.currentStage ? <span>· {card.currentStage}</span> : null}
