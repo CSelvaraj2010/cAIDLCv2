@@ -17,9 +17,9 @@ import {
 } from "@workspace/ui/components/sidebar"
 import { BoxesIcon, ChevronsUpDownIcon } from "lucide-react"
 
-export type SpaceOption = { id: string; name: string; role: string }
+export type SpaceOption = { id: string; name: string; role: string; tenantId: string; tenantName: string }
 
-/** The tenant switcher: everything under the Space group belongs to the space chosen here. */
+/** The space switcher, grouped by tenant (ADR 0010): everything under the Space group belongs to the space chosen here. */
 export function SpaceSwitcher({ spaces, currentId }: { spaces: SpaceOption[]; currentId: string | undefined }) {
   const { isMobile } = useSidebar()
   const router = useRouter()
@@ -45,14 +45,15 @@ export function SpaceSwitcher({ spaces, currentId }: { spaces: SpaceOption[]; cu
             </div>
             <div className="grid flex-1 text-left text-sm leading-tight">
               <span className="truncate font-medium">{current?.name ?? "No space"}</span>
-              <span className="truncate text-xs">{current ? `Space · ${current.role}` : "Ask an Owner to invite you"}</span>
+              <span className="truncate text-xs">{current ? `${current.tenantName} · ${current.role}` : "Ask an Owner to invite you"}</span>
             </div>
             <ChevronsUpDownIcon className="ml-auto" />
           </DropdownMenuTrigger>
           <DropdownMenuContent className="min-w-56" align="start" side={isMobile ? "bottom" : "right"} sideOffset={4}>
-            <DropdownMenuGroup>
-              <DropdownMenuLabel className="text-xs text-muted-foreground">Spaces</DropdownMenuLabel>
-              {spaces.map((space) => (
+            {[...new Map(spaces.map((space) => [space.tenantId, space.tenantName])).entries()].map(([tenantId, tenantName]) => (
+            <DropdownMenuGroup key={tenantId}>
+              <DropdownMenuLabel className="text-xs text-muted-foreground">{tenantName}</DropdownMenuLabel>
+              {spaces.filter((space) => space.tenantId === tenantId).map((space) => (
                 <DropdownMenuItem key={space.id} onClick={() => choose(space.id)} className="gap-2 p-2">
                   <div className="flex size-6 items-center justify-center rounded-md border">
                     <BoxesIcon className="size-3.5" />
@@ -62,6 +63,7 @@ export function SpaceSwitcher({ spaces, currentId }: { spaces: SpaceOption[]; cu
                 </DropdownMenuItem>
               ))}
             </DropdownMenuGroup>
+            ))}
           </DropdownMenuContent>
         </DropdownMenu>
       </SidebarMenuItem>

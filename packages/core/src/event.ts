@@ -4,7 +4,7 @@ import { MAX_ATTACHMENTS, attachmentSchema, depthSchema, testStrategySchema } fr
 import { questionAnswerSchema } from "./question.js";
 import { gateDecisionSchema } from "./gate-decision.js";
 import { workflowPinSchema } from "./catalog.js";
-import { imageRefSchema } from "./platform.js";
+import { imageRefSchema } from "./tenant-settings.js";
 
 export const eventTypes = ["user", "assistant", "tool_call", "tool_result", "artifact", "plan"] as const;
 

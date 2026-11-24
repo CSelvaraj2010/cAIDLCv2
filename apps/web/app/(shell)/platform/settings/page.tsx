@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation"
 
-/** Platform settings open on Users, the sample Admin page's first tab. */
-export default function PlatformSettingsPage() {
-  redirect("/platform/settings/users")
+/** Platform settings became Tenant settings (ADR 0010). */
+export default function PlatformSettingsMoved() {
+  redirect("/tenant/settings/users")
 }

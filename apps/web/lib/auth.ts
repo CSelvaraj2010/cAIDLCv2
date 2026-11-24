@@ -2,7 +2,7 @@ import "server-only"
 
 import { roleAllows, type Person, type Role, type SpaceAction } from "@caidlc/core"
 import { PostgresMembership } from "@caidlc/membership"
-import { PostgresSpace } from "@caidlc/space"
+import { PostgresSpace, PostgresTenants } from "@caidlc/space"
 import { withAuth } from "@workos-inc/authkit-nextjs"
 import { redirect } from "next/navigation"
 import { pool } from "@/lib/db"
@@ -42,6 +42,7 @@ export async function membership(): Promise<PostgresMembership> {
   const store = new PostgresMembership(pool())
   migrated ??= (async () => {
     await new PostgresSpace(pool()).migrate()
+    await new PostgresTenants(pool()).migrate()
     await store.migrate()
   })().catch((error: unknown) => {
     migrated = undefined
@@ -79,10 +80,16 @@ export async function requireViewer(): Promise<Person> {
   return person
 }
 
-/** The viewer's role on a space. The local operator holds Owner everywhere. */
+/**
+ * The viewer's role on a space. The local operator and an install operator hold Owner everywhere; a tenant
+ * admin holds Owner in every space of their tenant (ADR 0010); anyone else has their member role.
+ */
 export async function roleOn(person: Person, spaceId: string): Promise<Role | undefined> {
-  if (authMode() === "off") return "Owner"
-  return (await membership()).role(spaceId, person.id)
+  if (authMode() === "off" || person.platformAdmin) return "Owner"
+  const store = await membership()
+  const tenant = await new PostgresTenants(pool()).ofSpace(spaceId)
+  if (tenant && (await new PostgresTenants(pool()).administeredBy(person.email)).includes(tenant.id)) return "Owner"
+  return store.role(spaceId, person.id)
 }
 
 export class AccessDenied extends Error {

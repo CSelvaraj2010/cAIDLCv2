@@ -7,10 +7,10 @@ import { requireViewer } from "@/lib/auth"
 import { catalog, publicDatabaseError } from "@/lib/catalog"
 import { WORKFLOWS_PATH } from "@/lib/query"
 
-/** Only a platform admin edits workflows and blocks (ADR 0004). Members read the Composer. */
+/** Only an operator edits workflows and blocks until the catalog belongs to tenants (ADR 0004, ADR 0010). Members read the Composer. */
 async function platformAdmin(): Promise<string> {
   const person = await requireViewer()
-  if (!person.platformAdmin) throw new CatalogError("Only a platform admin edits workflows")
+  if (!person.platformAdmin) throw new CatalogError("Only an operator edits workflows until they belong to tenants")
   return person.name ?? person.email
 }
 

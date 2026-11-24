@@ -12,8 +12,8 @@ import { NavUser } from "@/components/shell/nav-user"
 import { SpaceSwitcher, type SpaceOption } from "@/components/shell/space-switcher"
 
 /**
- * The shell, built on shadcn's sidebar-07: the space switcher on top, then what belongs to the
- * chosen space (tenant), then what belongs to the whole platform (platform admins only).
+ * The shell, built on shadcn's sidebar-07: the space switcher on top, then what belongs to the chosen
+ * space, then its tenant (tenant admins), then the install (operators). ADR 0010.
  */
 export function AppSidebar({
   spaces,
@@ -24,6 +24,8 @@ export function AppSidebar({
   unreadNotifications,
   openReviews,
   canSignOut,
+  tenantAdmin,
+  tenantName,
 }: {
   spaces: SpaceOption[]
   currentSpaceId: string | undefined
@@ -35,6 +37,9 @@ export function AppSidebar({
   /** Pull requests in the space still waiting to merge. */
   openReviews: number
   canSignOut: boolean
+  /** The viewer administers the current space's tenant. */
+  tenantAdmin: boolean
+  tenantName: string | undefined
 }) {
   const home: NavItem[] = [
     { title: "Overview", href: "/", icon: "overview", badge: attention || undefined },
@@ -58,20 +63,25 @@ export function AppSidebar({
       ],
     },
   ]
-  const platform: NavItem[] = [
-    { title: "Workflows", href: "/platform/workflows", icon: "workflows" },
+  const tenant: NavItem[] = [
     {
-      title: "Platform settings",
-      href: "/platform/settings",
+      title: "Tenant settings",
+      href: "/tenant/settings",
       icon: "platform",
       items: [
-        { title: "Users", href: "/platform/settings/users" },
-        { title: "Agents", href: "/platform/settings/agents" },
-        { title: "Environments", href: "/platform/settings/environments" },
-        { title: "Source Control", href: "/platform/settings/source-control" },
-        { title: "Trackers", href: "/platform/settings/trackers" },
+        { title: "Users", href: "/tenant/settings/users" },
+        { title: "Spaces", href: "/tenant/settings/spaces" },
+        { title: "Agents", href: "/tenant/settings/agents" },
+        { title: "Environments", href: "/tenant/settings/environments" },
+        { title: "Source Control", href: "/tenant/settings/source-control" },
+        { title: "Trackers", href: "/tenant/settings/trackers" },
       ],
     },
+  ]
+  // Workflows stay with operators until the catalog is per tenant (slice 31c).
+  const operator: NavItem[] = [
+    { title: "Tenants", href: "/platform/tenants", icon: "platform" },
+    { title: "Workflows", href: "/platform/workflows", icon: "workflows" },
   ]
   return (
     <Sidebar collapsible="icon">
@@ -81,7 +91,8 @@ export function AppSidebar({
       <SidebarContent>
         <NavSection items={home} />
         <NavSection label="Space" items={space} />
-        {person.platformAdmin ? <NavSection label="Platform" items={platform} tone="platform" /> : null}
+        {tenantAdmin ? <NavSection label={tenantName ? `Tenant · ${tenantName}` : "Tenant"} items={tenant} tone="platform" /> : null}
+        {person.platformAdmin ? <NavSection label="Operator" items={operator} tone="platform" /> : null}
       </SidebarContent>
       <SidebarFooter>
         <NavUser person={person} canSignOut={canSignOut} />

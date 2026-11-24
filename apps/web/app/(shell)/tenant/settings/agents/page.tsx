@@ -1,10 +1,10 @@
 import { agentPolicyProblem } from "@caidlc/core"
 import { Button } from "@workspace/ui/components/button"
-import { saveAgentPolicyAction } from "@/app/(shell)/platform/settings/actions"
-import { PlatformCredentials } from "@/components/platform/platform-credentials"
-import { PlatformFrame } from "@/components/platform/platform-frame"
+import { saveAgentPolicyAction } from "@/app/(shell)/tenant/settings/actions"
+import { TenantCredentials } from "@/components/tenant/tenant-credentials"
+import { TenantFrame } from "@/components/tenant/tenant-frame"
 import { ActionForm } from "@/components/settings/action-form"
-import { platformStore, requirePlatformAdmin } from "@/lib/platform"
+import { requireTenantAdmin, tenantSettingsStore } from "@/lib/tenant"
 import { spaceStore } from "@/lib/settings"
 
 export const dynamic = "force-dynamic"
@@ -16,20 +16,20 @@ const clis = [
   { id: "opencode", label: "OpenCode", note: "Anthropic key" },
 ] as const
 
-/** Which CLIs and models spaces may choose, the platform's model keys, and what each space runs now. */
-export default async function PlatformAgentsPage() {
-  await requirePlatformAdmin()
-  const settings = await (await platformStore()).get()
-  const spaces = await (await spaceStore()).overview()
+/** Which CLIs and models spaces may choose, the tenant's model keys, and what each space runs now. */
+export default async function TenantAgentsPage() {
+  const { tenant } = await requireTenantAdmin()
+  const settings = await (await tenantSettingsStore()).get(tenant.id)
+  const spaces = await (await spaceStore()).overview(tenant.id)
   return (
-    <PlatformFrame tab="agents">
+    <TenantFrame tab="agents" tenantName={tenant.name}>
       <section className="space-y-3">
         <h2 className="font-semibold">Offered to spaces</h2>
         <p className="text-xs text-muted-foreground">
           Space settings &gt; Agent offers only these. A start is refused while a space&apos;s CLI or model is not offered, so change
           the spaces listed below when you withdraw one.
         </p>
-        <ActionForm action={saveAgentPolicyAction} className="space-y-3">
+        <ActionForm action={saveAgentPolicyAction.bind(null, tenant.id)} className="space-y-3">
           <fieldset className="flex flex-wrap gap-4">
             <legend className="mb-1 text-xs font-medium">CLIs</legend>
             {clis.map((cli) => (
@@ -79,12 +79,12 @@ export default async function PlatformAgentsPage() {
         </table>
       </section>
       <section className="space-y-3">
-        <h2 className="font-semibold">Platform model keys</h2>
+        <h2 className="font-semibold">Tenant model keys</h2>
         <p className="text-xs text-muted-foreground">
           A run uses the starting member&apos;s key, then the space&apos;s, then these.
         </p>
-        <PlatformCredentials kinds={["anthropic", "openai"]} path="/platform/settings/agents" />
+        <TenantCredentials tenantId={tenant.id} kinds={["anthropic", "openai"]} path="/tenant/settings/agents" />
       </section>
-    </PlatformFrame>
+    </TenantFrame>
   )
 }

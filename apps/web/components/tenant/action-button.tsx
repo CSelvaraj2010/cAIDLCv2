@@ -2,17 +2,17 @@
 
 import { useState, useTransition } from "react"
 import { Button } from "@workspace/ui/components/button"
-import type { PlatformState } from "@/app/(shell)/platform/settings/actions"
+import type { TenantState } from "@/app/(shell)/tenant/settings/actions"
 
 /** One button that runs a bound server action and shows its refusal under it. */
 export function ActionButton(props: {
-  action: () => Promise<PlatformState>
+  action: () => Promise<TenantState>
   label: string
   pendingLabel?: string
   variant?: "default" | "outline" | "ghost" | "destructive"
   ariaLabel?: string
 }) {
-  const [state, setState] = useState<PlatformState>({})
+  const [state, setState] = useState<TenantState>({})
   const [pending, start] = useTransition()
   return (
     <span className="inline-flex flex-col items-end gap-0.5">

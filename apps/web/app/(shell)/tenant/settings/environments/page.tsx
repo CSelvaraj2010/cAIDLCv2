@@ -4,25 +4,25 @@ import {
   removeToolchainImageAction,
   saveToolchainImageAction,
   setDefaultToolchainAction,
-} from "@/app/(shell)/platform/settings/actions"
-import { ActionButton } from "@/components/platform/action-button"
-import { PlatformFrame } from "@/components/platform/platform-frame"
+} from "@/app/(shell)/tenant/settings/actions"
+import { ActionButton } from "@/components/tenant/action-button"
+import { TenantFrame } from "@/components/tenant/tenant-frame"
 import { ActionForm } from "@/components/settings/action-form"
-import { platformStore, requirePlatformAdmin, STANDARD_IMAGE } from "@/lib/platform"
+import { requireTenantAdmin, STANDARD_IMAGE, tenantSettingsStore } from "@/lib/tenant"
 import { spaceStore } from "@/lib/settings"
 
 export const dynamic = "force-dynamic"
 
 /** Published toolchain images: the images a space's stages may run in. */
-export default async function PlatformEnvironmentsPage() {
-  await requirePlatformAdmin()
-  const settings = await (await platformStore()).get()
+export default async function TenantEnvironmentsPage() {
+  const { tenant } = await requireTenantAdmin()
+  const settings = await (await tenantSettingsStore()).get(tenant.id)
   const toolchains = toolchainsOf(settings, STANDARD_IMAGE)
-  const spaces = await (await spaceStore()).overview()
+  const spaces = await (await spaceStore()).overview(tenant.id)
   const usedBy = (id: string) =>
     spaces.filter((space) => (space.toolchain && toolchains.some((item) => item.id === space.toolchain) ? space.toolchain : settings.defaultToolchain) === id)
   return (
-    <PlatformFrame tab="environments">
+    <TenantFrame tab="environments" tenantName={tenant.name}>
       <p className="text-xs text-muted-foreground">
         Each space picks one in Space settings &gt; Environment; a space that picks none runs the default. Build an image FROM{" "}
         <code>{STANDARD_IMAGE}</code> so the CLIs and stage scripts are there, then add the tools your stacks need. The worker&apos;s
@@ -48,9 +48,9 @@ export default async function PlatformEnvironmentsPage() {
                 </p>
               </div>
               <div className="flex gap-2">
-                {!isDefault ? <ActionButton action={setDefaultToolchainAction.bind(null, toolchain.id)} label="Make default" /> : null}
+                {!isDefault ? <ActionButton action={setDefaultToolchainAction.bind(null, tenant.id, toolchain.id)} label="Make default" /> : null}
                 {toolchain.id !== "standard" ? (
-                  <ActionButton action={removeToolchainImageAction.bind(null, toolchain.id)} label="Withdraw" variant="ghost" ariaLabel={`Withdraw ${toolchain.name}`} />
+                  <ActionButton action={removeToolchainImageAction.bind(null, tenant.id, toolchain.id)} label="Withdraw" variant="ghost" ariaLabel={`Withdraw ${toolchain.name}`} />
                 ) : null}
               </div>
             </li>
@@ -60,7 +60,7 @@ export default async function PlatformEnvironmentsPage() {
       <section className="space-y-2">
         <h2 className="font-semibold">Publish a toolchain</h2>
         <p className="text-xs text-muted-foreground">Publishing an id that exists replaces it.</p>
-        <ActionForm action={saveToolchainImageAction} className="grid max-w-2xl gap-2 sm:grid-cols-2">
+        <ActionForm action={saveToolchainImageAction.bind(null, tenant.id)} className="grid max-w-2xl gap-2 sm:grid-cols-2">
           <input name="id" placeholder="id, like java-21" required className="h-9 rounded-md border bg-background px-2 font-mono text-xs" aria-label="Toolchain id" />
           <input name="name" placeholder="Name, like Java 21" required className="h-9 rounded-md border bg-background px-2" aria-label="Toolchain name" />
           <input
@@ -76,6 +76,6 @@ export default async function PlatformEnvironmentsPage() {
           </div>
         </ActionForm>
       </section>
-    </PlatformFrame>
+    </TenantFrame>
   )
 }

@@ -77,6 +77,16 @@ export class PostgresMembership implements MembershipStore {
              set person_id = excluded.person_id, role = 'Owner', status = 'ACTIVE', updated_at = now()`,
           [bootstrap.spaceId, email, input.id],
         );
+        // The bootstrap operator also administers that space's tenant (ADR 0010).
+        const admins = await client.query<{ present: string | null }>("select to_regclass('tenant_admins')::text as present");
+        if (admins.rows[0]?.present) {
+          await client.query(
+            `insert into tenant_admins (tenant_id, email, added_by)
+             select tenant_id, $2, 'bootstrap' from spaces where id = $1
+             on conflict do nothing`,
+            [bootstrap.spaceId, email],
+          );
+        }
       }
       await client.query("commit");
       return toPerson(person.rows[0] as PersonRow);
@@ -150,16 +160,22 @@ export class PostgresMembership implements MembershipStore {
     await this.pool.query("delete from space_members where space_id = $1 and email = $2", [spaceId, target]);
   }
 
-  async people(): Promise<PersonOverview[]> {
+  async people(tenantId?: string): Promise<PersonOverview[]> {
+    // With a tenant (ADR 0010): only people in its spaces or among its admins, and only its spaces.
     const result = await this.pool.query<PersonRow & { last_seen_at: Date; spaces: { spaceId: string; spaceName: string; role: string }[] | null }>(
       `select p.id, p.email, p.name, p.platform_admin, p.last_seen_at,
          coalesce(json_agg(json_build_object('spaceId', m.space_id, 'spaceName', s.name, 'role', m.role)
-           order by s.name) filter (where m.space_id is not null), '[]') as spaces
+           order by s.name) filter (where s.id is not null), '[]') as spaces
        from people p
        left join space_members m on m.person_id = p.id and m.status = 'ACTIVE'
-       left join spaces s on s.id = m.space_id
+       left join spaces s on s.id = m.space_id and ($1::uuid is null or s.tenant_id = $1::uuid)
+       where $1::uuid is null
+          or exists (select 1 from space_members m2 join spaces s2 on s2.id = m2.space_id
+                     where m2.person_id = p.id and m2.status = 'ACTIVE' and s2.tenant_id = $1::uuid)
+          or exists (select 1 from tenant_admins a where a.tenant_id = $1::uuid and a.email = lower(p.email))
        group by p.id
        order by p.platform_admin desc, lower(p.email)`,
+      [tenantId ?? null],
     );
     return result.rows.map((row) => ({
       ...toPerson(row),

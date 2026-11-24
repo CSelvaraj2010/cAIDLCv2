@@ -6,6 +6,7 @@ import { authMode } from "@/lib/auth"
 import { shellContext } from "@/lib/current-space"
 import { needsAttention } from "@/lib/runs"
 import { notifications } from "@/lib/notifications"
+import { administers } from "@/lib/tenant"
 
 export const dynamic = "force-dynamic"
 
@@ -18,12 +19,16 @@ export default async function ShellLayout({ children }: { children: React.ReactN
   const unreadNotifications = await (await notifications()).unread(person.id).catch(() => 0)
   // Open pull requests in the current space (slice 26).
   const openReviews = space ? await openReviewCount(space.id).catch(() => 0) : 0
+  // Tenant settings show for the admins of the current space's tenant (ADR 0010).
+  const tenantAdmin = space ? await administers(person, space.tenantId).catch(() => false) : false
   return (
     <SidebarProvider>
       <AppSidebar
         spaces={spaces}
         currentSpaceId={space?.id}
-        person={{ email: person.email, name: person.name, platformAdmin: person.platformAdmin }}
+        person={{ email: person.email, name: person.name, platformAdmin: person.platformAdmin || authMode() === "off" }}
+        tenantAdmin={tenantAdmin}
+        tenantName={space?.tenantName}
         attention={attention.gates.length + attention.failed.length}
         workAttention={workAttention}
         unreadNotifications={unreadNotifications}

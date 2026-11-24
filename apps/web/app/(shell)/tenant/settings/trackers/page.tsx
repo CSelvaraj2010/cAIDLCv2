@@ -1,16 +1,16 @@
-import { PlatformCredentials } from "@/components/platform/platform-credentials"
-import { PlatformFrame } from "@/components/platform/platform-frame"
-import { requirePlatformAdmin } from "@/lib/platform"
+import { TenantCredentials } from "@/components/tenant/tenant-credentials"
+import { TenantFrame } from "@/components/tenant/tenant-frame"
+import { requireTenantAdmin } from "@/lib/tenant"
 import { spaceStore } from "@/lib/settings"
 
 export const dynamic = "force-dynamic"
 
-/** Linear and Jira at platform level, and the teams or project each space's Intake lists. */
-export default async function PlatformTrackersPage() {
-  await requirePlatformAdmin()
-  const spaces = await (await spaceStore()).overview()
+/** Linear and Jira for the tenant, and the teams or project each of its spaces' Intake lists. */
+export default async function TenantTrackersPage() {
+  const { tenant } = await requireTenantAdmin()
+  const spaces = await (await spaceStore()).overview(tenant.id)
   return (
-    <PlatformFrame tab="trackers">
+    <TenantFrame tab="trackers" tenantName={tenant.name}>
       <section className="space-y-3">
         <h2 className="font-semibold">Intake</h2>
         <p className="text-xs text-muted-foreground">Each space links its tracker in Space settings &gt; Trackers.</p>
@@ -36,12 +36,12 @@ export default async function PlatformTrackersPage() {
         </table>
       </section>
       <section className="space-y-3">
-        <h2 className="font-semibold">Platform keys</h2>
+        <h2 className="font-semibold">Tenant keys</h2>
         <p className="text-xs text-muted-foreground">
           Intake and delivery comments use the space&apos;s key first, then these. A Jira key needs its site and the account&apos;s email.
         </p>
-        <PlatformCredentials kinds={["linear", "jira"]} path="/platform/settings/trackers" />
+        <TenantCredentials tenantId={tenant.id} kinds={["linear", "jira"]} path="/tenant/settings/trackers" />
       </section>
-    </PlatformFrame>
+    </TenantFrame>
   )
 }

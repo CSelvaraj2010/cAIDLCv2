@@ -5,7 +5,7 @@ import {
   removeEnvironmentAction,
   saveToolchainAction,
 } from "@/app/(shell)/settings/actions"
-import { platformStore, STANDARD_IMAGE } from "@/lib/platform"
+import { STANDARD_IMAGE, tenantSettingsStore } from "@/lib/tenant"
 import { ActionForm } from "@/components/settings/action-form"
 import { NotMember, SettingsFrame } from "@/components/settings/settings-frame"
 import { settingsContext, spaceStore } from "@/lib/settings"
@@ -18,7 +18,7 @@ export default async function EnvironmentSettingsPage() {
   if (!context) return <NotMember />
   const store = await spaceStore()
   const environments = await store.environments(context.space.id)
-  const platform = await (await platformStore()).get()
+  const platform = await (await tenantSettingsStore()).forSpace(context.space.id)
   const toolchains = toolchainsOf(platform, STANDARD_IMAGE)
   const picked = await store.toolchain(context.space.id)
   const running = chooseToolchain(platform, STANDARD_IMAGE, picked)
@@ -34,7 +34,7 @@ export default async function EnvironmentSettingsPage() {
           Toolchain
         </h2>
         <p className="text-xs text-muted-foreground">
-          The image every stage of this space runs in. Platform admins publish toolchains in Platform settings. Stages now run in{" "}
+          The image every stage of this space runs in. Tenant admins publish toolchains in Tenant settings. Stages now run in{" "}
           <span className="font-medium">{running.name}</span> (<code>{running.image}</code>)
           {picked && picked !== running.id ? `; the picked toolchain ${picked} is no longer published` : ""}. A run keeps the image it started in.
         </p>
@@ -46,7 +46,7 @@ export default async function EnvironmentSettingsPage() {
             aria-label="Toolchain"
             className="h-9 w-full max-w-md rounded-md border bg-background px-2"
           >
-            <option value="">Platform default ({defaultName})</option>
+            <option value="">Tenant default ({defaultName})</option>
             {toolchains.map((toolchain) => (
               <option key={toolchain.id} value={toolchain.id}>
                 {toolchain.name} ({toolchain.image})

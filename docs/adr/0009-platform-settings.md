@@ -1,6 +1,6 @@
 # Platform settings
 
-Status: accepted, 2026-11-24 (slice 31).
+Status: accepted, 2026-11-24 (slice 31). Narrowed by `docs/adr/0010-tenants.md`: everything here now belongs to a tenant.
 
 The collaborative AI-DLC sample has an Admin page with five tabs: Users, Agents, Environments, Source Control, and Trackers. cAIDLCv2 listed those tabs under Platform settings and left them empty until this slice. A platform admin (`docs/adr/0002-collaboration-on-postgres.md`) now edits them. They apply to every space. A space's own settings choose within them.
 

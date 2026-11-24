@@ -147,17 +147,17 @@ export function Credentials(props: {
             editable={props.canEdit}
           />
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="w-20 font-medium">Platform</span>
+            <span className="w-20 font-medium">Tenant</span>
             <span className={cn(view.platform ? "" : "text-muted-foreground")}>
               {view.platformStored ? (
-                <>Set by a platform admin, ••••{view.platformStored.last4}</>
+                <>Set by a tenant admin, ••••{view.platformStored.last4}</>
               ) : view.platform ? (
                 <>
-                  Set in the worker&apos;s environment (<code>{platformEnv[view.kind]}</code>)
+                  Set by the operator for the install (<code>{platformEnv[view.kind]}</code>)
                 </>
               ) : (
                 <>
-                  Not set (Platform settings, or <code>{platformEnv[view.kind]}</code>)
+                  Not set (Tenant settings, or <code>{platformEnv[view.kind]}</code>)
                 </>
               )}
             </span>
