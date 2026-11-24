@@ -5,13 +5,23 @@ import {
   SYSTEM_WORKFLOW_ID,
   blockListingSchema,
   blockRefSchema,
+  blockTypeSchema,
   catalogOwnerSchema,
+  CatalogConflict,
+  CatalogError,
+  normalizeDraft,
+  overlayBlocks,
+  workflowDraftSchema,
   systemBaselineSchema,
   workflowCompositionSchema,
   workflowPinSchema,
   workflowVersionSchema,
   type BlockListing,
   type BlockRef,
+  type BlockType,
+  type ForkListing,
+  type ResolvedBlock,
+  type WorkflowDraft,
   type Catalog,
   type BaselineBlock,
   type CatalogOwner,
@@ -24,17 +34,53 @@ import {
 import { catalogSchemaSql } from "./schema.js";
 
 const SEED_LOCK = 81421001;
+/** Serializes default writes (ADR 0004): forks, block edits, and workflow saves. */
+const WRITE_LOCK = 81421002;
 const SYSTEM_OWNER = "SYSTEM";
+const DEFAULT_OWNER = "default";
 
 type WorkflowRow = {
   owner: string;
   workflow_id: string;
   version: number | string;
   latest: boolean;
-  repository: string;
-  commit: string;
-  source_digest: string;
+  repository: string | null;
+  commit: string | null;
+  source_digest: string | null;
+  parent_owner: string | null;
+  parent_workflow_id: string | null;
+  parent_version: number | string | null;
+  saved_by: string | null;
+  saved_at: Date | string | null;
+  note: string | null;
 };
+
+const WORKFLOW_COLUMNS = `owner, workflow_id, version, latest, repository, commit, source_digest,
+  parent_owner, parent_workflow_id, parent_version, saved_by, saved_at, note`;
+
+function toVersion(row: WorkflowRow): WorkflowVersion {
+  if (row.owner === SYSTEM_OWNER) {
+    return workflowVersionSchema.parse({
+      owner: row.owner,
+      workflowId: row.workflow_id,
+      version: Number(row.version),
+      latest: row.latest,
+      repository: row.repository,
+      commit: row.commit,
+      sourceDigest: row.source_digest,
+    });
+  }
+  return workflowVersionSchema.parse({
+    owner: row.owner,
+    workflowId: row.workflow_id,
+    version: Number(row.version),
+    latest: row.latest,
+    parent: { owner: row.parent_owner, workflowId: row.parent_workflow_id, version: Number(row.parent_version) },
+    savedBy: row.saved_by,
+    savedAt: row.saved_at instanceof Date ? row.saved_at.toISOString() : String(row.saved_at ?? ""),
+    note: row.note,
+  });
+}
 
 type BlockHead = {
   version: number | string;
@@ -55,7 +101,7 @@ export class PostgresCatalog implements Catalog {
       await client.query("begin");
       await client.query("select pg_advisory_xact_lock($1)", [SEED_LOCK]);
       const existing = await client.query<WorkflowRow>(
-        `select owner, workflow_id, version, latest, repository, commit, source_digest
+        `select ${WORKFLOW_COLUMNS}
          from workflows
          where owner = $1 and workflow_id = $2 and commit = $3`,
         [SYSTEM_OWNER, SYSTEM_WORKFLOW_ID, parsed.commit],
@@ -166,24 +212,164 @@ export class PostgresCatalog implements Catalog {
   async getWorkflow(pin: WorkflowPin): Promise<WorkflowVersion | undefined> {
     const parsed = workflowPinSchema.parse(pin);
     const result = await this.pool.query<WorkflowRow>(
-      `select owner, workflow_id, version, latest, repository, commit, source_digest
+      `select ${WORKFLOW_COLUMNS}
        from workflows
        where owner = $1 and workflow_id = $2 and version = $3`,
       [parsed.owner, parsed.workflowId, parsed.version],
     );
     const row = result.rows[0];
-    if (!row) {
-      return undefined;
-    }
-    return workflowVersionSchema.parse({
-      owner: row.owner,
-      workflowId: row.workflow_id,
-      version: Number(row.version),
-      latest: row.latest,
-      repository: row.repository,
-      commit: row.commit,
-      sourceDigest: row.source_digest,
+    return row ? toVersion(row) : undefined;
+  }
+
+  async listWorkflows(owner: CatalogOwner, workflowId: string): Promise<WorkflowVersion[]> {
+    const parsedOwner = catalogOwnerSchema.parse(owner);
+    const result = await this.pool.query<WorkflowRow>(
+      `select ${WORKFLOW_COLUMNS}
+       from workflows
+       where owner = $1 and workflow_id = $2
+       order by version desc`,
+      [parsedOwner, workflowPinSchema.shape.workflowId.parse(workflowId)],
+    );
+    return result.rows.map(toVersion);
+  }
+
+  async editBase(workflowId: string): Promise<WorkflowPin | undefined> {
+    return editBase(this.pool, workflowPinSchema.shape.workflowId.parse(workflowId));
+  }
+
+  async resolveBlocks(owner: CatalogOwner): Promise<ResolvedBlock[]> {
+    const parsedOwner = catalogOwnerSchema.parse(owner);
+    const system = await this.listBlocks("SYSTEM");
+    const forks = parsedOwner === "default" ? await listForks(this.pool) : [];
+    return overlayBlocks(parsedOwner, system, forks);
+  }
+
+  async forkBlock(input: { type: BlockType; id: string; by?: string | null }): Promise<BlockRef> {
+    const type = blockTypeSchema.parse(input.type);
+    return this.write(async (client) => {
+      const fork = await head(client, DEFAULT_OWNER, type, input.id);
+      if (fork) return ref(DEFAULT_OWNER, type, input.id, Number(fork.version));
+      const system = await head(client, SYSTEM_OWNER, type, input.id);
+      if (!system) throw new CatalogError(`There is no SYSTEM ${type} block ${input.id} to fork`);
+      await client.query(
+        `insert into blocks (owner, block_type, block_id, version, latest, digest, source_path, based_on, saved_by)
+         values ($1, $2, $3, 1, true, $4, $5, $6, $7)`,
+        [DEFAULT_OWNER, type, input.id, system.digest, system.source_path, Number(system.version), input.by ?? null],
+      );
+      return ref(DEFAULT_OWNER, type, input.id, 1);
     });
+  }
+
+  async saveBlock(input: { type: BlockType; id: string; body: string; from?: number; by?: string | null }): Promise<BlockRef> {
+    const type = blockTypeSchema.parse(input.type);
+    if (input.body.trim().length === 0) throw new CatalogError(`A ${type} block needs a body`);
+    return this.write(async (client) => {
+      const fork = await head(client, DEFAULT_OWNER, type, input.id);
+      if (!fork) throw new CatalogError(`Fork ${type} ${input.id} before editing it: SYSTEM blocks stay read-only`);
+      if (input.from !== undefined && input.from !== Number(fork.version)) {
+        throw new CatalogConflict(
+          `${type} ${input.id} is at version ${fork.version}; this edit started from version ${input.from}. Reload it and edit again.`,
+          Number(fork.version),
+        );
+      }
+      return writeForkVersion(client, type, input.id, input.body, fork, fork.based_on === null ? null : Number(fork.based_on), input.by ?? null);
+    });
+  }
+
+  async revertBlock(input: { type: BlockType; id: string; by?: string | null }): Promise<BlockRef> {
+    const type = blockTypeSchema.parse(input.type);
+    return this.write(async (client) => {
+      const fork = await head(client, DEFAULT_OWNER, type, input.id);
+      if (!fork) throw new CatalogError(`${type} ${input.id} has no fork to revert`);
+      const system = await head(client, SYSTEM_OWNER, type, input.id);
+      if (!system) throw new CatalogError(`There is no SYSTEM ${type} block ${input.id} to revert to`);
+      const body = await client.query<{ body: string }>("select body from blobs where digest = $1", [system.digest]);
+      return writeForkVersion(client, type, input.id, body.rows[0]?.body ?? "", fork, Number(system.version), input.by ?? null);
+    });
+  }
+
+  async saveWorkflow(input: WorkflowDraft, by?: string | null): Promise<WorkflowPin> {
+    const draft = workflowDraftSchema.parse(input);
+    const stored = normalizeDraft(draft);
+    return this.write(async (client) => {
+      const base = await editBase(client, draft.workflowId);
+      const parent = draft.parent;
+      if (!base || base.owner !== parent.owner || base.workflowId !== parent.workflowId || base.version !== parent.version) {
+        throw new CatalogConflict(
+          base
+            ? `The workflow is now at ${base.owner} version ${base.version}; this edit started from ${parent.owner} version ${parent.version}. Reload it and edit again.`
+            : `There is no ${draft.workflowId} workflow to edit`,
+          base?.owner === DEFAULT_OWNER ? base.version : null,
+        );
+      }
+      const pinned = async (type: BlockType, id: string): Promise<{ owner: string; version: number }> => {
+        const fork = await head(client, DEFAULT_OWNER, type, id);
+        if (fork) return { owner: DEFAULT_OWNER, version: Number(fork.version) };
+        const system = await head(client, SYSTEM_OWNER, type, id);
+        if (system) return { owner: SYSTEM_OWNER, version: Number(system.version) };
+        throw new CatalogError(`The catalog has no ${type} block ${id}`);
+      };
+      const next = await client.query<{ version: number | string }>(
+        `select coalesce(max(version), 0) + 1 as version from workflows where owner = $1 and workflow_id = $2`,
+        [DEFAULT_OWNER, draft.workflowId],
+      );
+      const version = Number(next.rows[0]?.version ?? 1);
+      await client.query(`update workflows set latest = false where owner = $1 and workflow_id = $2 and latest`, [DEFAULT_OWNER, draft.workflowId]);
+      await client.query(
+        `insert into workflows (owner, workflow_id, version, latest, parent_owner, parent_workflow_id, parent_version, saved_by, note)
+         values ($1, $2, $3, true, $4, $5, $6, $7, $8)`,
+        [DEFAULT_OWNER, draft.workflowId, version, parent.owner, parent.workflowId, parent.version, by ?? null, draft.note ?? null],
+      );
+      for (const [position, phaseId] of stored.phases.entries()) {
+        await client.query(
+          `insert into workflow_phases (owner, workflow_id, version, phase_id, position) values ($1, $2, $3, $4, $5)`,
+          [DEFAULT_OWNER, draft.workflowId, version, phaseId, position],
+        );
+      }
+      for (const placement of stored.placements) {
+        const block = await pinned("stage", placement.stageId);
+        await client.query(
+          `insert into workflow_placements (
+             owner, workflow_id, version, stage_id, phase_id, position, block_owner, block_type, block_version, scopes
+           ) values ($1, $2, $3, $4, $5, $6, $7, 'stage', $8, $9::jsonb)`,
+          [DEFAULT_OWNER, draft.workflowId, version, placement.stageId, placement.phaseId, placement.position, block.owner, block.version, JSON.stringify(placement.scopes)],
+        );
+      }
+      for (const scopeId of stored.scopeIds) {
+        const block = await pinned("scope", scopeId);
+        await client.query(
+          `insert into workflow_scope_refs (owner, workflow_id, version, scope_id, block_owner, block_type, block_version)
+           values ($1, $2, $3, $4, $5, 'scope', $6)`,
+          [DEFAULT_OWNER, draft.workflowId, version, scopeId, block.owner, block.version],
+        );
+      }
+      for (const rule of stored.ruleRefs) {
+        const block = await pinned("rule", rule.ruleId);
+        await client.query(
+          `insert into workflow_rule_refs (owner, workflow_id, version, layer, rule_id, block_owner, block_type, block_version)
+           values ($1, $2, $3, $4, $5, $6, 'rule', $7)`,
+          [DEFAULT_OWNER, draft.workflowId, version, rule.layer, rule.ruleId, block.owner, block.version],
+        );
+      }
+      return workflowPinSchema.parse({ owner: DEFAULT_OWNER, workflowId: draft.workflowId, version });
+    });
+  }
+
+  /** One default write in a transaction under the write lock. */
+  private async write<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("begin");
+      await client.query("select pg_advisory_xact_lock($1)", [WRITE_LOCK]);
+      const result = await work(client);
+      await client.query("commit");
+      return result;
+    } catch (error) {
+      await rollback(client);
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async getComposition(pin: WorkflowPin): Promise<WorkflowComposition | undefined> {
@@ -287,6 +473,72 @@ export class PostgresCatalog implements Catalog {
       sourcePath: row.source_path,
     }));
   }
+}
+
+type Queryable = Pick<Pool, "query"> | PoolClient;
+
+type HeadRow = { version: number | string; digest: string; source_path: string; based_on: number | string | null };
+
+async function head(client: Queryable, owner: string, type: string, id: string): Promise<HeadRow | undefined> {
+  const result = await client.query<HeadRow>(
+    `select version, digest, source_path, based_on from blocks
+     where owner = $1 and block_type = $2 and block_id = $3 and latest`,
+    [owner, type, id],
+  );
+  return result.rows[0];
+}
+
+function ref(owner: CatalogOwner, type: BlockType, id: string, version: number): BlockRef {
+  return blockRefSchema.parse({ owner, type, id, version });
+}
+
+async function listForks(client: Queryable): Promise<ForkListing[]> {
+  const result = await client.query<{ block_type: string; block_id: string; version: number | string; source_path: string; based_on: number | string | null }>(
+    `select block_type, block_id, version, source_path, based_on from blocks where owner = $1 and latest order by block_type, block_id`,
+    [DEFAULT_OWNER],
+  );
+  return result.rows.map((row) => ({
+    ...blockListingSchema.parse({ type: row.block_type, id: row.block_id, version: Number(row.version), sourcePath: row.source_path }),
+    basedOn: row.based_on === null ? null : Number(row.based_on),
+  }));
+}
+
+async function editBase(client: Queryable, workflowId: string): Promise<WorkflowPin | undefined> {
+  const result = await client.query<{ owner: string; workflow_id: string; version: number | string }>(
+    `select owner, workflow_id, version from workflows
+     where latest and ((owner = $1 and workflow_id = $2) or (owner = $3 and workflow_id in ($2, $4)))
+     order by case when owner = $1 then 0 when workflow_id = $2 then 1 else 2 end
+     limit 1`,
+    [DEFAULT_OWNER, workflowId, SYSTEM_OWNER, SYSTEM_WORKFLOW_ID],
+  );
+  const row = result.rows[0];
+  return row ? workflowPinSchema.parse({ owner: row.owner, workflowId: row.workflow_id, version: Number(row.version) }) : undefined;
+}
+
+/** A new fork version with these bytes, or the head when they are the head's bytes. */
+async function writeForkVersion(
+  client: PoolClient,
+  type: BlockType,
+  id: string,
+  body: string,
+  fork: HeadRow,
+  basedOn: number | null,
+  by: string | null,
+): Promise<BlockRef> {
+  const digest = bodyDigest(body);
+  if (digest === fork.digest) return ref(DEFAULT_OWNER, type, id, Number(fork.version));
+  await client.query(
+    `insert into blobs (digest, byte_count, body) values ($1, $2, $3) on conflict (digest) do nothing`,
+    [digest, Buffer.byteLength(body, "utf8"), body],
+  );
+  const version = Number(fork.version) + 1;
+  await client.query(`update blocks set latest = false where owner = $1 and block_type = $2 and block_id = $3 and latest`, [DEFAULT_OWNER, type, id]);
+  await client.query(
+    `insert into blocks (owner, block_type, block_id, version, latest, digest, source_path, based_on, saved_by)
+     values ($1, $2, $3, $4, true, $5, $6, $7, $8)`,
+    [DEFAULT_OWNER, type, id, version, digest, fork.source_path, basedOn, by],
+  );
+  return ref(DEFAULT_OWNER, type, id, version);
 }
 
 async function extendPinnedBaseline(client: PoolClient, parsed: SystemBaseline, version: number): Promise<void> {

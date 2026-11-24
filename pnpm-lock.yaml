@@ -268,6 +268,9 @@ importers:
       '@types/pg':
         specifier: ^8.15.5
         version: 8.23.1
+      tsx:
+        specifier: ^4.20.6
+        version: 4.23.15
       typescript:
         specifier: ^5.9.3
         version: 5.9.3

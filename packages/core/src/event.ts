@@ -3,6 +3,7 @@ import { intentTrackerSchema } from "./tracker.js";
 import { MAX_ATTACHMENTS, attachmentSchema, depthSchema, testStrategySchema } from "./draft.js";
 import { questionAnswerSchema } from "./question.js";
 import { gateDecisionSchema } from "./gate-decision.js";
+import { workflowPinSchema } from "./catalog.js";
 
 export const eventTypes = ["user", "assistant", "tool_call", "tool_result", "artifact", "plan"] as const;
 
@@ -59,6 +60,8 @@ export const intentInputSchema = z.object({
   restart: restartSchema.optional(),
   /** The tracker issue this intent was accepted from in Intake (slice 27). */
   tracker: intentTrackerSchema.optional(),
+  /** The workflow version this run walks (ADR 0004). Absent runs walk the baseline the worker imported. */
+  workflow: workflowPinSchema.optional(),
 });
 
 export type IntentInput = z.infer<typeof intentInputSchema>;

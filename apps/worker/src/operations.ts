@@ -25,6 +25,7 @@ import {
   type ExecutionHeader,
   type RepositoryBinding,
   type GateState,
+  type WorkflowPin,
 } from "@caidlc/core";
 import type { WorkflowRun } from "pg-workflows";
 
@@ -42,6 +43,8 @@ export class OperationError extends Error {
 /** What the operations need from the worker. Narrow so tests can pass fakes. */
 export type OperationDeps = {
   workflowId: string;
+  /** Checks a requested workflow version before a run is started on it (ADR 0004). */
+  catalog?: { getWorkflow(pin: WorkflowPin): Promise<unknown> };
   engine: {
     startWorkflow(params: { workflowId: string; input: unknown }): Promise<WorkflowRun>;
     triggerEvent(params: { runId: string; eventName: string; data?: Record<string, unknown> }): Promise<WorkflowRun>;
@@ -132,6 +135,7 @@ export async function startIntent(
     startedBy?: unknown;
     autoStarted?: unknown;
     tracker?: unknown;
+    workflow?: unknown;
   },
 ): Promise<{ sessionId: string; runId: string }> {
   if (typeof request.text !== "string" || request.text.trim().length === 0) {
@@ -143,7 +147,7 @@ export async function startIntent(
   // A composed intent names its space; a CLI start runs in the default space.
   const spaceId = typeof request.spaceId === "string" && request.spaceId ? request.spaceId : (await deps.space.ensureDefault()).id;
   const composed = intentInputSchema
-    .pick({ depth: true, testStrategy: true, skipStages: true, attachments: true, draftId: true, startedBy: true, autoStarted: true, tracker: true })
+    .pick({ depth: true, testStrategy: true, skipStages: true, attachments: true, draftId: true, startedBy: true, autoStarted: true, tracker: true, workflow: true })
     .safeParse({
       ...(request.depth !== undefined ? { depth: request.depth } : {}),
       ...(request.testStrategy !== undefined ? { testStrategy: request.testStrategy } : {}),
@@ -153,9 +157,15 @@ export async function startIntent(
       ...(request.startedBy !== undefined ? { startedBy: request.startedBy } : {}),
       ...(request.autoStarted !== undefined ? { autoStarted: request.autoStarted } : {}),
       ...(request.tracker !== undefined ? { tracker: request.tracker } : {}),
+      ...(request.workflow !== undefined && request.workflow !== null ? { workflow: request.workflow } : {}),
     });
   if (!composed.success) {
     throw new OperationError(400, composed.error.issues.map((issue) => issue.message).join("; "));
+  }
+  // A saved workflow version must exist before a session is opened for it.
+  const workflow = composed.data.workflow;
+  if (workflow && deps.catalog && !(await deps.catalog.getWorkflow(workflow))) {
+    throw new OperationError(400, `Workflow ${workflow.owner} ${workflow.workflowId} version ${workflow.version} is not in the catalog`);
   }
   const sessionId = await deps.session.create();
   const parsed = intentInputSchema.safeParse({
@@ -407,6 +417,8 @@ export async function restartRun(
     ...(earlier.data.testStrategy ? { testStrategy: earlier.data.testStrategy } : {}),
     skipStages: [...new Set([...earlier.data.skipStages, ...reshape])],
     attachments: earlier.data.attachments,
+    // A restart walks the same workflow version as the run it restarts.
+    ...(earlier.data.workflow ? { workflow: earlier.data.workflow } : {}),
     ...(typeof request.startedBy === "string" && request.startedBy
       ? { startedBy: request.startedBy }
       : earlier.data.startedBy

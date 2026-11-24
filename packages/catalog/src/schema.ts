@@ -95,4 +95,19 @@ create table if not exists workflow_rule_refs (
   foreign key (block_owner, block_type, rule_id, block_version)
     references blocks (owner, block_type, block_id, version)
 );
+
+-- Slice 28 (ADR 0004): forks and saved default workflow versions.
+alter table blocks add column if not exists based_on integer;
+alter table blocks add column if not exists saved_by text;
+alter table blocks add column if not exists saved_at timestamptz not null default now();
+
+alter table workflows alter column repository drop not null;
+alter table workflows alter column commit drop not null;
+alter table workflows alter column source_digest drop not null;
+alter table workflows add column if not exists parent_owner text;
+alter table workflows add column if not exists parent_workflow_id text;
+alter table workflows add column if not exists parent_version integer;
+alter table workflows add column if not exists saved_by text;
+alter table workflows add column if not exists saved_at timestamptz not null default now();
+alter table workflows add column if not exists note text;
 `;

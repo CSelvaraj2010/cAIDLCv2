@@ -171,6 +171,18 @@ test("start opens a session in the default space and starts the intent workflow"
   await assert.rejects(startIntent(deps, { text: "x", attachments: [{ name: "../etc/passwd", body: "" }] }), /attachment names/);
 });
 
+test("start runs on a saved workflow version the catalog holds, and refuses one it does not", async () => {
+  const { deps, calls } = fakeDeps();
+  const saved = { owner: "default" as const, workflowId: "aidlc-v2", version: 2 };
+  deps.catalog = { getWorkflow: async (pin) => (pin.owner === "default" && pin.version === 2 ? { ...pin } : undefined) };
+  await startIntent(deps, { text: "fix it", workflow: saved });
+  assert.deepEqual((calls.started[0] as { workflow: unknown }).workflow, saved);
+  const message = await refusal(startIntent(deps, { text: "fix it", workflow: { ...saved, version: 9 } }), 400);
+  assert.match(message, /version 9 is not in the catalog/);
+  await refusal(startIntent(deps, { text: "fix it", workflow: { owner: "someone", workflowId: "aidlc-v2", version: 1 } }), 400);
+  assert.equal(calls.started.length, 1);
+});
+
 test("start defaults the scope to bugfix and refuses empty text", async () => {
   const { deps, calls } = fakeDeps();
   await startIntent(deps, { text: "fix it" });

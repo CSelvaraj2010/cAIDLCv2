@@ -122,7 +122,16 @@ export async function sessionHeader(runId: string): Promise<SessionHeader | unde
 /** Stages in workflow order with their phase, and the phase chips for the pipeline bar. */
 export async function stagesOf(runId: string): Promise<{ stages: StageRow[]; phases: PhaseChip[] }> {
   const store = catalog()
-  const pin = await store.latestPin("SYSTEM", SYSTEM_WORKFLOW_ID)
+  // The run's own pinned version (a saved default version may move stages between phases), else the baseline.
+  const pinned = await pool().query<{ workflow_owner: string; workflow_id: string; workflow_version: number }>(
+    "select workflow_owner, workflow_id, workflow_version from executions where id = $1",
+    [runId],
+  )
+  const row = pinned.rows[0]
+  const pin =
+    row && (row.workflow_owner === "SYSTEM" || row.workflow_owner === "default")
+      ? { owner: row.workflow_owner as "SYSTEM" | "default", workflowId: row.workflow_id, version: Number(row.workflow_version) }
+      : await store.latestPin("SYSTEM", SYSTEM_WORKFLOW_ID)
   const composition = pin ? await store.getComposition(pin) : undefined
   const phaseOrder = new Map((composition?.phases ?? []).map((phase) => [phase.phaseId, phase.position]))
   const placement = new Map((composition?.placements ?? []).map((item) => [item.stageId, item]))

@@ -182,7 +182,7 @@ export async function loadComposer(params: Search): Promise<ComposerResult> {
         workflowId: workflow.workflowId,
         version: workflow.version,
         latest: workflow.latest,
-        commit: workflow.commit,
+        commit: workflow.owner === "SYSTEM" ? workflow.commit : `saved from ${workflow.parent.owner} version ${workflow.parent.version}`,
         scopeId,
         scopeIds: composition.scopeIds,
         view,

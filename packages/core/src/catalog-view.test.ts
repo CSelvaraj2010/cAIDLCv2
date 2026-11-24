@@ -1,6 +1,50 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { membershipLabel, openedBody, scopeMembership } from "./catalog.js";
+import { membershipLabel, normalizeDraft, openedBody, overlayBlocks, scopeMembership, workflowDraftSchema } from "./catalog.js";
+
+test("a default workflow sees its forks over SYSTEM blocks; the SYSTEM workflow sees SYSTEM only", () => {
+  const system = [
+    { type: "stage" as const, id: "code-generation", version: 3, sourcePath: "stages/code-generation.md" },
+    { type: "agent" as const, id: "developer", version: 1, sourcePath: "agents/developer.md" },
+  ];
+  const forks = [{ type: "stage" as const, id: "code-generation", version: 2, sourcePath: "stages/code-generation.md", basedOn: 3 }];
+  assert.deepEqual(
+    overlayBlocks("default", system, forks).map((head) => [head.id, head.owner, head.version, head.basedOn]),
+    [
+      ["developer", "SYSTEM", 1, null],
+      ["code-generation", "default", 2, 3],
+    ],
+  );
+  assert.deepEqual(overlayBlocks("SYSTEM", system, forks).map((head) => head.owner), ["SYSTEM", "SYSTEM"]);
+});
+
+test("a saved draft is renumbered within each phase and every scope gets a membership", () => {
+  const draft = workflowDraftSchema.parse({
+    parent: { owner: "SYSTEM", workflowId: "aidlc-v2", version: 1 },
+    phases: ["inception", "construction"],
+    placements: [
+      { stageId: "build-and-test", phaseId: "construction", position: 9, scopes: { bugfix: "EXECUTE" } },
+      { stageId: "code-generation", phaseId: "construction", position: 4, scopes: { bugfix: "EXECUTE", feature: "SKIP" } },
+      { stageId: "requirements", phaseId: "inception", position: 7, scopes: {} },
+    ],
+    scopeIds: ["bugfix", "feature"],
+  });
+  assert.equal(draft.workflowId, "aidlc-v2");
+  assert.deepEqual(normalizeDraft(draft).placements, [
+    { stageId: "requirements", phaseId: "inception", position: 0, scopes: { bugfix: "SKIP", feature: "SKIP" } },
+    { stageId: "code-generation", phaseId: "construction", position: 0, scopes: { bugfix: "EXECUTE", feature: "SKIP" } },
+    { stageId: "build-and-test", phaseId: "construction", position: 1, scopes: { bugfix: "EXECUTE", feature: "SKIP" } },
+  ]);
+  const refused = workflowDraftSchema.safeParse({
+    parent: { owner: "SYSTEM", workflowId: "aidlc-v2", version: 1 },
+    phases: ["construction", "construction"],
+    placements: [{ stageId: "x", phaseId: "construction", position: 0, scopes: {} }],
+    scopeIds: ["bugfix"],
+    ruleRefs: [{ layer: "org", ruleId: "r" }, { layer: "org", ruleId: "r" }],
+  });
+  assert.equal(refused.success, false);
+  assert.deepEqual(refused.error?.issues.map((issue) => issue.message).sort(), ["A phase appears twice", "Rule r is on the org layer twice"]);
+});
 
 test("EXECUTE and SKIP placements are not labeled Missing", () => {
   assert.equal(scopeMembership({ bugfix: "EXECUTE" }, "bugfix"), "EXECUTE");

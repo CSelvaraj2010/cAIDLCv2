@@ -280,13 +280,14 @@ export async function buildWorkspaceExport(runId: string, harness: Harness): Pro
 
   // Harness config: the pinned workflow's agents and rules, where this CLI reads them.
   const store = catalog()
-  const owner = (row?.workflow_owner ?? "SYSTEM") as "SYSTEM"
-  const heads = await store.listBlocks(owner)
+  // A run on a saved default version exports its forks over the SYSTEM blocks (ADR 0004).
+  const owner = row?.workflow_owner === "default" ? "default" : "SYSTEM"
+  const heads = await store.resolveBlocks(owner)
   let agents = 0
   let rules = 0
   for (const head of heads) {
     if (head.type !== "agent" && head.type !== "rule") continue
-    const body = await store.getBlock({ owner, type: head.type, id: head.id, version: head.version })
+    const body = await store.getBlock({ owner: head.owner, type: head.type, id: head.id, version: head.version })
     if (body === undefined) continue
     const dir = head.type === "agent" ? layout.agentsDir : layout.rulesDir
     files.push({ path: `${dir}/${slug(head.id)}.md`, data: body })
