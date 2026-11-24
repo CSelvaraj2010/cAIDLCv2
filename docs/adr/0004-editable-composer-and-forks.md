@@ -40,3 +40,14 @@ None.
 - A save pins each stage, scope, and rule to its fork head, else its `SYSTEM` head. A later fork edit does not change a saved version. Saving again picks the edit up.
 - Agents, sensors, templates, and knowledge resolve at run time through `resolveBlocks(owner)`. A `default` workflow sees forks over `SYSTEM` blocks. The `SYSTEM` workflow never sees forks.
 - A run names its version in `input.workflow`, else it walks the baseline the worker imported. `POST /intents` refuses a version the catalog does not hold. A restart walks the same version as the run it restarts. Choosing the version per space is slice 30.
+
+## Slice 29 addendum: the editable Composer
+
+- `/platform/workflows` opens on the edit base. Its version list links every `default` and `SYSTEM` version. Any other version opens read only, with a link to the edit base.
+- Phase lanes run left to right. A stage card drags between lanes or within one. Move buttons do the same from the keyboard. The palette lists stages not on the workflow, searchable, and adds one to its declared phase with EXECUTE in the scopes its front matter lists.
+- Each card shows its membership in the chosen scope, toggled in place. The scope map sets EXECUTE or SKIP for every stage and scope. A card in no scope reads "No scope — never runs". A card whose fork moved on since the viewed version shows the version a save will pin.
+- Rule refs are added by layer and rule from the library, and removed from their chips.
+- Insights (`@caidlc/core/composer-insights`) read each stage's `produces`, `optional_produces`, `consumes`, and `requires_stage`. They report a placement in no scope, an artifact no placed stage produces or consumes, a required input no placed stage produces, a stage placed before one it depends on, and a dependency cycle. They update as the admin edits, and they never block a save.
+- Unsaved edits are kept in session storage, keyed to the version they start from, until saved or discarded. A save that is refused because a newer version exists offers to reload it.
+- The library lists blocks as the `default` workflow resolves them, with a lock badge on `SYSTEM` blocks and a fork badge on forks. A `SYSTEM` block offers "Fork to edit". A fork's head edits in place, and each save names the version it started from. "Revert to SYSTEM" writes the `SYSTEM` body as a new fork version. The panel notes when `SYSTEM` has moved past the version a fork came from.
+- Every write is a server action that checks for a platform admin.

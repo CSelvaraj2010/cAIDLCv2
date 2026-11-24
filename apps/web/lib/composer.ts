@@ -6,58 +6,92 @@ import {
   blockTypes,
   catalogOwnerSchema,
   openedBody,
-  scopeMembership,
-  type BlockListing,
+  stageDependencies,
   type BlockType,
   type CatalogOwner,
+  type ResolvedBlock,
+  type StageDependencies,
+  type WorkflowPin,
+  type WorkflowVersion,
 } from "@caidlc/core"
 import { catalog, publicDatabaseError } from "@/lib/catalog"
 
 export type ComposerView = "composition" | "library"
 
-export type PlacementRow = {
+/** One placement as the editor holds it. Block owner and version are what the viewed version pinned. */
+export type EditorPlacement = {
   stageId: string
+  phaseId: string
   position: number
-  membership: "EXECUTE" | "SKIP" | "missing"
+  scopes: Record<string, "EXECUTE" | "SKIP">
   blockOwner: CatalogOwner
   blockVersion: number
 }
 
-export type PhaseBoard = {
-  phaseId: string
-  position: number
-  placements: PlacementRow[]
+/** A stage block as a save would resolve it: its fork head, else its SYSTEM head. */
+export type EditorStage = {
+  id: string
+  name: string
+  declaredPhase: string | null
+  /** The scopes the stage's front matter lists: a new placement starts as EXECUTE in these. */
+  declaredScopes: string[]
+  owner: CatalogOwner
+  version: number
+  deps: StageDependencies
+}
+
+export type VersionOption = {
+  owner: CatalogOwner
+  version: number
+  latest: boolean
+  label: string
+  detail: string
+}
+
+export type EditorDraft = {
+  phases: string[]
+  placements: EditorPlacement[]
+  scopeIds: string[]
+  ruleRefs: { layer: string; ruleId: string }[]
+}
+
+export type BlockPanelModel = {
+  owner: CatalogOwner
+  type: BlockType
+  id: string
+  version: number
+  sourcePath: string
+  text: string
+  /** This is the fork's head: it can be edited and reverted. */
+  editableFork: boolean
+  /** A SYSTEM block with no fork yet: it can be forked. */
+  forkable: boolean
+  /** For a fork, the SYSTEM version it was forked or reverted from, and the latest SYSTEM version. */
+  basedOn: number | null
+  systemVersion: number | null
+  /** The fork's head version, when the open block is a SYSTEM block that is already forked. */
+  forkVersion: number | null
 }
 
 export type ComposerModel = {
   workflowId: string
-  version: number
-  latest: boolean
-  commit: string
+  viewing: VersionOption
+  /** The version a save must start from. */
+  base: WorkflowPin
+  /** The viewed version is the edit base, so the editor is live. */
+  editable: boolean
+  versions: VersionOption[]
+  draft: EditorDraft
+  stages: EditorStage[]
+  artifacts: string[]
+  rules: string[]
   scopeId: string
-  scopeIds: string[]
   view: ComposerView
-  ruleRefs: { layer: string; ruleId: string }[]
-  phases: PhaseBoard[]
-  executeCount: number
-  skipCount: number
   blockType: BlockType
   counts: { type: BlockType; count: number }[]
-  listings: BlockListing[]
-  selection: {
-    owner: CatalogOwner
-    type: BlockType
-    id: string
-    version: number
-  } | null
-  body: {
-    owner: CatalogOwner
-    type: BlockType
-    id: string
-    version: number
-    sourcePath: string
-    text: string
-  } | null
+  listings: ResolvedBlock[]
+  selection: { owner: CatalogOwner; type: BlockType; id: string; version: number } | null
+  body: BlockPanelModel | null
   bodyMissing: boolean
 }
 
@@ -73,91 +107,132 @@ function one(value: string | string[] | undefined): string | undefined {
 }
 
 function positiveInteger(value: string | undefined): number | undefined {
-  if (value === undefined || !/^[1-9]\d*$/.test(value)) {
-    return undefined
-  }
+  if (value === undefined || !/^[1-9]\d*$/.test(value)) return undefined
   return Number(value)
+}
+
+function frontmatterValue(body: string, key: string): string | null {
+  const match = new RegExp(`^${key}:\\s*(.+)$`, "m").exec(body.split(/\r?\n---/)[0] ?? "")
+  return match?.[1]?.trim() ?? null
+}
+
+function frontmatterList(body: string, key: string): string[] {
+  const head = body.startsWith("---") ? (body.split(/\r?\n---/)[0] ?? "") : ""
+  const lines = head.split(/\r?\n/)
+  const start = lines.findIndex((line) => line.startsWith(`${key}:`))
+  if (start < 0) return []
+  const items: string[] = []
+  for (const line of lines.slice(start + 1)) {
+    const item = /^\s+-\s+([A-Za-z0-9._-]+)\s*$/.exec(line)
+    if (!item?.[1]) break
+    items.push(item[1])
+  }
+  return items
+}
+
+function versionOption(version: WorkflowVersion): VersionOption {
+  if (version.owner === "SYSTEM") {
+    return {
+      owner: "SYSTEM",
+      version: version.version,
+      latest: version.latest,
+      label: `SYSTEM v${version.version}`,
+      detail: `Imported baseline, commit ${version.commit.slice(0, 12)}`,
+    }
+  }
+  const when = version.savedAt ? new Date(version.savedAt).toISOString().slice(0, 16).replace("T", " ") : ""
+  return {
+    owner: "default",
+    version: version.version,
+    latest: version.latest,
+    label: `default v${version.version}`,
+    detail:
+      [
+        `Saved from ${version.parent.owner} v${version.parent.version}`,
+        version.savedBy ? `by ${version.savedBy}` : null,
+        when ? `on ${when} UTC` : null,
+      ]
+        .filter(Boolean)
+        .join(" ") + (version.note ? `: ${version.note}` : ""),
+  }
 }
 
 export async function loadComposer(params: Search): Promise<ComposerResult> {
   try {
     const store = catalog()
-    const pin = await store.latestPin("SYSTEM", SYSTEM_WORKFLOW_ID)
-    if (!pin) {
-      return {
-        status: "empty",
-        title: "No pinned workflow",
-        description: "SYSTEM aidlc-v2 is not in the catalog.",
-      }
+    const workflowId = SYSTEM_WORKFLOW_ID
+    const base = await store.editBase(workflowId)
+    if (!base) {
+      return { status: "empty", title: "No pinned workflow", description: "SYSTEM aidlc-v2 is not in the catalog." }
     }
-    const workflow = await store.getWorkflow(pin)
+    const versions = [...(await store.listWorkflows("default", workflowId)), ...(await store.listWorkflows("SYSTEM", workflowId))]
+    const options = versions.map(versionOption)
+    // ?at=default:2 or ?at=SYSTEM:1 views another version; editing always starts from the base.
+    const at = /^(SYSTEM|default):([1-9]\d*)$/.exec(one(params.at) ?? "")
+    const wanted = at ? options.find((option) => option.owner === at[1] && option.version === Number(at[2])) : undefined
+    const viewing = wanted ?? options.find((option) => option.owner === base.owner && option.version === base.version)
+    if (!viewing) {
+      return { status: "empty", title: "No pinned workflow", description: "The latest workflow version has no header." }
+    }
+    const pin: WorkflowPin = { owner: viewing.owner, workflowId, version: viewing.version }
     const composition = await store.getComposition(pin)
-    if (!workflow || !composition) {
-      return {
-        status: "empty",
-        title: "No pinned workflow",
-        description: "SYSTEM aidlc-v2 has a version marker and no composition.",
-      }
+    if (!composition) {
+      return { status: "empty", title: "No composition", description: `${viewing.label} has a version marker and no composition.` }
     }
-    const listings = await store.listBlocks("SYSTEM")
-    const scopeId = composition.scopeIds.includes(one(params.scope) ?? "")
-      ? (one(params.scope) as string)
+    const resolved = await store.resolveBlocks("default")
+    const stages: EditorStage[] = []
+    for (const head of resolved.filter((block) => block.type === "stage")) {
+      const text = (await store.getBlock({ owner: head.owner, type: "stage", id: head.id, version: head.version })) ?? ""
+      stages.push({
+        id: head.id,
+        name: frontmatterValue(text, "name") ?? head.id,
+        declaredPhase: frontmatterValue(text, "phase"),
+        declaredScopes: frontmatterList(text, "scopes"),
+        owner: head.owner,
+        version: head.version,
+        deps: stageDependencies(text),
+      })
+    }
+    const scopeParam = one(params.scope) ?? ""
+    const scopeId = composition.scopeIds.includes(scopeParam)
+      ? scopeParam
       : composition.scopeIds.includes("bugfix")
         ? "bugfix"
-        : composition.scopeIds[0]
-    if (!scopeId) {
-      return {
-        status: "empty",
-        title: "No scopes",
-        description: "This workflow version has no scope refs.",
-      }
-    }
+        : (composition.scopeIds[0] ?? "")
     const view: ComposerView = one(params.view) === "library" ? "library" : "composition"
-    const typeParam = one(params.type)
-    const requestedType = blockTypeSchema.safeParse(typeParam ?? "stage")
+    const requestedType = blockTypeSchema.safeParse(one(params.type) ?? "stage")
     const blockType: BlockType = requestedType.success ? requestedType.data : "stage"
-    const phases = composition.phases
-      .slice()
-      .sort((left, right) => left.position - right.position)
-      .map((phase) => {
-        const placements = composition.placements
-          .filter((placement) => placement.phaseId === phase.phaseId)
-          .slice()
-          .sort((left, right) => left.position - right.position)
-          .map((placement) => {
-            const owner = catalogOwnerSchema.safeParse(placement.blockOwner)
-            return {
-              stageId: placement.stageId,
-              position: placement.position,
-              membership: scopeMembership(placement.scopes, scopeId),
-              blockOwner: owner.success ? owner.data : "SYSTEM",
-              blockVersion: placement.blockVersion ?? 1,
-            } satisfies PlacementRow
-          })
-        return { phaseId: phase.phaseId, position: phase.position, placements }
-      })
-    const rows = phases.flatMap((phase) => phase.placements)
-    const counts = blockTypes.map((type) => ({
-      type,
-      count: listings.filter((block) => block.type === type).length,
-    }))
+    const phases = composition.phases.slice().sort((left, right) => left.position - right.position).map((phase) => phase.phaseId)
+    const placements: EditorPlacement[] = composition.placements.map((placement) => {
+      const owner = catalogOwnerSchema.safeParse(placement.blockOwner)
+      const scopes: Record<string, "EXECUTE" | "SKIP"> = {}
+      for (const scope of composition.scopeIds) scopes[scope] = placement.scopes[scope] === "EXECUTE" ? "EXECUTE" : "SKIP"
+      return {
+        stageId: placement.stageId,
+        phaseId: placement.phaseId,
+        position: placement.position,
+        scopes,
+        blockOwner: owner.success ? owner.data : "SYSTEM",
+        blockVersion: placement.blockVersion ?? 1,
+      }
+    })
+
+    // The block panel: any owner and version by query, defaulting to the head the editor would resolve.
     const requestedId = one(params.id)
-    const requestedVersion = positiveInteger(one(params.version))
-    const ownerParam = one(params.owner)
-    const requestedOwner = catalogOwnerSchema.safeParse(ownerParam ?? "SYSTEM")
-    let body: ComposerModel["body"] = null
+    const ownerParse = catalogOwnerSchema.safeParse(one(params.owner) ?? "")
+    let body: BlockPanelModel | null = null
     let bodyMissing = false
     let selection: ComposerModel["selection"] = null
-    if (requestedId && requestedId.length > 0) {
-      if (!requestedType.success || !requestedOwner.success) {
-        bodyMissing = true
-      }
-    }
-    if (requestedId && requestedId.length > 0 && requestedType.success && requestedOwner.success) {
-      const head = listings.find((block) => block.type === blockType && block.id === requestedId)
-      const version = requestedVersion ?? head?.version
-      const owner = requestedOwner.data
-      if (version === undefined) {
+    if (requestedId) {
+      const resolvedHead = resolved.find((block) => block.type === blockType && block.id === requestedId)
+      const forks = await store.listBlocks("default")
+      const systems = await store.listBlocks("SYSTEM")
+      const forkHead = forks.find((block) => block.type === blockType && block.id === requestedId)
+      const systemHead = systems.find((block) => block.type === blockType && block.id === requestedId)
+      const owner: CatalogOwner = ownerParse.success ? ownerParse.data : (resolvedHead?.owner ?? "SYSTEM")
+      const head = owner === "default" ? forkHead : systemHead
+      const version = positiveInteger(one(params.version)) ?? head?.version
+      if (!requestedType.success || version === undefined) {
         bodyMissing = true
       } else {
         selection = { owner, type: blockType, id: requestedId, version }
@@ -165,6 +240,7 @@ export async function loadComposer(params: Search): Promise<ComposerResult> {
         if (text === undefined) {
           bodyMissing = true
         } else {
+          const forkListing = resolved.find((block) => block.owner === "default" && block.type === blockType && block.id === requestedId)
           body = {
             owner,
             type: blockType,
@@ -172,6 +248,11 @@ export async function loadComposer(params: Search): Promise<ComposerResult> {
             version,
             sourcePath: head?.sourcePath ?? "catalog",
             text,
+            editableFork: owner === "default" && forkHead?.version === version,
+            forkable: owner === "SYSTEM" && !forkHead && systemHead !== undefined,
+            basedOn: owner === "default" ? (forkListing?.basedOn ?? null) : null,
+            systemVersion: systemHead?.version ?? null,
+            forkVersion: owner === "SYSTEM" ? (forkHead?.version ?? null) : null,
           }
         }
       }
@@ -179,20 +260,25 @@ export async function loadComposer(params: Search): Promise<ComposerResult> {
     return {
       status: "ready",
       model: {
-        workflowId: workflow.workflowId,
-        version: workflow.version,
-        latest: workflow.latest,
-        commit: workflow.owner === "SYSTEM" ? workflow.commit : `saved from ${workflow.parent.owner} version ${workflow.parent.version}`,
+        workflowId,
+        viewing,
+        base,
+        editable: viewing.owner === base.owner && viewing.version === base.version,
+        versions: options,
+        draft: {
+          phases,
+          placements,
+          scopeIds: composition.scopeIds,
+          ruleRefs: composition.ruleRefs.map((rule) => ({ layer: rule.layer, ruleId: rule.ruleId })),
+        },
+        stages,
+        artifacts: resolved.filter((block) => block.type === "artifact").map((block) => block.id),
+        rules: resolved.filter((block) => block.type === "rule").map((block) => block.id),
         scopeId,
-        scopeIds: composition.scopeIds,
         view,
-        ruleRefs: composition.ruleRefs.map((rule) => ({ layer: rule.layer, ruleId: rule.ruleId })),
-        phases,
-        executeCount: rows.filter((row) => row.membership === "EXECUTE").length,
-        skipCount: rows.filter((row) => row.membership === "SKIP").length,
         blockType,
-        counts,
-        listings: listings.filter((block) => block.type === blockType),
+        counts: blockTypes.map((type) => ({ type, count: resolved.filter((block) => block.type === type).length })),
+        listings: resolved.filter((block) => block.type === blockType),
         selection,
         body,
         bodyMissing,
