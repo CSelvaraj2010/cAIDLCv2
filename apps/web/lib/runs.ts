@@ -1,24 +1,38 @@
 import "server-only"
 
 import { SYSTEM_WORKFLOW_ID, type Person, type Role } from "@caidlc/core"
-import { PostgresSpace } from "@caidlc/space"
+import { PostgresSpace, PostgresTenants } from "@caidlc/space"
 import { authMode, membership } from "@/lib/auth"
 import { catalog } from "@/lib/catalog"
 import { pool } from "@/lib/db"
 
-export type SpaceSummary = { id: string; name: string; role: Role }
+export type SpaceSummary = { id: string; name: string; role: Role; tenantId: string; tenantName: string }
 
-/** The spaces the viewer can open. The local operator and platform admins see every space as Owner. */
+/**
+ * The spaces the viewer can open (ADR 0010). The local operator and install operators see every space as Owner,
+ * a tenant admin every space of their tenants as Owner, and a member the spaces they belong to.
+ */
 export async function spacesFor(person: Person): Promise<SpaceSummary[]> {
   const spaces = new PostgresSpace(pool())
   await spaces.migrate()
   await spaces.ensureDefault()
-  const all = await pool().query<{ id: string; name: string }>("select id, name from spaces order by name")
-  if (authMode() === "off" || person.platformAdmin) {
-    return all.rows.map((row) => ({ id: row.id, name: row.name, role: "Owner" as const }))
-  }
+  const all = await pool().query<{ id: string; name: string; tenant_id: string; tenant_name: string }>(
+    `select s.id, s.name, s.tenant_id, t.name as tenant_name from spaces s join tenants t on t.id = s.tenant_id
+     order by t.slug = 'default' desc, t.name, s.name`,
+  )
+  const summary = (row: (typeof all.rows)[number], role: Role): SpaceSummary => ({
+    id: row.id,
+    name: row.name,
+    role,
+    tenantId: row.tenant_id,
+    tenantName: row.tenant_name,
+  })
+  if (authMode() === "off" || person.platformAdmin) return all.rows.map((row) => summary(row, "Owner"))
+  const administered = new Set(await new PostgresTenants(pool()).administeredBy(person.email))
   const mine = new Map((await (await membership()).spacesOf(person.id)).map((item) => [item.spaceId, item.role]))
-  return all.rows.filter((row) => mine.has(row.id)).map((row) => ({ id: row.id, name: row.name, role: mine.get(row.id) as Role }))
+  return all.rows
+    .filter((row) => administered.has(row.tenant_id) || mine.has(row.id))
+    .map((row) => summary(row, administered.has(row.tenant_id) ? "Owner" : (mine.get(row.id) as Role)))
 }
 
 /** The space a page shows: the requested one when the viewer can open it, else their first. */

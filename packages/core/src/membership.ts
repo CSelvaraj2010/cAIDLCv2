@@ -84,9 +84,9 @@ export interface MembershipStore {
   /** Spaces the person is an active member of. */
   spacesOf(personId: string): Promise<{ spaceId: string; role: Role }[]>;
   remove(spaceId: string, email: string): Promise<void>;
-  /** Everyone who has signed in, with their spaces, for Platform settings > Users (slice 31). */
-  people(): Promise<PersonOverview[]>;
-  /** Grants or removes platform admin. The platform keeps at least one. */
+  /** Everyone who has signed in, with their spaces; with a tenant, only its people and spaces (ADR 0010). */
+  people(tenantId?: string): Promise<PersonOverview[]>;
+  /** Grants or removes the install-wide operator flag (people.platform_admin). The install keeps at least one. */
   setPlatformAdmin(personId: string, on: boolean): Promise<Person>;
 }
 

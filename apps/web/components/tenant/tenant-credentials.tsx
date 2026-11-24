@@ -1,24 +1,24 @@
 import { credentialInfo, platformEnv, platformCredential, type CredentialKind, type CredentialListing } from "@caidlc/core"
 import { Button } from "@workspace/ui/components/button"
-import { removePlatformCredentialAction, setPlatformCredentialAction } from "@/app/(shell)/platform/settings/actions"
+import { removeTenantCredentialAction, setTenantCredentialAction } from "@/app/(shell)/tenant/settings/actions"
 import { ActionForm } from "@/components/settings/action-form"
 import { loadEnvFile } from "@/lib/db"
 import { credentialStore } from "@/lib/settings"
 
 /**
- * Platform-level keys (slice 31). Every space's runs use them after the starting member's own key and the
- * space's key. A stored key wins over the worker's environment. Values are encrypted and never shown again.
+ * Tenant keys (slice 31, ADR 0010). The tenant's runs use them after the starting member's own key and the
+ * space's key; the install's environment comes last. Values are encrypted and never shown again.
  */
-export async function PlatformCredentials(props: { kinds: readonly CredentialKind[]; path: string }) {
+export async function TenantCredentials(props: { tenantId: string; kinds: readonly CredentialKind[]; path: string }) {
   const store = await credentialStore()
   if (!store) {
     return (
       <p className="rounded-md border border-dashed p-3 text-xs text-muted-foreground">
-        Keys cannot be stored until the platform sets CAIDLC_SECRET_KEY. Runs use the worker&apos;s environment.
+        Keys cannot be stored until the install sets CAIDLC_SECRET_KEY. Runs use the install&apos;s environment.
       </p>
     )
   }
-  const listed = await store.listPlatform()
+  const listed = await store.listTenant(props.tenantId)
   loadEnvFile()
   return (
     <ul className="space-y-3">
@@ -48,7 +48,7 @@ export async function PlatformCredentials(props: { kinds: readonly CredentialKin
                 <span className="text-muted-foreground">Not set</span>
               )}
               {stored ? (
-                <ActionForm action={removePlatformCredentialAction.bind(null, props.path)} className="ml-auto">
+                <ActionForm action={removeTenantCredentialAction.bind(null, props.tenantId, props.path)} className="ml-auto">
                   <input type="hidden" name="kind" value={kind} />
                   <Button type="submit" variant="ghost" size="sm">
                     Remove
@@ -57,12 +57,12 @@ export async function PlatformCredentials(props: { kinds: readonly CredentialKin
               ) : null}
             </div>
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="w-24 font-medium">Environment</span>
+              <span className="w-24 font-medium">Install</span>
               <span className={fromEnv ? "" : "text-muted-foreground"}>
-                {fromEnv ? "Set" : "Not set"} (<code>{platformEnv[kind]}</code>){stored && fromEnv ? ", unused while a key is stored" : ""}
+                {fromEnv ? "Set by the operator" : "Not set"} (<code>{platformEnv[kind]}</code>){stored && fromEnv ? ", unused while a tenant key is stored" : ""}
               </span>
             </div>
-            <ActionForm action={setPlatformCredentialAction.bind(null, props.path)} className="flex flex-wrap items-center gap-2">
+            <ActionForm action={setTenantCredentialAction.bind(null, props.tenantId, props.path)} className="flex flex-wrap items-center gap-2">
               <input type="hidden" name="kind" value={kind} />
               {fields.map((field) => (
                 <input
@@ -79,7 +79,7 @@ export async function PlatformCredentials(props: { kinds: readonly CredentialKin
                 type="password"
                 autoComplete="off"
                 placeholder={stored ? "Replace key" : "Paste key"}
-                aria-label={`${credentialInfo[kind].label}, platform`}
+                aria-label={`${credentialInfo[kind].label}, tenant`}
                 className="h-8 min-w-48 flex-1 rounded-md border bg-background px-2 font-mono text-xs"
               />
               <Button type="submit" size="sm" variant="outline">

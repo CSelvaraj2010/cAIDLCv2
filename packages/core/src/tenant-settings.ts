@@ -2,8 +2,8 @@ import { z } from "zod";
 import { cliIdSchema, cliIds, modelIdPattern, type CliId } from "./space.js";
 
 /**
- * Platform settings (slice 31): what every space may use. A platform admin edits them; a space's own
- * settings choose within them. Credentials at platform level live in the credential store, not here.
+ * Tenant settings (slice 31, per tenant since ADR 0010): what the tenant's spaces may use. A tenant admin edits
+ * them; a space's own settings choose within them. Tenant keys live in the credential store, not here.
  */
 
 /** The image every stage ran before toolchains existed. It holds the three CLIs, git, tsc and eslint. */
@@ -42,7 +42,7 @@ export const agentPolicySchema = z
 
 export type AgentPolicy = z.infer<typeof agentPolicySchema>;
 
-export const platformSettingsSchema = z
+export const tenantSettingsSchema = z
   .object({
     agents: agentPolicySchema,
     /** Toolchains besides the standard one. */
@@ -59,19 +59,19 @@ export const platformSettingsSchema = z
     }
   });
 
-export type PlatformSettings = z.infer<typeof platformSettingsSchema>;
+export type TenantSettings = z.infer<typeof tenantSettingsSchema>;
 
 /** Kiro stays out (docs/features.md), so the CLIs a fresh platform offers are the three a stage can run. */
-export const defaultPlatformSettings: PlatformSettings = {
+export const defaultTenantSettings: TenantSettings = {
   agents: { clis: cliIds.filter((cli) => cli !== "kiro"), models: [] },
   toolchains: [],
   defaultToolchain: STANDARD_TOOLCHAIN_ID,
 };
 
 /** A stored value; anything missing or malformed is the default. */
-export function parsePlatformSettings(value: unknown): PlatformSettings {
-  const parsed = platformSettingsSchema.safeParse(value);
-  return parsed.success ? parsed.data : defaultPlatformSettings;
+export function parseTenantSettings(value: unknown): TenantSettings {
+  const parsed = tenantSettingsSchema.safeParse(value);
+  return parsed.success ? parsed.data : defaultTenantSettings;
 }
 
 /** Why a space's CLI and model are not offered, or null when they are. */
@@ -84,7 +84,7 @@ export function agentPolicyProblem(policy: AgentPolicy, choice: { cli: CliId; mo
 }
 
 /** The toolchains a space can pick, the standard one first. */
-export function toolchainsOf(settings: PlatformSettings, standardImage: string): ToolchainImage[] {
+export function toolchainsOf(settings: TenantSettings, standardImage: string): ToolchainImage[] {
   return [
     { id: STANDARD_TOOLCHAIN_ID, name: "Standard", image: standardImage, description: "Node 22 with the claude, codex and opencode CLIs, git, tsc and eslint." },
     ...settings.toolchains,
@@ -92,13 +92,15 @@ export function toolchainsOf(settings: PlatformSettings, standardImage: string):
 }
 
 /** The toolchain a space runs: its own pick if the platform still publishes it, else the platform default. */
-export function chooseToolchain(settings: PlatformSettings, standardImage: string, picked: string | null): ToolchainImage {
+export function chooseToolchain(settings: TenantSettings, standardImage: string, picked: string | null): ToolchainImage {
   const all = toolchainsOf(settings, standardImage);
   return all.find((toolchain) => toolchain.id === picked) ?? all.find((toolchain) => toolchain.id === settings.defaultToolchain) ?? (all[0] as ToolchainImage);
 }
 
-export interface PlatformStore {
+export interface TenantSettingsStore {
   migrate(): Promise<void>;
-  get(): Promise<PlatformSettings>;
-  save(settings: PlatformSettings, by: string): Promise<PlatformSettings>;
+  get(tenantId: string): Promise<TenantSettings>;
+  /** The settings of the tenant a space belongs to. */
+  forSpace(spaceId: string): Promise<TenantSettings>;
+  save(tenantId: string, settings: TenantSettings, by: string): Promise<TenantSettings>;
 }

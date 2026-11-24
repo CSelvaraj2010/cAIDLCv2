@@ -33,6 +33,8 @@ const titles: Record<string, string> = {
 /** Platform pages whose segment means something else under a space. */
 const platformTitles: Record<string, string> = {
   settings: "Platform settings",
+  tenants: "Tenants",
+  spaces: "Spaces",
   users: "Users",
   agents: "Agents",
   environments: "Environments",
@@ -41,20 +43,21 @@ const platformTitles: Record<string, string> = {
 /** sidebar-07's inset header: the collapse toggle, then where you are, tenant or platform. */
 type Crumb = { label: string; href: string }
 
-/** Space pages crumb under the space name, platform pages under Platform; an intent sits under Work. */
-function crumbsFor(pathname: string): { scope: "space" | "platform" | "overview"; crumbs: Crumb[] } {
+/** Space pages crumb under the space name, tenant pages under Tenant, install pages under Operator; an intent sits under Work. */
+function crumbsFor(pathname: string): { scope: "space" | "tenant" | "platform" | "overview"; crumbs: Crumb[] } {
   const parts = pathname.split("/").filter(Boolean)
   if (parts.length === 0) return { scope: "overview", crumbs: [] }
   if (parts[0] === "intents") {
     return { scope: "space", crumbs: [{ label: "Work", href: "/work" }, { label: parts[1] === "new" ? "New intent" : "Intent", href: pathname }] }
   }
   const platform = parts[0] === "platform"
-  const rest = platform ? parts.slice(1) : parts
-  const base = platform ? ["platform"] : []
+  const tenant = parts[0] === "tenant"
+  const rest = platform || tenant ? parts.slice(1) : parts
+  const base = platform ? ["platform"] : tenant ? ["tenant"] : []
   return {
-    scope: platform ? "platform" : "space",
+    scope: platform ? "platform" : tenant ? "tenant" : "space",
     crumbs: rest.map((part, index) => ({
-      label: (platform ? platformTitles[part] : undefined) ?? titles[part] ?? part,
+      label: (platform || tenant ? (tenant && part === "settings" ? "Tenant settings" : platformTitles[part]) : undefined) ?? titles[part] ?? part,
       href: `/${[...base, ...rest.slice(0, index + 1)].join("/")}`,
     })),
   }
@@ -63,7 +66,7 @@ function crumbsFor(pathname: string): { scope: "space" | "platform" | "overview"
 /** sidebar-07's inset header: the collapse toggle, then where you are, tenant or platform. */
 export function ShellHeader({ spaceName }: { spaceName: string | undefined }) {
   const { scope, crumbs } = crumbsFor(usePathname())
-  const root = scope === "platform" ? "Platform" : scope === "overview" ? "Overview" : (spaceName ?? "Space")
+  const root = scope === "platform" ? "Operator" : scope === "tenant" ? "Tenant" : scope === "overview" ? "Overview" : (spaceName ?? "Space")
   return (
     <header className="flex h-12 shrink-0 items-center gap-2 border-b px-4">
       <SidebarTrigger className="-ml-1" />
@@ -74,7 +77,7 @@ export function ShellHeader({ spaceName }: { spaceName: string | undefined }) {
             {crumbs.length === 0 ? (
               <BreadcrumbPage>{root}</BreadcrumbPage>
             ) : (
-              <span className={scope === "platform" ? "font-medium text-brand" : "text-muted-foreground"}>{root}</span>
+              <span className={scope === "platform" || scope === "tenant" ? "font-medium text-brand" : "text-muted-foreground"}>{root}</span>
             )}
           </BreadcrumbItem>
           {crumbs.map((crumb, index) => (

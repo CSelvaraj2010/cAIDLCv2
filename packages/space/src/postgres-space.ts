@@ -17,7 +17,7 @@ import {
 } from "@caidlc/core";
 import { spaceSchemaSql } from "./schema.js";
 import { deploymentEnvironmentsSchema, type DeploymentEnvironment } from "@caidlc/core";
-import { parseSpaceWorkflow, spaceWorkflowSchema, type SpaceWorkflow } from "@caidlc/core";
+import { DEFAULT_TENANT_SLUG, parseSpaceWorkflow, spaceWorkflowSchema, type SpaceWorkflow } from "@caidlc/core";
 
 const DEFAULT_SPACE_NAME = "default";
 
@@ -48,6 +48,27 @@ export class PostgresSpace implements SpaceStore {
     await this.pool.query(`alter table spaces add column if not exists automation jsonb`);
     // Slice 24: the host a repository lives on (ADR 0003). Bindings made before it are local.
     await this.pool.query(`alter table space_repositories add column if not exists host text not null default 'local'`);
+    // ADR 0010: every space belongs to a tenant; names are unique within one. The default tenant takes the rest.
+    await this.pool.query(
+      `create table if not exists tenants (
+         id uuid primary key,
+         slug text not null unique,
+         name text not null,
+         workos_org_id text unique,
+         created_at timestamptz not null default now()
+       )`,
+    );
+    await this.pool.query(`insert into tenants (id, slug, name) values ($1, $2, 'Default') on conflict (slug) do nothing`, [
+      randomUUID(),
+      DEFAULT_TENANT_SLUG,
+    ]);
+    await this.pool.query(`
+      alter table spaces add column if not exists tenant_id uuid references tenants (id);
+      update spaces set tenant_id = (select id from tenants where slug = '${DEFAULT_TENANT_SLUG}') where tenant_id is null;
+      alter table spaces alter column tenant_id set not null;
+      alter table spaces drop constraint if exists spaces_name_key;
+      create unique index if not exists spaces_tenant_name on spaces (tenant_id, name);
+    `);
     // Slice 30: the workflow version the space's new intents walk (ADR 0004). Null is the baseline.
     await this.pool.query(`alter table spaces add column if not exists workflow jsonb`);
     // Slice 31: the published toolchain image the space's stages run in. Null is the platform's default.
@@ -105,9 +126,9 @@ export class PostgresSpace implements SpaceStore {
     const id = randomUUID();
     try {
       await this.pool.query(
-        `insert into spaces (id, name, cli, model, park_release_seconds, parallelism, pr_strategy)
-         values ($1, $2, $3, $4, $5, $6, $7)`,
-        [id, parsed.name, settings.cli, settings.model, settings.parkReleaseSeconds, settings.parallelism, settings.prStrategy],
+        `insert into spaces (id, name, cli, model, park_release_seconds, parallelism, pr_strategy, tenant_id)
+         values ($1, $2, $3, $4, $5, $6, $7, coalesce($8::uuid, (select id from tenants where slug = '${DEFAULT_TENANT_SLUG}')))`,
+        [id, parsed.name, settings.cli, settings.model, settings.parkReleaseSeconds, settings.parallelism, settings.prStrategy, parsed.tenantId ?? null],
       );
     } catch (error) {
       if (isUniqueViolation(error)) {
@@ -204,7 +225,7 @@ export class PostgresSpace implements SpaceStore {
   /**
    * Every space with what it binds and runs, for Platform settings (slice 31): never a credential.
    */
-  async overview(): Promise<
+  async overview(tenantId?: string): Promise<
     {
       id: string
       name: string
@@ -231,7 +252,9 @@ export class PostgresSpace implements SpaceStore {
        from spaces s
        left join space_repositories r on r.space_id = s.id
        left join space_trackers t on t.space_id = s.id
+       where $1::uuid is null or s.tenant_id = $1::uuid
        order by s.name`,
+      [tenantId ?? null],
     );
     return result.rows.map((row) => ({
       id: row.id,
@@ -271,9 +294,9 @@ export class PostgresSpace implements SpaceStore {
   async ensureDefault(): Promise<Space> {
     const settings = runtimeSettingsSchema.parse(defaultRuntimeSettings);
     await this.pool.query(
-      `insert into spaces (id, name, cli, model, park_release_seconds, parallelism, pr_strategy)
-       values ($1, $2, $3, $4, $5, $6, $7)
-       on conflict (name) do nothing`,
+      `insert into spaces (id, name, cli, model, park_release_seconds, parallelism, pr_strategy, tenant_id)
+       values ($1, $2, $3, $4, $5, $6, $7, (select id from tenants where slug = '${DEFAULT_TENANT_SLUG}'))
+       on conflict (tenant_id, name) do nothing`,
       [
         randomUUID(),
         DEFAULT_SPACE_NAME,
@@ -285,7 +308,7 @@ export class PostgresSpace implements SpaceStore {
       ],
     );
     const result = await this.pool.query<SpaceRow>(
-      `select ${SPACE_COLUMNS} from spaces where name = $1`,
+      `select ${SPACE_COLUMNS} from spaces where name = $1 and tenant_id = (select id from tenants where slug = '${DEFAULT_TENANT_SLUG}')`,
       [DEFAULT_SPACE_NAME],
     );
     const row = result.rows[0];

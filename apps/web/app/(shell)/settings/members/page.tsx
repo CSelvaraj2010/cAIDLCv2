@@ -52,7 +52,7 @@ export default async function MembersPage() {
     >
       <p className="text-xs text-muted-foreground">
         You: {person.email} · {own}
-        {person.platformAdmin ? " · platform admin" : ""}
+        {person.platformAdmin ? " · operator" : ""}
       </p>
       <Table>
         <TableHeader>

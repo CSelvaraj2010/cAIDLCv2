@@ -1,16 +1,16 @@
-import { PlatformCredentials } from "@/components/platform/platform-credentials"
-import { PlatformFrame } from "@/components/platform/platform-frame"
-import { requirePlatformAdmin } from "@/lib/platform"
+import { TenantCredentials } from "@/components/tenant/tenant-credentials"
+import { TenantFrame } from "@/components/tenant/tenant-frame"
+import { requireTenantAdmin } from "@/lib/tenant"
 import { spaceStore } from "@/lib/settings"
 
 export const dynamic = "force-dynamic"
 
-/** GitHub and Azure DevOps at platform level, and the repository every space is bound to. */
-export default async function PlatformSourceControlPage() {
-  await requirePlatformAdmin()
-  const spaces = await (await spaceStore()).overview()
+/** GitHub and Azure DevOps for the tenant, and the repository each of its spaces is bound to. */
+export default async function TenantSourceControlPage() {
+  const { tenant } = await requireTenantAdmin()
+  const spaces = await (await spaceStore()).overview(tenant.id)
   return (
-    <PlatformFrame tab="source-control">
+    <TenantFrame tab="source-control" tenantName={tenant.name}>
       <section className="space-y-3">
         <h2 className="font-semibold">Repositories</h2>
         <p className="text-xs text-muted-foreground">Each space binds its own repository in Space settings &gt; Source Control.</p>
@@ -36,12 +36,12 @@ export default async function PlatformSourceControlPage() {
         </table>
       </section>
       <section className="space-y-3">
-        <h2 className="font-semibold">Platform tokens</h2>
+        <h2 className="font-semibold">Tenant tokens</h2>
         <p className="text-xs text-muted-foreground">
           Cloning, pushing and pull requests use the space&apos;s token first, then these. They never reach a stage.
         </p>
-        <PlatformCredentials kinds={["github", "azure-devops"]} path="/platform/settings/source-control" />
+        <TenantCredentials tenantId={tenant.id} kinds={["github", "azure-devops"]} path="/tenant/settings/source-control" />
       </section>
-    </PlatformFrame>
+    </TenantFrame>
   )
 }

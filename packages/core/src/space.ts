@@ -160,6 +160,8 @@ export type Space = z.infer<typeof spaceSchema>;
 
 export const spaceCreateSchema = z.object({
   name: z.string().min(1),
+  /** The tenant that owns it (ADR 0010). Absent, the default tenant. */
+  tenantId: z.string().uuid().optional(),
   settings: runtimeSettingsSchema.optional(),
 });
 

@@ -1,10 +1,11 @@
 import type { Pool } from "pg";
+import { PostgresSpace } from "./postgres-space.js";
 import {
   credentialKindSchema,
   credentialListingSchema,
   credentialValueSchema,
+  DEFAULT_TENANT_SLUG,
   openSecret,
-  PLATFORM_OWNER,
   sealSecret,
   type CredentialLevel,
   type CredentialKind,
@@ -41,9 +42,9 @@ function toListing(row: Row): CredentialListing {
 }
 
 /**
- * Personal and space credentials, encrypted with the platform's secret key. Platform credentials stay
- * in the worker's environment (slice 31 moves them here). Nothing here returns a value except resolve(),
- * which only the worker calls when a run needs one.
+ * Personal, space, and tenant credentials, encrypted with the install's secret key. The install's own keys
+ * stay in the worker's environment. Nothing here returns a value except resolve(), which only the worker
+ * calls when a run needs one.
  */
 export class PostgresCredentials implements CredentialStore {
   constructor(
@@ -52,11 +53,19 @@ export class PostgresCredentials implements CredentialStore {
   ) {}
 
   async migrate(): Promise<void> {
+    // Tenant keys are owned by tenants, so the tenants (and the spaces they own) migrate first.
+    await new PostgresSpace(this.pool).migrate();
     await this.pool.query(credentialSql);
-    // Slice 31: a platform admin stores platform-level keys here too, under one owner id.
+    // Slice 31 stored install-wide keys at a 'platform' level; ADR 0010 makes them the default tenant's.
     await this.pool.query(`
       alter table credentials drop constraint if exists credentials_level_check;
-      alter table credentials add constraint credentials_level_check check (level in ('personal', 'space', 'platform'));
+      do $$ begin
+        if to_regclass('tenants') is not null then
+          update credentials set level = 'tenant', owner_id = (select id::text from tenants where slug = '${DEFAULT_TENANT_SLUG}')
+          where level = 'platform';
+        end if;
+      end $$;
+      alter table credentials add constraint credentials_level_check check (level in ('personal', 'space', 'tenant'));
     `);
   }
 
@@ -92,16 +101,18 @@ export class PostgresCredentials implements CredentialStore {
   async list(input: { spaceId: string; personId: string | null }): Promise<CredentialListing[]> {
     const result = await this.pool.query<Row>(
       `select kind, level, owner_id, last4, meta, set_by, updated_at from credentials
-       where (level = 'space' and owner_id = $1) or (level = 'personal' and owner_id = $2) or level = 'platform'
+       where (level = 'space' and owner_id = $1) or (level = 'personal' and owner_id = $2)
+          or (level = 'tenant' and owner_id = (select tenant_id::text from spaces where id::text = $1))
        order by kind, level`,
       [input.spaceId, input.personId ?? ""],
     );
     return result.rows.map(toListing);
   }
 
-  async listPlatform(): Promise<CredentialListing[]> {
+  async listTenant(tenantId: string): Promise<CredentialListing[]> {
     const result = await this.pool.query<Row>(
-      `select kind, level, owner_id, last4, meta, set_by, updated_at from credentials where level = 'platform' order by kind`,
+      `select kind, level, owner_id, last4, meta, set_by, updated_at from credentials where level = 'tenant' and owner_id = $1 order by kind`,
+      [tenantId],
     );
     return result.rows.map(toListing);
   }
@@ -114,9 +125,9 @@ export class PostgresCredentials implements CredentialStore {
     const result = await this.pool.query<{ level: CredentialLevel; sealed: string; meta: Record<string, string> }>(
       `select level, sealed, meta from credentials
        where kind = $1 and ((level = 'personal' and owner_id = $3) or (level = 'space' and owner_id = $2)
-         or (level = 'platform' and owner_id = $4))
+         or (level = 'tenant' and owner_id = (select tenant_id::text from spaces where id::text = $2)))
        order by case level when 'personal' then 0 when 'space' then 1 else 2 end limit 1`,
-      [credentialKindSchema.parse(input.kind), input.spaceId, input.personId ?? "", PLATFORM_OWNER],
+      [credentialKindSchema.parse(input.kind), input.spaceId, input.personId ?? ""],
     );
     const row = result.rows[0];
     if (!row) return undefined;

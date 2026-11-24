@@ -28,7 +28,7 @@ import {
   type WorkflowPin,
   type Catalog,
   type SpaceWorkflow,
-  type PlatformSettings,
+  type TenantSettings,
   type CliId,
   STANDARD_TOOLCHAIN_ID,
   agentPolicyProblem,
@@ -88,12 +88,12 @@ export type OperationDeps = {
     repository(spaceId: string): Promise<RepositoryBinding | undefined>;
     /** The workflow version the space's new intents walk. Absent in stores from before slice 30. */
     workflow?(spaceId: string): Promise<SpaceWorkflow>;
-    /** The space's settings and its toolchain pick, checked against the platform's (slice 31). */
+    /** The space's settings and its toolchain pick, checked against its tenant's (slice 31, ADR 0010). */
     get?(spaceId: string): Promise<{ settings: { cli: CliId; model: string } } | undefined>;
     toolchain?(spaceId: string): Promise<string | null>;
   };
-  /** Platform settings (slice 31): the CLIs and models offered, and the published toolchains. */
-  platform?: { get(): Promise<PlatformSettings> };
+  /** The space's tenant settings (slice 31, ADR 0010): the CLIs and models offered, and the published toolchains. */
+  tenantSettings?: { forSpace(spaceId: string): Promise<TenantSettings> };
 };
 
 export type PendingPause = {
@@ -183,15 +183,15 @@ export async function startIntent(
   if (workflow && deps.catalog && !(await deps.catalog.getWorkflow(workflow))) {
     throw new OperationError(400, `Workflow ${workflow.owner} ${workflow.workflowId} version ${workflow.version} is not in the catalog`);
   }
-  // The platform decides which CLIs, models, and toolchains spaces may use (slice 31).
+  // The space's tenant decides which CLIs, models, and toolchains it may use (slice 31, ADR 0010).
   let chosenToolchain: { id: string; image: string } | undefined;
-  if (deps.platform) {
-    const platform = await deps.platform.get();
+  if (deps.tenantSettings) {
+    const platform = await deps.tenantSettings.forSpace(spaceId);
     const space = deps.space.get ? await deps.space.get(spaceId) : undefined;
     const problem = space ? agentPolicyProblem(platform.agents, space.settings) : null;
     if (problem) throw new OperationError(409, `${problem} Choose another in Space settings > Agent.`);
     const picked = deps.space.toolchain ? await deps.space.toolchain(spaceId) : null;
-    // Only the platform's published list names an image: a request cannot.
+    // Only the tenant's published list names an image: a request cannot.
     const toolchain = chooseToolchain(platform, "standard", picked);
     if (toolchain.id !== STANDARD_TOOLCHAIN_ID) chosenToolchain = { id: toolchain.id, image: toolchain.image };
   }

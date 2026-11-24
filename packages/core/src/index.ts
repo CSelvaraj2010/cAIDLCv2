@@ -479,7 +479,6 @@ export {
   credentialValueSchema,
   openSecret,
   platformCredential,
-  PLATFORM_OWNER,
   platformEnv,
   sealSecret,
   secretKey,
@@ -520,11 +519,13 @@ export {
   agentPolicyProblem,
   agentPolicySchema,
   chooseToolchain,
-  defaultPlatformSettings,
+  defaultTenantSettings,
   imageRefSchema,
-  parsePlatformSettings,
-  platformSettingsSchema,
+  parseTenantSettings,
+  tenantSettingsSchema,
   toolchainImageSchema,
   toolchainsOf,
-} from "./platform.js";
-export type { AgentPolicy, PlatformSettings, PlatformStore, ToolchainImage } from "./platform.js";
+} from "./tenant-settings.js";
+export type { AgentPolicy, TenantSettings, TenantSettingsStore, ToolchainImage } from "./tenant-settings.js";
+export { DEFAULT_TENANT_SLUG, tenantCreateSchema, tenantSchema, tenantSlugSchema } from "./tenant.js";
+export type { Tenant, TenantAdmin, TenantCreate, TenantStore } from "./tenant.js";

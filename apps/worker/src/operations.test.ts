@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { test } from "node:test";
-import { defaultPlatformSettings, defaultRuntimeSettings, ENGINE_VERSION, type ExecutionHeader, type GateState, type SpaceWorkflow } from "@caidlc/core";
+import { defaultTenantSettings, defaultRuntimeSettings, ENGINE_VERSION, type ExecutionHeader, type GateState, type SpaceWorkflow } from "@caidlc/core";
 import type { WorkflowRun } from "pg-workflows";
 import {
   answerLearning,
@@ -212,8 +212,8 @@ test("a start that names no version walks the space's choice; the baseline adds 
 
 test("the platform refuses a CLI or model it does not offer and picks the space's published toolchain", async () => {
   const { deps, calls } = fakeDeps();
-  let platform = { ...defaultPlatformSettings, toolchains: [{ id: "java", name: "Java 21", image: "registry.example/stage-java:21", description: "" }] };
-  deps.platform = { get: async () => platform };
+  let platform = { ...defaultTenantSettings, toolchains: [{ id: "java", name: "Java 21", image: "registry.example/stage-java:21", description: "" }] };
+  deps.tenantSettings = { forSpace: async () => platform };
   let settings = { cli: "claude" as const, model: "claude-opus-5-5" };
   let picked: string | null = null;
   deps.space.get = async () => ({ settings });

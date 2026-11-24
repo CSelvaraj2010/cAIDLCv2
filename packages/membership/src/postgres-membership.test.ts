@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
 import { canGrant, roleAllows } from "@caidlc/core";
-import { PostgresSpace } from "@caidlc/space";
+import { PostgresSpace, PostgresTenants } from "@caidlc/space";
 import { Pool } from "pg";
 import { PostgresMembership } from "./postgres-membership.js";
 
@@ -40,6 +40,7 @@ before(async () => {
   if (!pool) return;
   const spaces = new PostgresSpace(pool);
   await spaces.migrate();
+  await new PostgresTenants(pool).migrate();
   spaceId = (await spaces.create({ name: `membership-test-${tag}` })).id;
   await new PostgresMembership(pool).migrate();
 });

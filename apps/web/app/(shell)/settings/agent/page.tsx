@@ -5,7 +5,7 @@ import { ActionForm } from "@/components/settings/action-form"
 import { Credentials } from "@/components/settings/credentials"
 import { NotMember, SettingsFrame } from "@/components/settings/settings-frame"
 import { credentialViews, settingsContext, spaceStore } from "@/lib/settings"
-import { platformStore } from "@/lib/platform"
+import { tenantSettingsStore } from "@/lib/tenant"
 
 export const dynamic = "force-dynamic"
 
@@ -21,7 +21,7 @@ export default async function AgentSettingsPage() {
   if (!context) return <NotMember />
   const space = await (await spaceStore()).get(context.space.id)
   const settings = space?.settings
-  const policy = (await (await platformStore()).get()).agents
+  const policy = (await (await tenantSettingsStore()).forSpace(context.space.id)).agents
   const offered = clis.filter((cli) => policy.clis.some((id) => id === cli.id) || cli.id === settings?.cli)
   const views = await credentialViews(context.space.id, context.person.id, [
     "anthropic",
@@ -37,7 +37,7 @@ export default async function AgentSettingsPage() {
         <h2 className="font-semibold">Runtime</h2>
         <p className="text-xs text-muted-foreground">
           A run copies these when it starts; changing them does not change a run
-          already going. The CLIs and models on offer are set in Platform settings.
+          already going. The CLIs and models on offer are set in Tenant settings.
         </p>
         {settings ? (
           <ActionForm

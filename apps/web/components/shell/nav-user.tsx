@@ -67,7 +67,7 @@ export function NavUser({
                 <DropdownMenuSeparator />
                 <DropdownMenuItem disabled>
                   <ShieldIcon />
-                  Platform admin
+                  Operator
                 </DropdownMenuItem>
               </>
             ) : null}

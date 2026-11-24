@@ -72,9 +72,9 @@ export type CredentialView = {
   kind: CredentialKind
   personal: CredentialListing | null
   space: CredentialListing | null
-  /** Set by a platform admin (slice 31), or in the worker's environment. */
+  /** Set by a tenant admin (ADR 0010), or in the install's environment. */
   platform: boolean
-  /** The platform-level key a platform admin stored, if any: it wins over the environment. */
+  /** The key the space's tenant stored, if any: it wins over the install's environment. */
   platformStored: CredentialListing | null
   /** Which one a run started by this viewer uses. */
   uses: "personal" | "space" | "platform" | null
@@ -97,7 +97,7 @@ export async function credentialViews(
     const space =
       listed.find((item) => item.kind === kind && item.level === "space") ??
       null
-    const platformStored = listed.find((item) => item.kind === kind && item.level === "platform") ?? null
+    const platformStored = listed.find((item) => item.kind === kind && item.level === "tenant") ?? null
     const platform = platformStored !== null || platformCredential(kind, process.env) !== undefined
     return {
       kind,
