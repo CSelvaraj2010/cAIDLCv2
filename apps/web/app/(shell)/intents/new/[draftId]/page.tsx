@@ -28,7 +28,7 @@ export default async function ComposePage({ params }: { params: Promise<{ draftI
       </main>
     )
   }
-  const { scopes, stages } = await composeCatalog()
+  const { scopes, stages, workflow } = await composeCatalog(draft.spaceId)
   return (
     <main className="space-y-4 p-6">
       <header className="flex flex-wrap items-center gap-2 text-sm">
@@ -38,6 +38,14 @@ export default async function ComposePage({ params }: { params: Promise<{ draftI
         <span className="text-muted-foreground">/</span>
         <h1 className="font-semibold">New intent</h1>
         <span className="rounded-full border border-dashed px-2 py-0.5 text-xs text-muted-foreground">Draft</span>
+        {workflow ? (
+          <span className="ml-auto text-xs text-muted-foreground">
+            Runs on {workflow.label}.{" "}
+            <Link href="/settings/general#workflow-heading" className="hover:underline">
+              Change
+            </Link>
+          </span>
+        ) : null}
       </header>
       {scopes.length === 0 ? (
         <p className="text-sm text-muted-foreground">The catalog has no pinned workflow, so there is no scope to pick.</p>

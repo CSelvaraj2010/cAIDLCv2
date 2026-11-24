@@ -1,5 +1,7 @@
 import { Button } from "@workspace/ui/components/button"
-import { saveDefaultScopeAction, saveGeneralAction } from "@/app/(shell)/settings/actions"
+import { saveDefaultScopeAction, saveGeneralAction, saveWorkflowChoiceAction } from "@/app/(shell)/settings/actions"
+import { WorkflowChoice } from "@/components/settings/workflow-choice"
+import { catalog } from "@/lib/catalog"
 import { BoardToggles } from "@/components/work/board-toggles"
 import { composeCatalog } from "@/lib/drafts"
 import { ActionForm } from "@/components/settings/action-form"
@@ -14,7 +16,15 @@ export default async function GeneralSettingsPage() {
   const store = await spaceStore()
   const profile = await store.profile(context.space.id)
   const automation = (await store.get(context.space.id))?.settings.automation
-  const { scopes } = await composeCatalog()
+  const { scopes, workflow } = await composeCatalog(context.space.id)
+  const versions = [
+    ...(await catalog().listWorkflows("default", "aidlc-v2")),
+    ...(await catalog().listWorkflows("SYSTEM", "aidlc-v2")),
+  ].map((version) => ({
+    value: `${version.owner}:${version.version}`,
+    label: `${version.owner} v${version.version}${version.latest ? " (latest)" : ""}${version.owner === "default" && version.note ? `: ${version.note}` : ""}`,
+  }))
+  const choice = await store.workflow(context.space.id)
   return (
     <SettingsFrame
       tab="general"
@@ -53,6 +63,32 @@ export default async function GeneralSettingsPage() {
         </p>
         {context.canEdit ? <Button type="submit">Save</Button> : null}
       </ActionForm>
+      <section aria-labelledby="workflow-heading" className="mt-8 space-y-3 border-t pt-6">
+        <div className="space-y-1">
+          <h2 id="workflow-heading" className="text-sm font-semibold">
+            Workflow
+          </h2>
+          <p className="text-xs text-muted-foreground">
+            The workflow version new intents in this space run. Platform admins edit versions in the Composer. A run keeps
+            the version it started on, so changing this leaves open runs as they are.
+            {workflow ? ` New intents run on ${workflow.label}.` : " The chosen version is not in the catalog."}
+          </p>
+        </div>
+        <ActionForm action={saveWorkflowChoiceAction.bind(null, context.space.id)} className="space-y-2">
+          <WorkflowChoice
+            key={choice.mode === "pinned" ? `pinned:${choice.pin.owner}:${choice.pin.version}` : choice.mode}
+            mode={choice.mode}
+            pinned={choice.mode === "pinned" ? `${choice.pin.owner}:${choice.pin.version}` : null}
+            versions={versions}
+            canEdit={context.canEdit}
+          />
+          {context.canEdit ? (
+            <Button type="submit" variant="outline" size="sm">
+              Save workflow
+            </Button>
+          ) : null}
+        </ActionForm>
+      </section>
       {automation ? (
         <section aria-labelledby="automation-heading" className="mt-8 space-y-4 border-t pt-6">
           <div className="space-y-1">

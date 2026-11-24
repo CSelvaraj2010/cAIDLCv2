@@ -26,6 +26,10 @@ import {
   type RepositoryBinding,
   type GateState,
   type WorkflowPin,
+  type Catalog,
+  type SpaceWorkflow,
+  chooseWorkflow,
+  describeWorkflowChoice,
 } from "@caidlc/core";
 import type { WorkflowRun } from "pg-workflows";
 
@@ -43,8 +47,8 @@ export class OperationError extends Error {
 /** What the operations need from the worker. Narrow so tests can pass fakes. */
 export type OperationDeps = {
   workflowId: string;
-  /** Checks a requested workflow version before a run is started on it (ADR 0004). */
-  catalog?: { getWorkflow(pin: WorkflowPin): Promise<unknown> };
+  /** Checks a requested workflow version, and resolves a space's choice of one (ADR 0004, slice 30). */
+  catalog?: Pick<Catalog, "getWorkflow" | "latestPin" | "editBase">;
   engine: {
     startWorkflow(params: { workflowId: string; input: unknown }): Promise<WorkflowRun>;
     triggerEvent(params: { runId: string; eventName: string; data?: Record<string, unknown> }): Promise<WorkflowRun>;
@@ -77,6 +81,8 @@ export type OperationDeps = {
     ensureDefault(): Promise<{ id: string }>;
     bindRepository(spaceId: string, binding: RepositoryBinding): Promise<RepositoryBinding>;
     repository(spaceId: string): Promise<RepositoryBinding | undefined>;
+    /** The workflow version the space's new intents walk. Absent in stores from before slice 30. */
+    workflow?(spaceId: string): Promise<SpaceWorkflow>;
   };
 };
 
@@ -166,6 +172,17 @@ export async function startIntent(
   const workflow = composed.data.workflow;
   if (workflow && deps.catalog && !(await deps.catalog.getWorkflow(workflow))) {
     throw new OperationError(400, `Workflow ${workflow.owner} ${workflow.workflowId} version ${workflow.version} is not in the catalog`);
+  }
+  // A start that names no version walks the space's choice (slice 30). The baseline stays the worker's import.
+  if (!workflow && deps.catalog && deps.space.workflow) {
+    const choice = await deps.space.workflow(spaceId);
+    if (choice.mode !== "baseline") {
+      const chosen = await chooseWorkflow(choice, deps.catalog);
+      if (!chosen) {
+        throw new OperationError(409, `This space runs workflow ${describeWorkflowChoice(choice, undefined)}; choose another in Space settings`);
+      }
+      composed.data.workflow = chosen;
+    }
   }
   const sessionId = await deps.session.create();
   const parsed = intentInputSchema.safeParse({

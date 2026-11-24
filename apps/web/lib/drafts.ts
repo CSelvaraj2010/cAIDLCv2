@@ -1,9 +1,19 @@
 import "server-only"
 
-import { SYSTEM_WORKFLOW_ID, scopeDepth, scopeMembership, type Depth } from "@caidlc/core"
+import {
+  SYSTEM_WORKFLOW_ID,
+  chooseWorkflow,
+  describeWorkflowChoice,
+  scopeDepth,
+  scopeMembership,
+  type Depth,
+  type SpaceWorkflow,
+  type WorkflowPin,
+} from "@caidlc/core"
 import { PostgresDrafts } from "@caidlc/space"
 import { catalog } from "@/lib/catalog"
 import { pool } from "@/lib/db"
+import { spaceStore } from "@/lib/settings"
 
 let migrated: Promise<void> | null = null
 
@@ -26,19 +36,25 @@ export type ComposeCatalog = {
   scopes: ScopeOption[]
   /** For each scope, the stages it runs, by phase in order. */
   stages: Record<string, { phaseId: string; stageIds: string[] }[]>
+  /** The version these come from: the space's choice (slice 30), else the SYSTEM baseline. */
+  workflow: { pin: WorkflowPin; label: string; choice: SpaceWorkflow } | null
 }
 
-/** The pinned workflow's scopes and the stages each one runs, for the Compose screen. */
-export async function composeCatalog(): Promise<ComposeCatalog> {
+/**
+ * The workflow version's scopes and the stages each one runs, for the Compose screen. With a space, it is the
+ * version that space's new intents walk; without one, the SYSTEM baseline.
+ */
+export async function composeCatalog(spaceId?: string): Promise<ComposeCatalog> {
   const store = catalog()
-  const pin = await store.latestPin("SYSTEM", SYSTEM_WORKFLOW_ID)
+  const choice: SpaceWorkflow = spaceId ? await (await spaceStore()).workflow(spaceId) : { mode: "baseline" }
+  const pin = await chooseWorkflow(choice, store, SYSTEM_WORKFLOW_ID)
   const composition = pin ? await store.getComposition(pin) : undefined
-  if (!composition) return { scopes: [], stages: {} }
-  const heads = await store.listBlocks("SYSTEM")
+  if (!pin || !composition) return { scopes: [], stages: {}, workflow: null }
+  const heads = await store.resolveBlocks(pin.owner)
   const scopes: ScopeOption[] = []
   for (const scopeId of composition.scopeIds) {
     const head = heads.find((block) => block.type === "scope" && block.id === scopeId)
-    const body = head ? await store.getBlock({ owner: "SYSTEM", type: "scope", id: head.id, version: head.version }) : undefined
+    const body = head ? await store.getBlock({ owner: head.owner, type: "scope", id: head.id, version: head.version }) : undefined
     scopes.push({
       id: scopeId,
       name: frontmatter(body, "name") ?? scopeId,
@@ -60,7 +76,7 @@ export async function composeCatalog(): Promise<ComposeCatalog> {
       }))
       .filter((phase) => phase.stageIds.length > 0)
   }
-  return { scopes, stages }
+  return { scopes, stages, workflow: { pin, label: describeWorkflowChoice(choice, pin), choice } }
 }
 
 function frontmatter(body: string | undefined, key: string): string | undefined {
