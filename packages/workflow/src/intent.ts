@@ -165,6 +165,9 @@ export function createIntentWorkflow(
   return workflow(
     INTENT_WORKFLOW_ID,
     async ({ step, input, runId }) => {
+      // A space's published toolchain image (slice 31) replaces the standard stage image for this run.
+      const runResources = input.toolchain ? { ...stage.resources, image: input.toolchain.image } : stage.resources;
+
       const pinned = await step.run("pin-workflow", async () => {
         // A run walks the version it names (a saved default version, ADR 0004), else the imported baseline.
         const chosen = input.workflow ?? workflowPin;
@@ -199,6 +202,9 @@ export function createIntentWorkflow(
           spaceId: header.spaceId,
           settings: header.settings,
         });
+        if (input.toolchain) {
+          await execution.appendEvent(runId, "toolchain-chosen", { id: input.toolchain.id, image: input.toolchain.image });
+        }
         if (input.autoStarted) {
           await execution.appendEvent(runId, "auto-started", { toggle: "auto-start", startedBy: input.startedBy ?? null });
         }
@@ -531,7 +537,7 @@ export function createIntentWorkflow(
         const cli = cliIdSchema.exclude(["kiro"]).parse(chosen.cli);
         const modelToken = await stage.modelToken(cliProvider[cli], { spaceId: input.spaceId, personId: input.startedBy ?? null });
         if (!modelToken) throw new Error(`No ${cliProvider[cli]} model credential is configured for the ${cli} CLI`);
-        const sandbox = await stage.sandbox.provision(stage.resources, {
+        const sandbox = await stage.sandbox.provision(runResources, {
           ...stage.policy,
           allowedDomains: [...cliEgress[cli]],
         });
@@ -835,7 +841,7 @@ export function createIntentWorkflow(
 
           const provisioned = await guard(id("provision"), async () => {
             // The sandbox may reach only the model API of the CLI it runs.
-            return stage.sandbox.provision(stage.resources, {
+            return stage.sandbox.provision(runResources, {
               ...stage.policy,
               allowedDomains: [...cliEgress[runnableCli()]],
             });
@@ -1090,7 +1096,7 @@ export function createIntentWorkflow(
               resume: q("resume-question"),
             });
             const resumedBox = await guard(q("provision"), async () =>
-              stage.sandbox.provision(stage.resources, { ...stage.policy, allowedDomains: [...cliEgress[runnableCli()]] }),
+              stage.sandbox.provision(runResources, { ...stage.policy, allowedDomains: [...cliEgress[runnableCli()]] }),
             );
             await guard(q("checkout"), async () => {
               if (!branch) return null;

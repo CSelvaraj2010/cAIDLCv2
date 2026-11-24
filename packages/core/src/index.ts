@@ -401,7 +401,7 @@ export type { UpstreamCategory, UpstreamEvent, UpstreamEventName } from "./audit
 export { channelSchema, SCOPE_TOKEN_SECONDS, scopeClaimsSchema, signScopeToken, verifyScopeToken } from "./scope-token.js";
 export type { ScopeClaims } from "./scope-token.js";
 export { canGrant, emailSchema, memberSchema, memberStatuses, personSchema, roleAllows, roleSchema, roles, spaceActions } from "./membership.js";
-export type { Member, MembershipStore, Person, Role, SpaceAction } from "./membership.js";
+export type { Member, MembershipStore, Person, PersonOverview, Role, SpaceAction } from "./membership.js";
 export {
   assembleReviewPrompt,
   effectiveReviewClass,
@@ -479,6 +479,7 @@ export {
   credentialValueSchema,
   openSecret,
   platformCredential,
+  PLATFORM_OWNER,
   platformEnv,
   sealSecret,
   secretKey,
@@ -514,3 +515,16 @@ export {
 } from "./tracker.js";
 export type { IntentTracker, Tracker, TrackerBinding, TrackerIssue, TrackerIssueDetail, TrackerKind, TrackerTeam } from "./tracker.js";
 export { adfToMarkdown, jiraSite, jiraTracker, markdownToAdf } from "./jira.js";
+export {
+  STANDARD_TOOLCHAIN_ID,
+  agentPolicyProblem,
+  agentPolicySchema,
+  chooseToolchain,
+  defaultPlatformSettings,
+  imageRefSchema,
+  parsePlatformSettings,
+  platformSettingsSchema,
+  toolchainImageSchema,
+  toolchainsOf,
+} from "./platform.js";
+export type { AgentPolicy, PlatformSettings, PlatformStore, ToolchainImage } from "./platform.js";

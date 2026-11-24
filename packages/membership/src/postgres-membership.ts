@@ -7,6 +7,7 @@ import {
   type Member,
   type MembershipStore,
   type Person,
+  type PersonOverview,
   type Role,
 } from "@caidlc/core";
 import { membershipSchemaSql } from "./schema.js";
@@ -147,5 +148,51 @@ export class PostgresMembership implements MembershipStore {
       throw new Error("A space keeps at least one Owner");
     }
     await this.pool.query("delete from space_members where space_id = $1 and email = $2", [spaceId, target]);
+  }
+
+  async people(): Promise<PersonOverview[]> {
+    const result = await this.pool.query<PersonRow & { last_seen_at: Date; spaces: { spaceId: string; spaceName: string; role: string }[] | null }>(
+      `select p.id, p.email, p.name, p.platform_admin, p.last_seen_at,
+         coalesce(json_agg(json_build_object('spaceId', m.space_id, 'spaceName', s.name, 'role', m.role)
+           order by s.name) filter (where m.space_id is not null), '[]') as spaces
+       from people p
+       left join space_members m on m.person_id = p.id and m.status = 'ACTIVE'
+       left join spaces s on s.id = m.space_id
+       group by p.id
+       order by p.platform_admin desc, lower(p.email)`,
+    );
+    return result.rows.map((row) => ({
+      ...toPerson(row),
+      lastSeenAt: row.last_seen_at.toISOString(),
+      spaces: (row.spaces ?? []).map((space) => ({ spaceId: space.spaceId, spaceName: space.spaceName, role: roleSchema.parse(space.role) })),
+    }));
+  }
+
+  async setPlatformAdmin(personId: string, on: boolean): Promise<Person> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("begin");
+      // Serialized so two admins removing each other cannot leave the platform with none.
+      await client.query("select pg_advisory_xact_lock(81421003)");
+      if (!on) {
+        const admins = await client.query<{ id: string }>("select id from people where platform_admin");
+        if (admins.rows.length === 1 && admins.rows[0]?.id === personId) {
+          throw new Error("The platform keeps at least one platform admin");
+        }
+      }
+      const result = await client.query<PersonRow>(
+        "update people set platform_admin = $2 where id = $1 returning id, email, name, platform_admin",
+        [personId, on],
+      );
+      const row = result.rows[0];
+      if (!row) throw new Error(`No person ${personId}`);
+      await client.query("commit");
+      return toPerson(row);
+    } catch (error) {
+      await client.query("rollback").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 }

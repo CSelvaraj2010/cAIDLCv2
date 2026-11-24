@@ -4,7 +4,9 @@ import {
   credentialListingSchema,
   credentialValueSchema,
   openSecret,
+  PLATFORM_OWNER,
   sealSecret,
+  type CredentialLevel,
   type CredentialKind,
   type CredentialListing,
   type CredentialStore,
@@ -51,11 +53,16 @@ export class PostgresCredentials implements CredentialStore {
 
   async migrate(): Promise<void> {
     await this.pool.query(credentialSql);
+    // Slice 31: a platform admin stores platform-level keys here too, under one owner id.
+    await this.pool.query(`
+      alter table credentials drop constraint if exists credentials_level_check;
+      alter table credentials add constraint credentials_level_check check (level in ('personal', 'space', 'platform'));
+    `);
   }
 
   async set(input: {
     kind: CredentialKind;
-    level: "personal" | "space";
+    level: CredentialLevel;
     ownerId: string;
     value: string;
     meta?: Record<string, string>;
@@ -74,7 +81,7 @@ export class PostgresCredentials implements CredentialStore {
     return toListing(result.rows[0] as Row);
   }
 
-  async remove(input: { kind: CredentialKind; level: "personal" | "space"; ownerId: string }): Promise<void> {
+  async remove(input: { kind: CredentialKind; level: CredentialLevel; ownerId: string }): Promise<void> {
     await this.pool.query("delete from credentials where kind = $1 and level = $2 and owner_id = $3", [
       credentialKindSchema.parse(input.kind),
       input.level,
@@ -85,9 +92,16 @@ export class PostgresCredentials implements CredentialStore {
   async list(input: { spaceId: string; personId: string | null }): Promise<CredentialListing[]> {
     const result = await this.pool.query<Row>(
       `select kind, level, owner_id, last4, meta, set_by, updated_at from credentials
-       where (level = 'space' and owner_id = $1) or (level = 'personal' and owner_id = $2)
+       where (level = 'space' and owner_id = $1) or (level = 'personal' and owner_id = $2) or level = 'platform'
        order by kind, level`,
       [input.spaceId, input.personId ?? ""],
+    );
+    return result.rows.map(toListing);
+  }
+
+  async listPlatform(): Promise<CredentialListing[]> {
+    const result = await this.pool.query<Row>(
+      `select kind, level, owner_id, last4, meta, set_by, updated_at from credentials where level = 'platform' order by kind`,
     );
     return result.rows.map(toListing);
   }
@@ -96,12 +110,13 @@ export class PostgresCredentials implements CredentialStore {
     kind: CredentialKind;
     spaceId: string;
     personId: string | null;
-  }): Promise<{ value: string; level: "personal" | "space"; meta: Record<string, string> } | undefined> {
-    const result = await this.pool.query<{ level: "personal" | "space"; sealed: string; meta: Record<string, string> }>(
+  }): Promise<{ value: string; level: CredentialLevel; meta: Record<string, string> } | undefined> {
+    const result = await this.pool.query<{ level: CredentialLevel; sealed: string; meta: Record<string, string> }>(
       `select level, sealed, meta from credentials
-       where kind = $1 and ((level = 'personal' and owner_id = $3) or (level = 'space' and owner_id = $2))
-       order by case level when 'personal' then 0 else 1 end limit 1`,
-      [credentialKindSchema.parse(input.kind), input.spaceId, input.personId ?? ""],
+       where kind = $1 and ((level = 'personal' and owner_id = $3) or (level = 'space' and owner_id = $2)
+         or (level = 'platform' and owner_id = $4))
+       order by case level when 'personal' then 0 when 'space' then 1 else 2 end limit 1`,
+      [credentialKindSchema.parse(input.kind), input.spaceId, input.personId ?? "", PLATFORM_OWNER],
     );
     const row = result.rows[0];
     if (!row) return undefined;

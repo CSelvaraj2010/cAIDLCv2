@@ -65,12 +65,11 @@ export function AppSidebar({
       href: "/platform/settings",
       icon: "platform",
       items: [
-        { title: "Overview", href: "/platform/settings" },
-        { title: "Users", href: "/platform/settings/users", disabled: true },
-        { title: "Agents", href: "/platform/settings/agents", disabled: true },
-        { title: "Environments", href: "/platform/settings/environments", disabled: true },
-        { title: "Source Control", href: "/platform/settings/source-control", disabled: true },
-        { title: "Trackers", href: "/platform/settings/trackers", disabled: true },
+        { title: "Users", href: "/platform/settings/users" },
+        { title: "Agents", href: "/platform/settings/agents" },
+        { title: "Environments", href: "/platform/settings/environments" },
+        { title: "Source Control", href: "/platform/settings/source-control" },
+        { title: "Trackers", href: "/platform/settings/trackers" },
       ],
     },
   ]

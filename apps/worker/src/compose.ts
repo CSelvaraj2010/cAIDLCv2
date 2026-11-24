@@ -12,7 +12,7 @@ import { PostgresCodekb } from "@caidlc/codekb";
 import { PostgresDomainKnowledge } from "@caidlc/knowledge";
 import { PostgresMemory } from "@caidlc/memory";
 import { PostgresExecution } from "@caidlc/execution";
-import { PostgresSpace } from "@caidlc/space";
+import { PostgresPlatform, PostgresSpace } from "@caidlc/space";
 import { serveGraphHttp } from "@caidlc/mcp";
 import { compileBaseline, loadPlan, vendoredPlanRoot } from "@caidlc/plan";
 import { DockerSandbox, stageImage } from "@caidlc/sandbox-docker";
@@ -118,6 +118,8 @@ export async function compose(databaseUrl: string) {
   await session.migrate();
   const space = new PostgresSpace(pool);
   await space.migrate();
+  const platform = new PostgresPlatform(pool);
+  await platform.migrate();
   const codekb = new PostgresCodekb(pool);
   await codekb.migrate();
   const knowledge = new PostgresDomainKnowledge(pool);
@@ -230,6 +232,7 @@ export async function compose(databaseUrl: string) {
       sandbox,
       engine,
       catalog,
+      platform,
       workflowId: INTENT_WORKFLOW_ID,
       repositoryAccess,
       trackerFor,

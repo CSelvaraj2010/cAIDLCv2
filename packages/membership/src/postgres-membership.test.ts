@@ -89,3 +89,16 @@ test("bootstrap, invite before sign-in, claim on sign-in, and the last Owner sta
   await store.remove(spaceId, emails.invitee);
   assert.equal(await store.role(spaceId, person.id), undefined);
 });
+
+test("Platform settings > Users: people with their spaces, and platform admin granted and removed", { skip: !pool }, async () => {
+  const store = new PostgresMembership(pool as Pool);
+  const person = await store.signIn({ id: `user_other_${tag}`, email: emails.other, name: "Other" });
+  await store.invite({ spaceId, email: emails.other, role: "Member", invitedBy: "test" });
+  await store.signIn({ id: person.id, email: emails.other, name: "Other" });
+  const listed = (await store.people()).find((item) => item.id === person.id);
+  assert.equal(listed?.platformAdmin, false);
+  assert.deepEqual(listed?.spaces.map((space) => [space.spaceId, space.role]), [[spaceId, "Member"]]);
+  assert.equal((await store.setPlatformAdmin(person.id, true)).platformAdmin, true);
+  assert.equal((await store.setPlatformAdmin(person.id, false)).platformAdmin, false);
+  await assert.rejects(store.setPlatformAdmin(`user_nobody_${tag}`, true), /No person/);
+});

@@ -149,8 +149,17 @@ export function Credentials(props: {
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="w-20 font-medium">Platform</span>
             <span className={cn(view.platform ? "" : "text-muted-foreground")}>
-              {view.platform ? "Set in the worker's environment" : "Not set"} (
-              <code>{platformEnv[view.kind]}</code>)
+              {view.platformStored ? (
+                <>Set by a platform admin, ••••{view.platformStored.last4}</>
+              ) : view.platform ? (
+                <>
+                  Set in the worker&apos;s environment (<code>{platformEnv[view.kind]}</code>)
+                </>
+              ) : (
+                <>
+                  Not set (Platform settings, or <code>{platformEnv[view.kind]}</code>)
+                </>
+              )}
             </span>
             {view.uses === "platform" ? (
               <span className="rounded bg-brand/15 px-1.5 text-[10px] font-semibold text-brand">
