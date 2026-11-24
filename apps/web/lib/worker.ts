@@ -3,7 +3,7 @@ import "server-only"
 /** What the worker reports about a run's open gate (apps/worker PendingPause). */
 export type GateView = {
   gateId: string
-  kind: "plan-approval" | "summary-confirmation" | "stage-approval" | "learning" | "human-gate" | "phase-boundary" | "question" | "stage-failed"
+  kind: "plan-approval" | "summary-confirmation" | "stage-approval" | "learning" | "human-gate" | "phase-boundary" | "question" | "stage-failed" | "delivery-failed"
   stageId?: string
   /** A stage-failed gate: why the attempt failed. */
   error?: string
@@ -79,6 +79,17 @@ export type RestartRequest = {
 /** Restarts a run from one of its stages as a new run of the same intent (ADR 0008). */
 export async function restartRun(runId: string, request: RestartRequest): Promise<{ runId: string; restartOf: string }> {
   return call("POST", `intents/${encodeURIComponent(runId)}/restart`, request)
+}
+
+export type DeliveryCheck = {
+  runId: string
+  waits: { waitId: string; status: "OPEN" | "MERGED" | "CLOSED"; url: string | null; error?: string }[]
+  finished: boolean
+}
+
+/** Check delivery (slice 26): asks the host where each of the run's pull requests stands now. */
+export async function checkDelivery(runId: string): Promise<DeliveryCheck> {
+  return call("POST", `intents/${encodeURIComponent(runId)}/check-delivery`, {}, 30_000)
 }
 
 export async function answerGate(runId: string, answer: GateAnswer): Promise<void> {

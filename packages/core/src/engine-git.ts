@@ -160,6 +160,26 @@ export async function branchChanges(input: { remote: string; base: string; branc
 }
 
 /**
+ * Whether a branch has been merged into the base: its tip is already in the base's history. A local
+ * repository has no pull-request page, so this is how its delivery wait closes (slice 26).
+ */
+export async function branchMerged(input: { remote: string; base: string; branch: string; scratch: string; auth?: GitAuth | null }): Promise<boolean> {
+  const head = await remoteBranchHead(input.remote, input.branch, input.auth);
+  if (!head) return false;
+  await rm(input.scratch, { recursive: true, force: true });
+  await mkdir(path.dirname(input.scratch), { recursive: true });
+  await git(path.dirname(input.scratch), ["clone", "--quiet", "--bare", "--no-hardlinks", input.remote, input.scratch], input.auth);
+  try {
+    await git(input.scratch, ["merge-base", "--is-ancestor", head, input.base]);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await rm(input.scratch, { recursive: true, force: true });
+  }
+}
+
+/**
  * A unit's own branch for pr-per-unit delivery (ADR 0003): the base branch plus that unit's declared
  * files, committed by the engine and pushed. Returns the paths the commit changed, or none when the
  * files already match the base (then nothing is pushed).

@@ -154,7 +154,7 @@ test("pr-per-unit pushes one unit branch each from the base and opens one pull r
     provider.opened.map((item) => item.head),
     ["aidlc/two-units-xyz789--unit-api", "aidlc/two-units-xyz789--unit-ui"],
   );
-  assert.deepEqual(record.pullRequests.map((request) => [request.id, request.number]), [["api", 1], ["ui", 2]]);
+  assert.deepEqual(record.pullRequests.map((request) => [request.id, request.number, request.unitIds[0]]), [["1", 1, "api"], ["2", 2, "ui"]]);
   const files = git(root, "--git-dir", remote, "ls-tree", "-r", "--name-only", "aidlc/two-units-xyz789--unit-ui").trim().split("\n");
   assert.deepEqual(files.sort(), ["README.md", "src/ui.js"]);
   await assert.rejects(
@@ -230,4 +230,34 @@ test("the Azure DevOps provider opens a pull request, finds an active one, check
     azureDevOpsProvider({ url, token: "pat_secret", fetch: signIn.fetch }).check("main"),
     (error: unknown) => error instanceof ProviderError && /token was refused/.test(error.message) && !error.message.includes("pat_secret"),
   );
+});
+
+test("a failed delivery holds at its own gate with retry and skip, and a wait can close (slice 26)", async () => {
+  const { pauseSpec, resumeTarget } = await import("./pause.js");
+  const { gateOptions } = await import("./gate-decision.js");
+  const { integrationWaitSchema, nextWaitCheck } = await import("./wait.js");
+  const { pauseNotice } = await import("./notification.js");
+  assert.deepEqual(pauseSpec("delivery-failed"), { gateId: "delivery-failed", eventName: "delivery-failed-answered", kind: "delivery-failed" });
+  assert.equal(pauseSpec("delivery-failed", undefined, 2).gateId, "delivery-failed#r2");
+  assert.equal(resumeTarget("delivery-failed#r2").eventName, "delivery-failed-answered#r2");
+  assert.deepEqual(gateOptions({ kind: "delivery-failed", revision: 0, laterStages: [] }), ["retry", "skip"]);
+  assert.deepEqual(gateOptions({ kind: "delivery-failed", revision: 3, laterStages: [] }), ["skip"]);
+  assert.match(pauseNotice("delivery-failed", null), /Delivery failed/);
+  for (const status of ["OPEN", "MERGED", "CLOSED"]) {
+    assert.equal(integrationWaitSchema.safeParse({ executionId: "r", waitId: "pr:7", kind: "PR", status, nextCheckAt: null }).success, true);
+  }
+  assert.equal(nextWaitCheck(new Date("2026-11-22T12:00:00.000Z"), true), "2026-11-22T12:05:00.000Z");
+});
+
+test("each host reports a pull request as open, merged or closed", async () => {
+  const { azureDevOpsProvider } = await import("./pull-request.js");
+  const github = (body: unknown) => githubProvider({ url: "https://github.com/acme/app", token: "t", fetch: fakeFetch([{ status: 200, body }]).fetch });
+  assert.equal(await github({ state: "open", merged: false }).status?.(7), "open");
+  assert.equal(await github({ state: "closed", merged: true }).status?.(7), "merged");
+  assert.equal(await github({ state: "closed", merged: false, merged_at: null }).status?.(7), "closed");
+  const azure = (status: string) =>
+    azureDevOpsProvider({ url: "https://dev.azure.com/acme/shop/_git/api", token: "t", fetch: fakeFetch([{ status: 200, body: { status } }]).fetch });
+  assert.equal(await azure("active").status?.(9), "open");
+  assert.equal(await azure("completed").status?.(9), "merged");
+  assert.equal(await azure("abandoned").status?.(9), "closed");
 });

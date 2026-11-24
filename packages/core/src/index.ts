@@ -298,8 +298,8 @@ export type {
 export { constructionLaneSchema, constructionLanes, unitDependencies } from "./lane.js";
 export { executionMetricSchema, executionMetrics, metricNames } from "./metric.js";
 export type { ExecutionMetric, ExecutionMetricInput } from "./metric.js";
-export { integrationWaitSchema, integrationWaits, trackersFromOutput } from "./wait.js";
-export type { IntegrationWait, IntegrationWaitInput } from "./wait.js";
+export { integrationWaitSchema, integrationWaits, nextWaitCheck, trackersFromOutput, waitStatuses } from "./wait.js";
+export type { IntegrationWait, IntegrationWaitInput, WaitStatus } from "./wait.js";
 export type { ConstructionLane, ConstructionLaneInput } from "./lane.js";
 export {
   executionEventSchema,
@@ -366,6 +366,7 @@ export type { BranchRecord, CheckpointOutcome, RepositoryBinding, RepositoryHost
 export {
   azureDevOpsGitAuth,
   branchChanges,
+  branchMerged,
   checkpoint,
   gitAuthEnv,
   githubGitAuth,
@@ -480,4 +481,4 @@ export {
 } from "./workspace-export.js";
 export type { AuditEntry, ExportFile, Harness, HarnessLayout, StateInput, StateStage } from "./workspace-export.js";
 export { ProviderError, azureDevOpsProvider, githubProvider, openHostedDelivery } from "./pull-request.js";
-export type { HostedUnit, OpenedPullRequest, PullRequestProvider } from "./pull-request.js";
+export type { HostedUnit, OpenedPullRequest, PullRequestProvider, PullRequestState } from "./pull-request.js";

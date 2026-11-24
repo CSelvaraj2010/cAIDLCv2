@@ -25,6 +25,10 @@ const kindLabel: Record<string, { title: string; ask: string }> = {
     title: "Stage failed",
     ask: "This attempt failed, so the run is holding here. Retry runs the stage again as its next attempt; Skip marks it skipped and carries on. Cancel run stops the whole run.",
   },
+  "delivery-failed": {
+    title: "Delivery failed",
+    ask: "The pull requests could not be opened, so the run is holding here. Retry delivery tries again; Finish without it skips delivery and goes to final approval.",
+  },
   "phase-boundary": {
     title: "Phase check",
     ask: "The phase check found blocking gaps, so the next phase has not started. Send the stage that closed the phase back with the findings, or carry on and record them.",
@@ -148,12 +152,12 @@ export function GateCard(props: {
             ) : null}
             {offers("retry") ? (
               <Button type="submit" name="decision" value="retry" disabled={pending}>
-                Retry stage
+                {props.kind === "delivery-failed" ? "Retry delivery" : "Retry stage"}
               </Button>
             ) : null}
             {offers("skip") ? (
               <Button type="submit" name="decision" value="skip" variant="outline" disabled={pending}>
-                Skip stage
+                {props.kind === "delivery-failed" ? "Finish without it" : "Skip stage"}
               </Button>
             ) : null}
             {offers("request-changes") ? (

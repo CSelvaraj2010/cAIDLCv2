@@ -720,6 +720,26 @@ export class PostgresExecution implements ExecutionStore {
     return result.rows.map(toWait);
   }
 
+  async setWaitStatus(input: { executionId: string; waitId: string; status: IntegrationWait["status"]; nextCheckAt: string | null }): Promise<void> {
+    await this.pool.query(
+      `update execution_waits set status = $3, next_check_at = $4, updated_at = now()
+       where execution_id = $1 and wait_id = $2`,
+      [input.executionId, input.waitId, input.status, input.nextCheckAt],
+    );
+  }
+
+  async dueWaits(now: string, limit: number): Promise<IntegrationWait[]> {
+    const result = await this.pool.query<WaitRow>(
+      `select execution_id, wait_id, kind, status, next_check_at
+       from execution_waits
+       where kind = 'PR' and status = 'OPEN' and (next_check_at is null or next_check_at <= $1)
+       order by coalesce(next_check_at, updated_at)
+       limit $2`,
+      [now, limit],
+    );
+    return result.rows.map(toWait);
+  }
+
   async recordMetrics(executionId: string, metrics: readonly ExecutionMetricInput[]): Promise<void> {
     const parsed = metrics.map((metric) => executionMetricSchema.parse({ ...metric, executionId }));
     const client = await this.pool.connect();

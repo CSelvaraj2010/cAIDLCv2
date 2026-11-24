@@ -218,6 +218,10 @@ export interface ExecutionStore {
   /** Replaces the integration waits for this execution. */
   recordWaits(executionId: string, waits: readonly IntegrationWaitInput[]): Promise<void>;
   waits(executionId: string): Promise<IntegrationWait[]>;
+  /** Moves one wait to a new status and schedules its next check (slice 26). */
+  setWaitStatus?(input: { executionId: string; waitId: string; status: IntegrationWait["status"]; nextCheckAt: string | null }): Promise<void>;
+  /** Open pull-request waits whose next check is due, oldest first, across every run. */
+  dueWaits?(now: string, limit: number): Promise<IntegrationWait[]>;
   /** Replaces the execution metrics for this execution. */
   recordMetrics(executionId: string, metrics: readonly ExecutionMetricInput[]): Promise<void>;
   metrics(executionId: string): Promise<ExecutionMetric[]>;

@@ -1,3 +1,4 @@
+import { checkDelivery, type WatchDeps } from "./delivery-watch.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
@@ -100,6 +101,10 @@ async function handle(
         const body = await readJson(request);
         await answerLearning(deps, runId, body.stageId, body.selections);
         send(response, 202, { runId });
+        return;
+      }
+      if (parts[2] === "check-delivery") {
+        send(response, 200, await checkDelivery(deps as WatchDeps, runId));
         return;
       }
       if (parts[2] === "restart") {
