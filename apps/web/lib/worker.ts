@@ -128,13 +128,16 @@ export type TrackerIssueView = {
   updatedAt: string
 }
 
-/** The Linear teams the space's key can see, and the current binding (slice 27). */
-export async function trackerTeams(spaceId: string): Promise<{ bound: TrackerBindingView | null; teams: TrackerTeamView[] }> {
-  return call("GET", `trackers/teams?${new URLSearchParams({ spaceId }).toString()}`, undefined, 20_000)
+/** The Linear teams or Jira projects the space's key can see, and the current binding (slices 27, 27b). */
+export async function trackerTeams(
+  spaceId: string,
+  kind?: "linear" | "jira",
+): Promise<{ bound: TrackerBindingView | null; teams: TrackerTeamView[] }> {
+  return call("GET", `trackers/teams?${new URLSearchParams({ spaceId, ...(kind ? { kind } : {}) }).toString()}`, undefined, 20_000)
 }
 
-export async function bindTracker(spaceId: string, teams: string[]): Promise<{ binding: TrackerBindingView | null }> {
-  return call("PUT", "trackers", { spaceId, teams }, 20_000)
+export async function bindTracker(spaceId: string, teams: string[], kind: "linear" | "jira" = "linear"): Promise<{ binding: TrackerBindingView | null }> {
+  return call("PUT", "trackers", { spaceId, teams, kind }, 20_000)
 }
 
 export async function trackerIssues(spaceId: string, q?: string): Promise<{ binding: TrackerBindingView | null; issues: TrackerIssueView[] }> {
@@ -144,7 +147,12 @@ export async function trackerIssues(spaceId: string, q?: string): Promise<{ bind
 export async function trackerIssueIntent(
   spaceId: string,
   key: string,
-): Promise<{ text: string; tracker: IntentTracker; attachments: { title: string; result: string }[] }> {
+): Promise<{
+  text: string
+  tracker: IntentTracker
+  attachments: { title: string; result: string }[]
+  files?: { name: string; body: string }[]
+}> {
   return call("GET", `trackers/issue?${new URLSearchParams({ spaceId, key }).toString()}`, undefined, 20_000)
 }
 

@@ -32,13 +32,14 @@ export async function acceptIssueAction(key: string, _previous: AcceptState): Pr
         startedBy: person.id,
         autoStarted: true,
         tracker: issue.tracker,
+        ...(issue.files?.length ? { attachments: issue.files } : {}),
       })
       for (let tries = 0; tries < 40 && !(await sessionHeader(started.runId)); tries++) {
         await new Promise((resolve) => setTimeout(resolve, 250))
       }
       destination = `/intents/${started.runId}`
     } else {
-      const draft = await (await drafts()).create(space.id, person.id, { text: issue.text, tracker: issue.tracker })
+      const draft = await (await drafts()).create(space.id, person.id, { text: issue.text, tracker: issue.tracker, attachments: issue.files ?? [] })
       destination = `/intents/new/${draft.id}`
     }
   } catch (error) {

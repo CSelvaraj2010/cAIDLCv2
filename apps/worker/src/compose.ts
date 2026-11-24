@@ -1,6 +1,6 @@
 import { syncTracker } from "./trackers.js";
 import Anthropic from "@anthropic-ai/sdk";
-import { azureDevOpsGitAuth, azureDevOpsProvider, githubGitAuth, githubProvider, linearTracker, platformCredential, type DeliveryRecord, type IntentTracker, type Tracker, secretKey, type GitAuth, type PullRequestProvider, type RepositoryBinding } from "@caidlc/core";
+import { azureDevOpsGitAuth, azureDevOpsProvider, githubGitAuth, githubProvider, jiraTracker, linearTracker, platformCredential, type TrackerKind, type DeliveryRecord, type IntentTracker, type Tracker, secretKey, type GitAuth, type PullRequestProvider, type RepositoryBinding } from "@caidlc/core";
 import { PostgresCredentials, PostgresNotifications } from "@caidlc/space";
 import { ComposeError, suggestCompose, type ScopeChoice } from "./compose-ai.js";
 import { randomBytes } from "node:crypto";
@@ -79,11 +79,22 @@ export async function compose(databaseUrl: string) {
    * worker: git gets it as a per-command header and the provider as a bearer, never the sandbox or a record.
    */
   /** The space's Linear key, else the platform's (slice 27). It stays in the worker, like a repository token. */
-  const trackerFor = async (spaceId: string): Promise<Tracker> => {
-    const stored = credentials ? await credentials.resolve({ kind: "linear", spaceId, personId: null }) : undefined;
-    const token = stored?.value ?? platformCredential("linear", process.env);
-    if (!token) throw new Error("No Linear key is set for this space. Add one in Space settings > Trackers.");
-    return linearTracker({ token });
+  const trackerFor = async (spaceId: string, kind?: TrackerKind): Promise<Tracker> => {
+    const chosen = kind ?? (await space.tracker(spaceId))?.kind ?? "linear";
+    const stored = credentials ? await credentials.resolve({ kind: chosen, spaceId, personId: null }) : undefined;
+    if (chosen === "linear") {
+      const token = stored?.value ?? platformCredential("linear", process.env);
+      if (!token) throw new Error("No Linear key is set for this space. Add one in Space settings > Trackers.");
+      return linearTracker({ token });
+    }
+    // Jira Cloud (slice 27b): an API token with the account's email, for one site.
+    const token = stored?.value ?? platformCredential("jira", process.env);
+    const site = stored?.meta.site ?? process.env.CAIDLC_JIRA_SITE;
+    const email = stored?.meta.email ?? process.env.CAIDLC_JIRA_EMAIL;
+    if (!token || !site || !email) {
+      throw new Error("No Jira API token, site and email are set for this space. Add them in Space settings > Trackers.");
+    }
+    return jiraTracker({ site, email, token });
   };
 
   const repositoryAccess = async (

@@ -73,12 +73,12 @@ async function handle(
       const spaceId = url.searchParams.get("spaceId") ?? "";
       const tracker = deps as unknown as TrackerDeps;
       if (parts.length === 2 && parts[1] === "teams" && method === "GET") {
-        send(response, 200, await trackerTeams(tracker, spaceId));
+        send(response, 200, await trackerTeams(tracker, spaceId, url.searchParams.get("kind")));
         return;
       }
       if (parts.length === 1 && method === "PUT") {
         const body = await readJson(request);
-        send(response, 200, { binding: await bindTrackerTeams(tracker, String(body.spaceId ?? ""), body.teams) });
+        send(response, 200, { binding: await bindTrackerTeams(tracker, String(body.spaceId ?? ""), body.teams, body.kind) });
         return;
       }
       if (parts.length === 2 && parts[1] === "issues" && method === "GET") {

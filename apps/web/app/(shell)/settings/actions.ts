@@ -283,7 +283,7 @@ export async function saveDefaultScopeAction(
   }
 }
 
-/** Binds the space's Intake to the ticked Linear teams (slice 27). Ticking none unbinds it. */
+/** Binds the space's Intake to the ticked Linear teams (slice 27) or one Jira project (27b). None unbinds it. */
 export async function bindTrackerAction(
   spaceId: string,
   _previous: SettingsState,
@@ -291,7 +291,8 @@ export async function bindTrackerAction(
 ): Promise<SettingsState> {
   try {
     await authorize(spaceId, "edit-settings")
-    await bindTracker(spaceId, form.getAll("teams").map(String).slice(0, 20))
+    const kind = String(form.get("kind") ?? "linear") === "jira" ? "jira" : "linear"
+    await bindTracker(spaceId, form.getAll("teams").map(String).filter(Boolean).slice(0, 20), kind)
     revalidatePath("/intake")
     return saved("/settings/trackers")
   } catch (error) {
