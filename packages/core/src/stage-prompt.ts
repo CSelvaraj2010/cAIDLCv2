@@ -122,7 +122,7 @@ export function assembleStagePrompt(input: StagePromptInput): string {
         ? "- When the stage's question flow asks the person, or you need an answer that changes what you produce and cannot decide it yourself, call the ask_question tool with every question of this round (choices and your recommended answer for each), then end your reply. This conversation resumes with the answers. Never put questions in your reply text."
         : "- Do not ask the person questions in your reply; a gate after the stage collects their answer.",
       "- When the stage is done, reply with a short stage summary.",
-      "- If the stage defines units of work, list each as a line `unit: <id> <title>`, and each dependency as `depends: <unit> <other>`.",
+      "- If the stage defines units of work, list each as a line `unit: <id> <title>`, and each dependency as `depends: <unit> <other>`; with no dependencies, write no `depends:` line.",
       "- Name a deployment environment with a line `environment: <name>`, and a tracker issue with `tracker: <KEY-123>`.",
     ].join("\n"),
   ];

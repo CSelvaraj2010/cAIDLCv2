@@ -40,6 +40,30 @@ export const restartSchema = z.object({
 
 export type Restart = z.infer<typeof restartSchema>;
 
+/**
+ * A lane run's input (ADR 0005, slice 32): one unit's per-unit stages, run on the lane engine. Its records go
+ * to the parent run's execution. The parent hands over what its own steps decided, so a lane repeats none of them.
+ */
+export const laneInputSchema = z.object({
+  parentRunId: z.string().min(1),
+  laneId: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+  title: z.string().max(300).default(""),
+  wave: z.number().int().positive(),
+  /** The lane's branch, made from `base` (the intent branch once it exists). Null without a repository. */
+  branch: z
+    .object({ repository: z.string(), url: z.string(), base: z.string(), name: z.string(), host: z.string() })
+    .nullable(),
+  stages: z
+    .array(z.object({ stageId: z.string().min(1), phaseId: z.string().min(1), blockOwner: z.string().min(1), blockVersion: z.number().int().positive() }))
+    .min(1),
+  /** The parent's pin-workflow and scope-ceremony results. */
+  pinned: z.record(z.string(), z.unknown()),
+  ceremony: z.record(z.string(), z.unknown()),
+  ruleRefs: z.array(z.object({ layer: z.string(), ruleId: z.string() })).default([]),
+});
+
+export type LaneInput = z.infer<typeof laneInputSchema>;
+
 export const intentInputSchema = z.object({
   sessionId: z.string().uuid(),
   text: z.string().min(1),
@@ -63,6 +87,8 @@ export const intentInputSchema = z.object({
   tracker: intentTrackerSchema.optional(),
   /** The workflow version this run walks (ADR 0004). Absent runs walk the baseline the worker imported. */
   workflow: workflowPinSchema.optional(),
+  /** Set on a lane run (slice 32): the unit and stages it runs for its parent. */
+  lane: laneInputSchema.optional(),
   /** The published toolchain image the space picked (slice 31). Absent, stages run in the standard image. */
   toolchain: z.object({ id: z.string().min(1).max(40), image: imageRefSchema }).optional(),
 });

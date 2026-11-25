@@ -17,8 +17,9 @@ import { serveGraphHttp } from "@caidlc/mcp";
 import { compileBaseline, loadPlan, vendoredPlanRoot } from "@caidlc/plan";
 import { DockerSandbox, stageImage } from "@caidlc/sandbox-docker";
 import { PostgresSession } from "@caidlc/session";
-import { createIntentWorkflow, INTENT_WORKFLOW_ID } from "@caidlc/workflow";
+import { createIntentWorkflow, createLaneWorkflow, INTENT_WORKFLOW_ID, LANE_WORKFLOW_ID, type StageStep } from "@caidlc/workflow";
 import { Pool } from "pg";
+import { PgBoss } from "pg-boss";
 import { WorkflowEngine } from "pg-workflows";
 
 /** The stage's domains are set per CLI when its sandbox is provisioned. */
@@ -139,9 +140,10 @@ export async function compose(databaseUrl: string) {
   const sandbox = new DockerSandbox();
   try {
     await sandbox.openEgress(egressDomains);
-    const intent = createIntentWorkflow(
-      session,
-      {
+    // The lane engine (slice 32): its own job queue and workers, so construction lanes run side by side
+    // while intent runs keep one worker. Set once it starts, below; lanes start only after that.
+    let laneEngine: WorkflowEngine | undefined;
+    const stageStep: StageStep = {
         sandbox,
         resources: { image: stageImage },
         policy: stagePolicy,
@@ -195,16 +197,22 @@ export async function compose(databaseUrl: string) {
             throw error;
           }
         },
-      },
-      artifacts,
-      graph,
-      catalog,
-      execution,
-      space,
-      codekb,
-      memory,
-      workflowPin,
-    );
+        lanes: {
+          start: async (input) => {
+            if (!laneEngine) throw new Error("The lane engine is not running");
+            const run = await laneEngine.startWorkflow({ workflowId: LANE_WORKFLOW_ID, input });
+            return { runId: run.id };
+          },
+          status: async (runId) => {
+            if (!laneEngine) throw new Error("The lane engine is not running");
+            const run = await laneEngine.getRun({ runId });
+            return { status: run.status, output: run.output, error: run.error };
+          },
+        },
+    };
+    const deps = [session, stageStep, artifacts, graph, catalog, execution, space, codekb, memory, workflowPin] as const;
+    const intent = createIntentWorkflow(...deps);
+    const laneWorkflow = createLaneWorkflow(...deps);
     // The park-release timeout and a gate answer are two jobs for one run.
     // One worker finishes the release before it takes the answer.
     if (process.env.WORKFLOW_RUN_WORKERS === undefined) {
@@ -220,6 +228,18 @@ export async function compose(databaseUrl: string) {
       console.error(`[worker] job queue error: ${error.message}`),
     );
     await engine.start();
+    // Lane runs never wait on a person, so several workers on their own queue cannot race a gate answer.
+    const laneWorkers = Math.max(1, Math.min(32, Number(process.env.CAIDLC_LANE_WORKERS ?? 8) || 8));
+    const lanesBoss = new PgBoss({ db: { executeSql: (text: string, values?: unknown[]) => pool.query(text, values) }, schema: "pgboss_v12_caidlc_lanes" });
+    lanesBoss.on("error", (error: Error) => console.error(`[worker] lane queue error: ${error.message}`));
+    laneEngine = new WorkflowEngine({ pool, boss: lanesBoss, workflows: [laneWorkflow] });
+    const intentWorkers = process.env.WORKFLOW_RUN_WORKERS;
+    process.env.WORKFLOW_RUN_WORKERS = String(laneWorkers);
+    try {
+      await laneEngine.start();
+    } finally {
+      process.env.WORKFLOW_RUN_WORKERS = intentWorkers;
+    }
     return {
       pool,
       session,
@@ -232,6 +252,11 @@ export async function compose(databaseUrl: string) {
       graph,
       sandbox,
       engine,
+      lanes: {
+        cancel: async (laneRunId: string) => {
+          if (laneEngine) await laneEngine.cancelWorkflow({ runId: laneRunId });
+        },
+      },
       catalog,
       tenantSettings,
       workflowId: INTENT_WORKFLOW_ID,

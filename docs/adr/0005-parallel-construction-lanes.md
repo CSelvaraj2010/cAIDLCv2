@@ -33,3 +33,40 @@ Upstream AI-DLC repeats the construction stages for each unit of work: functiona
 ## Open
 
 - Kiro stays out.
+
+## Slice 32 addendum: the spike and the scheduler
+
+Spike result: one child run per lane, on a second engine.
+- A pg-workflows step holds an exclusive lock on its run's row while it runs, and a run waits on one `waitFor` at a time. Concurrent steps in one run would serialize, and lanes cannot share the parent's run.
+- An event sent to a run that is not waiting for it is lost. Raising `WORKFLOW_RUN_WORKERS` for the intent queue would bring back the race between a park release and a gate answer.
+- So the worker runs a second `WorkflowEngine` for lanes: its own pg-boss schema (`pgboss_v12_caidlc_lanes`), its own queue, and `CAIDLC_LANE_WORKERS` workers (default 8, at most 32). Intent runs keep one worker. Both engines share `workflow_runs`.
+- A lane run never waits on a person, so its workers cannot race a gate answer.
+
+The lane run (`intent-lane`) is the intent handler in lane mode:
+- Its records go to the parent's execution. Its stage instances are `<run>:<stage>--<unit>`, and its artifacts are recorded under `<stage>--<unit>`, so lanes do not overwrite one another.
+- It takes what the parent decided (the pin, the ceremony, the rule refs, and its branch) and repeats none of the parent's set-up steps.
+- It never waits on a person. There are no plan, summary, approval, learning, or phase gates and no reviewer. A question takes the recommended answers.
+- A failed stage ends the lane with `{ failed }`.
+- The registered workflow is a wrapper with no parsed steps, so it completes when the handler returns.
+
+The parent schedules lanes. Runs pinned at engine version 10 or later know their per-unit stages (`for_each: unit-of-work`) from the stage blocks.
+- At the first per-unit stage, if earlier stages declared units, the parent records the lanes and loops.
+- `lanes:start#k` unblocks lanes whose dependencies have merged. It starts up to `parallelism` lanes: the first wave is the walking skeleton alone, and nothing starts after a failure. Each wave branches from the intent branch as integrated so far.
+- `lanes:wait#k` is a pg-workflows poll every 30 seconds, which parks the parent and frees the intent worker.
+- `lanes:settle#k` integrates each finished lane into the intent branch with `--no-ff`, one at a time, or records it as failed. A conflict fails the lane and leaves the intent branch as it was. Lane delivery notes join the parent's, so delivery runs once after the lanes.
+- Build and test, and the CI pipeline, then run once on the intent branch.
+- Until slice 33 adds halt-and-ask, a failed lane fails the run once the running lanes finish.
+- Cancelling a run with running lanes cancels them too.
+
+Other changes:
+- `assertHonoredSettings` no longer refuses parallelism above 1.
+- `ENGINE_VERSION` is 10. `RESUMABLE_ENGINE_VERSION` stays 9, because version 10 adds steps only for runs pinned at 10.
+- Found in the live check and fixed:
+  - `depends: none` reads as no dependencies, and the stage prompt now says to leave the line out.
+  - A lane stage's duration and usage metrics name its unit (`duration:code-generation--greet-module`).
+  - The end-of-run `record-lanes` step no longer re-records lanes that ran, which had reset their status, branch, and wave.
+- Live check (Haiku, parallelism 2, a feature intent trimmed to workspace-scaffold, units-generation, and code-generation):
+  - Units-generation declared two units.
+  - The walking skeleton `farewell-module` ran alone in wave 1, committed `src/farewell.ts` on `…--s1-unit-farewell-module`, and integrated.
+  - `greet-module` then ran in wave 2 from the integrated intent branch and integrated `src/greet.ts`.
+  - The intent branch holds both files through two `--no-ff` merge commits. Delivery recorded two units, and the run reached its human gate.

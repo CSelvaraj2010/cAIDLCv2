@@ -111,6 +111,9 @@ type LaneRow = {
   unit_slug: string;
   status: string;
   depends_on: string[] | null;
+  run_id?: string | null;
+  branch?: string | null;
+  wave?: number | null;
 };
 
 type SensorRow = {
@@ -661,9 +664,9 @@ export class PostgresExecution implements ExecutionStore {
       await client.query(`delete from execution_lanes where execution_id = $1`, [executionId]);
       for (const lane of parsed) {
         await client.query(
-          `insert into execution_lanes (execution_id, lane_id, unit_slug, status, depends_on)
-           values ($1, $2, $3, $4, $5)`,
-          [lane.executionId, lane.laneId, lane.unitSlug, lane.status, lane.dependsOn],
+          `insert into execution_lanes (execution_id, lane_id, unit_slug, status, depends_on, run_id, branch, wave)
+           values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [lane.executionId, lane.laneId, lane.unitSlug, lane.status, lane.dependsOn, lane.runId, lane.branch, lane.wave],
         );
       }
       await client.query("commit");
@@ -677,13 +680,41 @@ export class PostgresExecution implements ExecutionStore {
 
   async lanes(executionId: string): Promise<ConstructionLane[]> {
     const result = await this.pool.query<LaneRow>(
-      `select execution_id, lane_id, unit_slug, status, depends_on
+      `select execution_id, lane_id, unit_slug, status, depends_on, run_id, branch, wave
        from execution_lanes
        where execution_id = $1
        order by lane_id`,
       [executionId],
     );
     return result.rows.map(toLane);
+  }
+
+  async setLane(
+    executionId: string,
+    laneId: string,
+    update: { status: ConstructionLane["status"]; runId?: string | null; branch?: string | null; wave?: number | null },
+  ): Promise<void> {
+    const status = constructionLaneSchema.shape.status.parse(update.status);
+    const result = await this.pool.query(
+      `update execution_lanes set status = $3,
+         run_id = case when $4::boolean then $5 else run_id end,
+         branch = case when $6::boolean then $7 else branch end,
+         wave = case when $8::boolean then $9::integer else wave end,
+         updated_at = now()
+       where execution_id = $1 and lane_id = $2`,
+      [
+        executionId,
+        laneId,
+        status,
+        update.runId !== undefined,
+        update.runId ?? null,
+        update.branch !== undefined,
+        update.branch ?? null,
+        update.wave !== undefined,
+        update.wave ?? null,
+      ],
+    );
+    if (result.rowCount === 0) throw new Error(`Execution ${executionId} has no lane ${laneId}`);
   }
 
   async recordWaits(executionId: string, waits: readonly IntegrationWaitInput[]): Promise<void> {
@@ -899,6 +930,9 @@ function toLane(row: LaneRow): ConstructionLane {
     unitSlug: row.unit_slug,
     status: row.status,
     dependsOn: row.depends_on ?? [],
+    runId: row.run_id ?? null,
+    branch: row.branch ?? null,
+    wave: row.wave ?? null,
   });
 }
 

@@ -92,3 +92,28 @@ test("a lane plan rejects a missing unit, a self dependency, a cycle, and two fo
     /Unit web is missing from the lane plan/,
   );
 });
+
+test("lanes: the walking skeleton runs alone, then up to parallelism; dependents wait; a failure halts new starts", async () => {
+  const { scheduleLanes, laneBranch, isPerUnitStage } = await import("./lane.js");
+  const lane = (laneId: string, status: string, dependsOn: string[] = []) => ({ laneId, status: status as never, dependsOn });
+  // Skeleton: only the first ready lane, and nothing else until it is integrated.
+  assert.deepEqual(scheduleLanes([lane("api", "READY"), lane("ui", "READY"), lane("db", "READY")], 4).start, ["api"]);
+  assert.deepEqual(scheduleLanes([lane("api", "RUNNING"), lane("ui", "READY")], 4).start, []);
+  // After it: parallelism minus running, and a lane whose dependency merged is unblocked and may start.
+  const after = scheduleLanes([lane("api", "MERGED"), lane("ui", "READY"), lane("db", "READY"), lane("web", "BLOCKED", ["api"]), lane("ops", "BLOCKED", ["ui"])], 2);
+  assert.deepEqual(after.unblock, ["web"]);
+  assert.deepEqual(after.start, ["ui", "db"]);
+  assert.deepEqual(scheduleLanes([lane("api", "MERGED"), lane("ui", "RUNNING"), lane("db", "READY")], 1).start, []);
+  // A failed lane halts new starts; done once nothing runs or starts.
+  const halted = scheduleLanes([lane("api", "MERGED"), lane("ui", "FAILED"), lane("db", "READY")], 4);
+  assert.deepEqual([halted.start, halted.halted, halted.done], [[], true, true]);
+  assert.equal(scheduleLanes([lane("api", "MERGED"), lane("ui", "MERGED")], 4).done, true);
+  assert.equal(laneBranch("aidlc/fix-login-abc123", 2, "billing-api"), "aidlc/fix-login-abc123--s2-unit-billing-api");
+  assert.equal(isPerUnitStage("---\nslug: code-generation\nfor_each: unit-of-work\n---\n# x"), true);
+  assert.equal(isPerUnitStage("---\nslug: build-and-test\n---\nfor_each: unit-of-work"), false);
+});
+
+test("`depends: none` means no dependencies, as `environment: none` does", () => {
+  const units = snapshotStageDelivery("units-generation", "unit: greet-module Greeting helper\nunit: farewell-module Farewell helper\ndepends: none\n").units;
+  assert.deepEqual(units.map((unit) => [unit.id, unit.dependsOn]), [["greet-module", []], ["farewell-module", []]]);
+});

@@ -170,6 +170,14 @@ create table if not exists execution_lanes (
   primary key (execution_id, lane_id)
 );
 
+-- Slice 32 (ADR 0005): lanes run, integrate, fail, or are skipped; each has its own run, branch, and wave.
+alter table execution_lanes drop constraint if exists execution_lanes_status_check;
+alter table execution_lanes add constraint execution_lanes_status_check
+  check (status in ('READY', 'RUNNING', 'BLOCKED', 'COMPLETE', 'MERGED', 'FAILED', 'SKIPPED'));
+alter table execution_lanes add column if not exists run_id text;
+alter table execution_lanes add column if not exists branch text;
+alter table execution_lanes add column if not exists wave integer;
+
 create table if not exists execution_delivery (
   execution_id text primary key references executions (id),
   body jsonb not null

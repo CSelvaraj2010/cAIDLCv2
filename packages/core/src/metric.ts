@@ -26,7 +26,8 @@ const executionMetricObject = z.object({
   executionId: z.string().min(1),
   metricId: z
     .string()
-    .regex(/^(?:duration|input-tokens|output-tokens|cache-read-tokens|cost)(?::[a-z0-9]+(?:-[a-z0-9]+)*)?$/),
+    // A lane stage's metrics name its unit: `duration:code-generation--billing-api` (ADR 0005).
+    .regex(/^(?:duration|input-tokens|output-tokens|cache-read-tokens|cost)(?::[a-z0-9]+(?:-[a-z0-9]+)*(?:--[a-z0-9]+(?:-[a-z0-9]+)*)?)?$/),
   name: z.enum(metricNames),
   value: z.number().nonnegative(),
   at: z.string().datetime(),
@@ -103,7 +104,9 @@ export function executionMetrics(events: readonly CollectedEvent[]): ExecutionMe
     }
     const at = readAt(event.at, start.stageId);
     const value = elapsed(start.at, at, start.stageId);
-    const metricId = `duration:${start.stageId}`;
+    // A construction lane's stage instance is `<run>:<stage>--<unit>` (ADR 0005): each lane stage has its own duration.
+    const scoped = instanceId.slice(instanceId.indexOf(":") + 1);
+    const metricId = scoped.startsWith(`${start.stageId}--`) ? `duration:${scoped}` : `duration:${start.stageId}`;
     const earlier = metrics.find((metric) => metric.metricId === metricId);
     if (earlier && start.attempt === 1) {
       throw new Error(`Stage ${start.stageId} has two durations`);
@@ -155,7 +158,9 @@ export function executionMetrics(events: readonly CollectedEvent[]): ExecutionMe
     ];
     for (const [name, value] of values) {
       if (value === null) continue;
-      const metricId = `${metricPrefix[name]}:${stageId}`;
+      // A lane's stage usage is its own (ADR 0005), like its duration.
+      const scoped = stageInstanceId.slice(stageInstanceId.indexOf(":") + 1);
+      const metricId = scoped.startsWith(`${stageId}--`) ? `${metricPrefix[name]}:${scoped}` : `${metricPrefix[name]}:${stageId}`;
       const earlier = metrics.find((metric) => metric.metricId === metricId);
       if (earlier && (attempts.get(stageInstanceId) ?? 1) === 1) {
         throw new Error(`Stage ${stageId} reported usage twice`);

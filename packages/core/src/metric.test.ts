@@ -153,3 +153,21 @@ test("a revised stage adds each attempt's duration and usage; the same attempt t
   assert.equal(value("cost:code-generation"), 1);
   assert.throws(() => executionMetrics([started(1, 0), finished(5), started(1, 10), finished(18)]), /started twice/);
 });
+
+test("two lanes running the same stage each get their own duration and usage (ADR 0005)", () => {
+  const at = (second: number) => new Date(Date.UTC(2026, 10, 24, 1, 0, second)).toISOString();
+  const usage = { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, costUsd: 0.01 };
+  const metrics = executionMetrics([
+    { type: "stage-started", at: at(0), payload: { stageInstanceId: "run_1:code-generation--api", stageId: "code-generation", attempt: 1 } },
+    { type: "stage-started", at: at(1), payload: { stageInstanceId: "run_1:code-generation--ui", stageId: "code-generation", attempt: 1 } },
+    { type: "stage-usage", at: at(2), payload: { stageInstanceId: "run_1:code-generation--api", stageId: "code-generation", usage } },
+    { type: "stage-finished", at: at(3), payload: { stageInstanceId: "run_1:code-generation--api", outputSeq: 1 } },
+    { type: "stage-usage", at: at(4), payload: { stageInstanceId: "run_1:code-generation--ui", stageId: "code-generation", usage } },
+    { type: "stage-finished", at: at(5), payload: { stageInstanceId: "run_1:code-generation--ui", outputSeq: 2 } },
+  ] as never);
+  const ids = metrics.map((metric) => `${metric.metricId}=${metric.value}`);
+  assert.ok(ids.includes("duration:code-generation--api=3000"));
+  assert.ok(ids.includes("duration:code-generation--ui=4000"));
+  assert.ok(ids.includes("duration=7000"));
+  assert.equal(metrics.find((metric) => metric.metricId === "cost")?.value, 0.02);
+});
