@@ -521,8 +521,9 @@ export {
   linearTracker,
   trackerBindingSchema,
   trackerKinds,
+  trackerStatusOf,
 } from "./tracker.js";
-export type { IntentTracker, Tracker, TrackerBinding, TrackerIssue, TrackerIssueDetail, TrackerKind, TrackerTeam } from "./tracker.js";
+export type { IntentTracker, Tracker, TrackerBinding, TrackerStatus, TrackerIssue, TrackerIssueDetail, TrackerKind, TrackerTeam } from "./tracker.js";
 export { adfToMarkdown, jiraSite, jiraTracker, markdownToAdf } from "./jira.js";
 export {
   STANDARD_TOOLCHAIN_ID,

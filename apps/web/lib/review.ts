@@ -1,5 +1,6 @@
 import "server-only"
 
+import { trackerStatusOf, type TrackerStatus } from "@caidlc/core"
 import { pool } from "@/lib/db"
 
 export type ReviewColumn = "Needs retry" | "Open" | "Merged" | "Closed"
@@ -19,6 +20,8 @@ export type ReviewCard = {
   runStatus: string
   /** The last delivery error, for a run holding at its delivery-failed gate. */
   error: string | null
+  /** The tracker issue the intent came from, and whether delivery reached it (slice 34). */
+  tracker: TrackerStatus | null
 }
 
 type Row = {
@@ -32,6 +35,7 @@ type Row = {
   waits: { wait_id: string; status: string; next_check_at: string | null }[] | null
   delivery_gate: boolean
   delivery_error: string | null
+  tracker_events: { type: string; payload: unknown }[] | null
 }
 
 const columnOf: Record<string, ReviewColumn> = { OPEN: "Open", MERGED: "Merged", CLOSED: "Closed" }
@@ -48,7 +52,10 @@ export async function reviewCards(spaceId: string): Promise<ReviewCard[]> {
        (select json_agg(json_build_object('wait_id', w.wait_id, 'status', w.status, 'next_check_at', w.next_check_at))
           from execution_waits w where w.execution_id = x.id and w.kind = 'PR') as waits,
        exists (select 1 from execution_gates g where g.execution_id = x.id and g.status = 'PENDING' and g.gate_id like 'delivery-failed%') as delivery_gate,
-       (select payload->>'message' from execution_events v where v.execution_id = x.id and v.type = 'delivery-failed' order by seq desc limit 1) as delivery_error
+       (select payload->>'message' from execution_events v where v.execution_id = x.id and v.type = 'delivery-failed' order by seq desc limit 1) as delivery_error,
+       (select json_agg(json_build_object('type', t.type, 'payload', t.payload) order by t.seq) from execution_events t
+          where t.execution_id = x.id
+            and t.type in ('tracker-linked', 'tracker-synced', 'tracker-completed', 'tracker-sync-failed', 'delivery-merged')) as tracker_events
      from executions x
      left join execution_delivery d on d.execution_id = x.id
      where x.space_id = $1
@@ -62,6 +69,7 @@ export async function reviewCards(spaceId: string): Promise<ReviewCard[]> {
   const cards: ReviewCard[] = []
   for (const row of result.rows) {
     const title = (row.title ?? row.id).split(/\r?\n/)[0]?.slice(0, 140) ?? row.id
+    const tracker = trackerStatusOf(row.tracker_events ?? [])
     if (row.delivery_gate) {
       cards.push({
         runId: row.id,
@@ -76,6 +84,7 @@ export async function reviewCards(spaceId: string): Promise<ReviewCard[]> {
         nextCheckAt: null,
         runStatus: row.status,
         error: row.delivery_error,
+        tracker,
       })
       continue
     }
@@ -94,6 +103,7 @@ export async function reviewCards(spaceId: string): Promise<ReviewCard[]> {
         nextCheckAt: wait?.next_check_at ?? null,
         runStatus: row.status,
         error: null,
+        tracker,
       })
     }
   }

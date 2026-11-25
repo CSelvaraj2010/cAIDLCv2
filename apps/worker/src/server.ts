@@ -1,5 +1,5 @@
 import { bindTrackerTeams, trackerIssueIntent, trackerIssues, trackerTeams, type TrackerDeps } from "./trackers.js";
-import { checkDelivery, type WatchDeps } from "./delivery-watch.js";
+import { checkDelivery, resyncTracker, type WatchDeps } from "./delivery-watch.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
@@ -26,6 +26,7 @@ const RUN_ID = /^[A-Za-z0-9_-]{1,128}$/;
  * POST /intents                     { text, scopeId?, spaceId?, depth?, testStrategy?, skipStages?, attachments?, draftId? } -> 202 { sessionId, runId }
  * GET  /intents/:runId                                      -> 200 run view
  * POST /intents/:runId/answer       { text } or { decision, feedback?, skipTo?, text? } or { questions } -> 202
+ * POST /intents/:runId/sync-tracker Retries a failed tracker comment, or the close on merge (slice 34) -> 200
  * POST /intents/:runId/repair       Repair execution: lost lane runs fail, a parked lane poll is woken (slice 33) -> 200
  * POST /intents/:runId/learn        { stageId, selections } -> 202
  * POST /compose                    { spaceId?, text, scopes } -> 200 { scopeId, why, text }
@@ -126,6 +127,10 @@ async function handle(
         const body = await readJson(request);
         await answerLearning(deps, runId, body.stageId, body.selections);
         send(response, 202, { runId });
+        return;
+      }
+      if (parts[2] === "sync-tracker" && method === "POST") {
+        send(response, 200, await resyncTracker(deps as WatchDeps, runId));
         return;
       }
       if (parts[2] === "repair" && method === "POST") {

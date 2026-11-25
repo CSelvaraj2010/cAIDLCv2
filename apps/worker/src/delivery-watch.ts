@@ -1,7 +1,9 @@
 import {
   branchMerged,
   nextWaitCheck,
+  trackerStatusOf,
   type DeliveryRecord,
+  type TrackerStatus,
   type IntegrationWait,
   type IntentTracker,
   type PullRequestState,
@@ -31,7 +33,43 @@ export type WatchDeps = OperationDeps & {
   merged?: typeof branchMerged;
   /** The merge comment and the move to the issue's completed state (slice 27). Never fails the check. */
   trackerMerged?: (input: { spaceId: string; tracker: IntentTracker; runId: string; delivery: DeliveryRecord }) => Promise<string | null>;
+  /** The delivery comment again (slice 34), for a retry after the run's own tracker-sync failed. */
+  trackerDelivered?: (input: { spaceId: string; tracker: IntentTracker; runId: string; delivery: DeliveryRecord }) => Promise<void>;
 };
+
+/**
+ * Retries a run's failed tracker sync (slice 34): the delivery comment, or, when the work had merged, the merge
+ * comment and the move to the completed state. The outcome is recorded either way; a retry that fails again
+ * reports why.
+ */
+export async function resyncTracker(deps: WatchDeps, runId: string): Promise<TrackerStatus> {
+  const header = await deps.execution.get(runId);
+  if (!header) throw new OperationError(404, `Run ${runId} has no execution record`);
+  const status = trackerStatusOf(await deps.execution.events(runId));
+  if (!status) throw new OperationError(409, "This intent did not come from a tracker issue");
+  if (status.state !== "failed") throw new OperationError(409, `${status.key} is already in sync`);
+  const tracker = ((await deps.engine.getRun({ runId })).input as { tracker?: IntentTracker } | undefined)?.tracker;
+  if (!tracker || !header.spaceId) throw new OperationError(409, "This run has no tracker issue to sync");
+  const delivery = await deps.execution.delivery(runId);
+  const sync = { spaceId: header.spaceId, tracker, runId, delivery };
+  try {
+    if (status.merged) {
+      if (!deps.trackerMerged) throw new OperationError(503, "This worker cannot reach trackers");
+      const completedAs = await deps.trackerMerged(sync);
+      await deps.execution.appendEvent(runId, "tracker-completed", { key: tracker.key, state: completedAs, retried: true });
+    } else {
+      if (!deps.trackerDelivered) throw new OperationError(503, "This worker cannot reach trackers");
+      await deps.trackerDelivered(sync);
+      await deps.execution.appendEvent(runId, "tracker-synced", { key: tracker.key, url: tracker.url, retried: true });
+    }
+  } catch (error) {
+    if (error instanceof OperationError) throw error;
+    const message = error instanceof Error ? error.message : "The tracker could not be reached";
+    await deps.execution.appendEvent(runId, "tracker-sync-failed", { key: tracker.key, message });
+    throw new OperationError(503, message);
+  }
+  return trackerStatusOf(await deps.execution.events(runId)) as TrackerStatus;
+}
 
 export type WaitCheck = { waitId: string; status: IntegrationWait["status"]; url: string | null; error?: string };
 
