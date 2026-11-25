@@ -2,7 +2,7 @@
 
 Resume from this file. `CONTEXT.md` is the glossary. `docs/prd.md` is the requirements. `docs/features.md` is the landed, aimed-at, and out lists. `docs/adr/0001-sample-models-on-postgres.md` is the architecture record. Private agent-memory files are not this handoff.
 
-The eight slices have landed: memory templates, code knowledge base freshness and focused merge, units of work, real pull requests, git file traceability, environments, plan approval with summary confirmation and per-stage approval, and the harness CLIs `claude`, `codex`, and `opencode`. Construction lanes, integration waits, and execution metrics have landed after that list. Aimed at is membership with WorkOS AuthKit, real-time collaboration on Postgres and Docker (`docs/adr/0002-collaboration-on-postgres.md`), and hosted pull requests on GitHub and Azure DevOps (`docs/adr/0003-hosted-pull-requests.md`). It also includes an editable Composer with block forks and saved workflow versions (`docs/adr/0004-editable-composer-and-forks.md`). It also includes parallel construction lanes (`docs/adr/0005-parallel-construction-lanes.md`). Kiro stays out. That is the same split as Landed, Aimed at, and Out in `docs/features.md`.
+The eight slices have landed: memory templates, code knowledge base freshness and focused merge, units of work, real pull requests, git file traceability, environments, plan approval with summary confirmation and per-stage approval, and the harness CLIs `claude`, `codex`, and `opencode`. Construction lanes, integration waits, and execution metrics have landed after that list. Aimed at is membership with WorkOS AuthKit, real-time collaboration on Postgres and Docker (`docs/adr/0002-collaboration-on-postgres.md`), and hosted pull requests on GitHub and Azure DevOps (`docs/adr/0003-hosted-pull-requests.md`). The editable Composer with block forks and saved workflow versions (`docs/adr/0004-editable-composer-and-forks.md`, slices 28 to 30), tenants (`docs/adr/0010-tenants.md`, slices 31 to 31c), and parallel construction lanes (`docs/adr/0005-parallel-construction-lanes.md`, slices 32 and 33) have since landed. Kiro stays out. That is the same split as Landed, Aimed at, and Out in `docs/features.md`.
 
 The host snapshots each unit's paths and bodies, and each `environment: name` line, before that stage's sandbox is destroyed. `deliver` calls `openRecordedDelivery`. That opens the local git refs and the execution stores the returned heads, traced files, and environments. `intent-pr` is one pull request. `pr-per-unit` is one pull request per unit. A declared file with an empty trace fails delivery. A unit with no snapshotted file stays on the run, and `pr-per-unit` does not open a pull request for it. Summary confirmation parks after that single destroy.
 
@@ -62,13 +62,29 @@ Slice 27 added Linear intake and lifecycle comments (no engine version change: t
 
 Slice 27b added Jira Cloud behind slice 27's tracker interface (no engine change; the run's tracker carries its kind). It uses an API token with the account's email; a Jira OAuth grant is not built. Like Linear, it is unit-tested against a fake REST API and not yet run against a real Jira site. Milestone 5 now has every slice built; its exit still needs real GitHub and Azure DevOps pull requests, which need the user's repositories and tokens.
 
+Slice 28 added catalog writes (ADR 0004; no engine version change, because a run with no `input.workflow` walks the `SYSTEM` baseline as before). A saved version pins each stage, scope and rule to a fork or `SYSTEM` version, so later fork edits never change it. The catalog's Postgres test creates its own schema, so it is safe to run against the local database.
+
+Slice 29 added the editable Composer. Client components import `@caidlc/core/composer-insights`, not the `@caidlc/core` barrel, which would pull `node:child_process` into the browser bundle.
+
+Slice 30 added the workflow choice per space (baseline, latest saved, or pinned), which completes Milestone 6. A start that names no version uses the space's choice, and a pinned version the catalog no longer holds is refused with 409.
+
+Slice 31 added Platform settings (ADR 0009). Slices 31b and 31c then made every Platform concept belong to a tenant (ADR 0010): a tenant is an organisation that owns its spaces, its settings, keys, forks and saved versions; operators are install-wide and only create tenants. The migrations put every existing space, the slice 31 settings, the platform keys, and the `default`-owned catalog rows and pins in a `default` tenant, and made platform admins operators and default-tenant admins. The catalog's foreign keys are dropped and restored around the owner move. Run the membership tests with `--test-concurrency=1`, because they create the same tables. Build any new Platform concept per tenant.
+
+Slice 32 added construction lanes (engine version 10; `RESUMABLE_ENGINE_VERSION` stays 9, and runs pinned before 10 run their units in sequence). A pg-workflows step holds its run's row lock for the whole step and a run waits on one event at a time, so each lane is a child run on a second engine with its own pg-boss schema (`pgboss_v12_caidlc_lanes`) and `CAIDLC_LANE_WORKERS` workers (default 8); intents keep one worker, since more brings back the gate-answer race. The parent waits on lanes with `step.poll` (at least 30 s), which parks it; a parked poll returns no data, so read it only through `?.`. Step ids are parsed from the handler source, only on an object named `step`, and duplicates are refused, so a lane workflow ends with a `lane-finished` step.
+
+Slice 33 added the lane gates (`lanes:skeleton`, `lanes:batch@w`, `lanes:halt@n`), the Lanes tab, and Repair execution (`POST /intents/:id/repair`). A retried lane's stages number their attempts after the earlier ones, so metrics stay one per attempt.
+
+Slice 34 surfaced tracker delivery on Review and Intake and added Retry tracker sync (`POST /intents/:id/sync-tracker`). The state is read from the run's events (`trackerStatusOf`), not stored. Like slices 27 and 27b it is not checked against real Linear or Jira, which would post on the user's issues.
+
+Slice 35 closed the Space settings gaps: General > Runs (park release 0 to 900 s, max parallel units, pull requests) and Source Control's Verify (`POST /repository/verify`, `space_repositories.verified_at`). Every planned slice is now built. Still unchecked live, because they need the user's accounts: real GitHub and Azure DevOps pull requests (Milestone 5's exit), posting to Linear and Jira, and a two-account WorkOS sign-in (Milestone 3's exit).
+
 The reassessment found that a stage cannot yet do real work on a repository. The `claude` command is the loop in `packages/sandbox/docker/image/harness.mjs`: at most 8 turns, 2,048 output tokens a turn, and the first 4,000 characters of the stage body. It is not Claude Code. The workspace holds only `stage.md`, with no repository checkout. The stage image installs the Anthropic SDK, an MCP client, and undici, so `codex exec` and `opencode run` have no binary to run. That was confirmed on 2026-11-16 in a `caidlc-stage:local` container with no network: `codex`, `opencode`, `claude`, and `git` are not found, and both commands exit 127. The Landed lines in `docs/features.md` now say so. Slice 2a replaced that loop with the real CLIs, an assembled prompt, streamed output, and token and cost capture. The repository checkout is slice 2b.
 
 A slice that changes a workflow step ships with a version guard. Do not resume a run that parked before it.
 
 ## Already in the tree
 
-The landed list in `docs/features.md` is what this tree already does, through the harness CLI selection and the read-only Composer. The workflow steps live in `packages/workflow/src/intent.ts`. The only caller is `apps/worker/src/compose.ts`. Worker commands live in `apps/worker/src/main.ts`:
+The landed list in `docs/features.md` is what this tree already does, through slice 35. The workflow steps live in `packages/workflow/src/intent.ts`. The only caller is `apps/worker/src/compose.ts`. Worker commands live in `apps/worker/src/main.ts`:
 
 ```
 pnpm --filter @caidlc/worker dev serve
@@ -99,7 +115,7 @@ pnpm `10.33.4`. Node `>=22.12.0`. Workspace globs are `apps/*`, `packages/*`, an
 | Path | Package | Role |
 | --- | --- | --- |
 | `apps/worker` | `@caidlc/worker` | Orchestrator process. Commands `start`, `answer`, `learn`, `mcp`. |
-| `apps/web` | `web` | Composer. Read-only today; editing is aimed at. |
+| `apps/web` | `web` | Web app: the shell, session view, settings, and the Composer (editable since slice 29, at `/tenant/workflows`). |
 | `packages/core` | `@caidlc/core` | Shared interfaces, including sensor, learning, delivery, and pause rules. |
 | `packages/session` | `@caidlc/session` | Session store. |
 | `packages/workflow` | `@caidlc/workflow` | Intent workflow. Depends on `pg-workflows`. |
