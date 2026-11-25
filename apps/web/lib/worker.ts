@@ -113,6 +113,11 @@ export async function checkDelivery(runId: string): Promise<DeliveryCheck> {
   return call("POST", `intents/${encodeURIComponent(runId)}/check-delivery`, {}, 30_000)
 }
 
+/** Retries a run's failed tracker sync (slice 34): the delivery comment, or the close once merged. */
+export async function syncTracker(runId: string): Promise<{ state: string; key: string }> {
+  return call("POST", `intents/${encodeURIComponent(runId)}/sync-tracker`, {}, 30_000)
+}
+
 /** Repair execution (slice 33): lost lane runs fail, and a parked lane poll is woken. */
 export async function repairRun(runId: string): Promise<{ lost: string[]; nudged: boolean }> {
   return call("POST", `intents/${encodeURIComponent(runId)}/repair`, {}, 30_000)

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { defaultRuntimeSettings, ENGINE_VERSION, type DeliveryRecord, type ExecutionHeader, type GateState, type IntegrationWait } from "@caidlc/core";
 import type { WorkflowRun } from "pg-workflows";
-import { checkDelivery, pollDeliveries, type WatchDeps } from "./delivery-watch.js";
+import { checkDelivery, pollDeliveries, resyncTracker, type WatchDeps } from "./delivery-watch.js";
 
 const RUN = "run-9";
 const SPACE = "6f1d1b3e-7a52-4a1c-9d7e-2b8c4e1f0a11";
@@ -171,4 +171,42 @@ test("when the run came from a tracker issue, its merge also completes the issue
   };
   assert.equal((await checkDelivery(failing.deps, RUN, NOW)).finished, true);
   assert.equal(failing.calls.events.at(-1)?.type, "tracker-sync-failed");
+});
+
+test("a failed tracker sync retries the delivery comment, or the close once merged, and records the outcome", async () => {
+  const tracker = { kind: "linear", key: "ENG-7", id: "i1", url: "https://linear.app/acme/issue/ENG-7" };
+  const linked = { type: "tracker-linked", payload: tracker };
+  const failed = { type: "tracker-sync-failed", payload: { key: "ENG-7", message: "key refused" } };
+  const harness = (events: { type: string; payload?: unknown }[]) => {
+    const { deps: value, calls } = deps({ host: "github" });
+    const log = [...events];
+    value.execution.events = async () => log as never;
+    value.execution.appendEvent = async (_id, type, payload) => {
+      calls.events.push({ type, payload });
+      log.push({ type, payload });
+      return {};
+    };
+    value.engine.getRun = async () => ({ id: RUN, status: "completed", input: { tracker } }) as WorkflowRun;
+    const synced: string[] = [];
+    value.trackerDelivered = async () => void synced.push("comment");
+    value.trackerMerged = async () => {
+      synced.push("close");
+      return "Done";
+    };
+    return { value, calls, synced };
+  };
+  const delivered = harness([linked, failed]);
+  assert.equal((await resyncTracker(delivered.value, RUN)).state, "commented");
+  assert.deepEqual(delivered.synced, ["comment"]);
+  const merged = harness([linked, { type: "delivery-merged" }, failed]);
+  const after = await resyncTracker(merged.value, RUN);
+  assert.deepEqual([after.state, after.completedAs], ["merged", "Done"]);
+  assert.deepEqual(merged.synced, ["close"]);
+  await assert.rejects(resyncTracker(harness([linked, { type: "tracker-synced" }]).value, RUN), /already in sync/);
+  const again = harness([linked, failed]);
+  again.value.trackerDelivered = async () => {
+    throw new Error("Linear answered 500");
+  };
+  await assert.rejects(resyncTracker(again.value, RUN), /Linear answered 500/);
+  assert.equal(again.calls.events.at(-1)?.type, "tracker-sync-failed");
 });

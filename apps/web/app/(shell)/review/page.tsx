@@ -67,6 +67,33 @@ export default async function ReviewPage() {
   )
 }
 
+/**
+ * The tracker issue an intent came from (slice 34): commented on delivery, then on merge Linear moves it to its
+ * completed state and Jira gets the merge comment only.
+ */
+function TrackerLine({ tracker }: { tracker: NonNullable<ReviewCard["tracker"]> }) {
+  const said =
+    tracker.state === "failed"
+      ? `sync failed: ${tracker.error ?? "the tracker could not be reached"}`
+      : tracker.state === "merged"
+        ? tracker.kind === "jira"
+          ? "merge comment posted (Jira status is not changed)"
+          : `closed${tracker.completedAs ? ` as ${tracker.completedAs}` : ""}`
+        : tracker.state === "commented"
+          ? tracker.kind === "jira"
+            ? "commented; a merge comment follows"
+            : "commented; closes when every pull request merges"
+          : "comments when delivery is recorded"
+  return (
+    <p className={cn("text-xs", tracker.state === "failed" ? "text-destructive" : "text-muted-foreground")}>
+      <a href={tracker.url} target="_blank" rel="noreferrer" className="font-mono font-medium text-brand hover:underline">
+        {tracker.key}
+      </a>{" "}
+      {said}
+    </p>
+  )
+}
+
 function Card({ card, canAct }: { card: ReviewCard; canAct: boolean }) {
   return (
     <article className="space-y-2 rounded-md border bg-card p-3 shadow-sm">
@@ -96,6 +123,8 @@ function Card({ card, canAct }: { card: ReviewCard; canAct: boolean }) {
           {card.column === "Open" && card.nextCheckAt ? <p>Next check {when(card.nextCheckAt)}</p> : null}
         </div>
       )}
+      {card.tracker ? <TrackerLine tracker={card.tracker} /> : null}
+      {card.tracker?.state === "failed" ? <ReviewActions runId={card.runId} kind="tracker" canAct={canAct} /> : null}
       {card.column === "Needs retry" ? (
         <ReviewActions runId={card.runId} kind="retry" canAct={canAct} />
       ) : card.column === "Open" ? (

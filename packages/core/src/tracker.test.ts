@@ -152,3 +152,15 @@ test("the delivery comment links the intent, branch and pull requests; drafts an
   assert.deepEqual(input.tracker, tracker);
   assert.equal(intentInputSchema.safeParse({ ...input, tracker: { ...tracker, key: "eng-12" } }).success, false);
 });
+
+test("a run's tracker status: linked, commented on delivery, closed on merge, and a failed sync until a retry", async () => {
+  const { trackerStatusOf } = await import("./tracker.js");
+  const linked = { type: "tracker-linked", payload: { kind: "linear", key: "ENG-7", url: "https://linear.app/x/issue/ENG-7", id: "i1" } };
+  assert.equal(trackerStatusOf([{ type: "stage-started" }]), null);
+  assert.equal(trackerStatusOf([linked])?.state, "linked");
+  assert.equal(trackerStatusOf([linked, { type: "tracker-synced", payload: {} }])?.state, "commented");
+  const failed = trackerStatusOf([linked, { type: "tracker-synced" }, { type: "delivery-merged" }, { type: "tracker-sync-failed", payload: { message: "key refused" } }]);
+  assert.deepEqual([failed?.state, failed?.error, failed?.merged], ["failed", "key refused", true]);
+  const closed = trackerStatusOf([linked, { type: "tracker-sync-failed", payload: { message: "x" } }, { type: "delivery-merged" }, { type: "tracker-completed", payload: { state: "Done" } }]);
+  assert.deepEqual([closed?.state, closed?.completedAs, closed?.error], ["merged", "Done", null]);
+});

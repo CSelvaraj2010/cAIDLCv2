@@ -1,5 +1,5 @@
 import Link from "next/link"
-import { roleAllows } from "@caidlc/core"
+import { roleAllows, trackerStatusOf } from "@caidlc/core"
 import { AcceptButton } from "@/components/intake/accept-button"
 import { roleOn } from "@/lib/auth"
 import { shellContext } from "@/lib/current-space"
@@ -13,11 +13,20 @@ type Search = Record<string, string | string[] | undefined>
 
 const priorityName: Record<number, string> = { 1: "Urgent", 2: "High", 3: "Medium", 4: "Low" }
 
-/** Where each issue already went: a draft being composed, or a run. */
-async function acceptedIn(spaceId: string): Promise<Map<string, { href: string; label: string }>> {
+type Accepted = { href: string; label: string; tone: "plain" | "done" | "failed" }
+
+/**
+ * Where each issue already went: a draft being composed, or a run, and how far its delivery reached the
+ * issue (slice 34): commented, merged and closed, or a tracker sync that failed and needs a retry on Review.
+ */
+async function acceptedIn(spaceId: string): Promise<Map<string, Accepted>> {
   const [runs, drafts] = await Promise.all([
-    pool().query<{ key: string; id: string }>(
-      `select e.payload->>'key' as key, x.id from execution_events e join executions x on x.id = e.execution_id
+    pool().query<{ key: string; id: string; status: string; tracker_events: { type: string; payload: unknown }[] | null }>(
+      `select e.payload->>'key' as key, x.id, x.status,
+         (select json_agg(json_build_object('type', t.type, 'payload', t.payload) order by t.seq) from execution_events t
+            where t.execution_id = x.id
+              and t.type in ('tracker-linked', 'tracker-synced', 'tracker-completed', 'tracker-sync-failed', 'delivery-merged')) as tracker_events
+       from execution_events e join executions x on x.id = e.execution_id
        where x.space_id = $1 and e.type = 'tracker-linked' and x.status <> 'CANCELLED'
          and not exists (select 1 from execution_events r where r.execution_id = x.id and r.type = 'run-restarted')`,
       [spaceId],
@@ -27,9 +36,20 @@ async function acceptedIn(spaceId: string): Promise<Map<string, { href: string; 
       [spaceId],
     ),
   ])
-  const found = new Map<string, { href: string; label: string }>()
-  for (const row of drafts.rows) found.set(row.key, { href: `/intents/new/${row.id}`, label: "Draft" })
-  for (const row of runs.rows) found.set(row.key, { href: `/intents/${row.id}`, label: "Intent" })
+  const found = new Map<string, Accepted>()
+  for (const row of drafts.rows) found.set(row.key, { href: `/intents/new/${row.id}`, label: "Draft open", tone: "plain" })
+  for (const row of runs.rows) {
+    const tracker = trackerStatusOf(row.tracker_events ?? [])
+    const accepted: Accepted =
+      tracker?.state === "failed"
+        ? { href: "/review", label: "Tracker sync failed: retry on Review", tone: "failed" }
+        : tracker?.state === "merged"
+          ? { href: `/intents/${row.id}`, label: tracker.completedAs ? `Merged, closed as ${tracker.completedAs}` : "Merged, commented", tone: "done" }
+          : tracker?.state === "commented"
+            ? { href: `/intents/${row.id}`, label: "Delivered, commented", tone: "done" }
+            : { href: `/intents/${row.id}`, label: row.status === "FAILED" ? "Intent failed" : "Intent running", tone: "plain" }
+    found.set(row.key, accepted)
+  }
   return found
 }
 
@@ -56,7 +76,7 @@ export default async function IntakePage({ searchParams }: { searchParams: Promi
   } catch (error) {
     problem = error instanceof WorkerUnavailable ? error.message : error instanceof Error ? error.message : "The tracker could not be reached."
   }
-  const accepted = binding ? await acceptedIn(space.id) : new Map<string, { href: string; label: string }>()
+  const accepted = binding ? await acceptedIn(space.id) : new Map<string, Accepted>()
   return (
     <main className="w-full space-y-4 p-6 text-sm">
       <header className="flex flex-wrap items-center gap-3">
@@ -109,8 +129,17 @@ export default async function IntakePage({ searchParams }: { searchParams: Promi
                   </p>
                 </div>
                 {done ? (
-                  <Link href={done.href} className="text-xs font-medium text-brand hover:underline">
-                    {done.label} open
+                  <Link
+                    href={done.href}
+                    className={
+                      done.tone === "failed"
+                        ? "text-xs font-medium text-destructive hover:underline"
+                        : done.tone === "done"
+                          ? "text-xs font-medium text-emerald-700 hover:underline dark:text-emerald-300"
+                          : "text-xs font-medium text-brand hover:underline"
+                    }
+                  >
+                    {done.label}
                   </Link>
                 ) : canStart ? (
                   <AcceptButton issueKey={issue.key} autoStart={autoStart} />

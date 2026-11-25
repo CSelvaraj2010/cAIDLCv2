@@ -272,6 +272,8 @@ export async function compose(databaseUrl: string) {
       trackerFor,
       trackerMerged: (sync: { spaceId: string; tracker: IntentTracker; runId: string; delivery: DeliveryRecord }) =>
         syncTracker({ trackerFor, space }, { ...sync, merged: true }).then((result) => result.completedAs),
+      trackerDelivered: (sync: { spaceId: string; tracker: IntentTracker; runId: string; delivery: DeliveryRecord }) =>
+        syncTracker({ trackerFor, space }, { ...sync, merged: false }).then(() => undefined),
       // Compose with AI runs here, with the composing member's Anthropic key, then the space's, then the platform's.
       suggest: async (spaceId: string, input: { text: string; scopes: readonly ScopeChoice[] }, personId: string | null) => {
         const apiKey = await modelToken("anthropic", { spaceId, personId });

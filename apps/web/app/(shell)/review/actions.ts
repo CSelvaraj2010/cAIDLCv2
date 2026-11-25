@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache"
 import { AccessDenied, authorize } from "@/lib/auth"
 import { sessionHeader } from "@/lib/session"
-import { answerGate, checkDelivery, WorkerUnavailable } from "@/lib/worker"
+import { answerGate, checkDelivery, syncTracker, WorkerUnavailable } from "@/lib/worker"
 
 export type ReviewActionState = { error?: string; done?: string }
 
@@ -40,6 +40,21 @@ export async function checkDeliveryAction(runId: string): Promise<ReviewActionSt
   } catch (error) {
     if (error instanceof WorkerUnavailable) return { error: error.message }
     return { error: error instanceof Error ? error.message : "The delivery could not be checked." }
+  }
+}
+
+/** Retry tracker sync (slice 34): comments on the issue again, or closes it once the work merged. */
+export async function syncTrackerAction(runId: string): Promise<ReviewActionState> {
+  const refused = await allowed(runId)
+  if (refused) return { error: refused }
+  try {
+    const status = await syncTracker(runId)
+    refresh(runId)
+    revalidatePath("/intake")
+    return { done: status.state === "merged" ? `${status.key} is closed.` : `Commented on ${status.key}.` }
+  } catch (error) {
+    if (error instanceof WorkerUnavailable) return { error: error.message }
+    return { error: error instanceof Error ? error.message : "The tracker sync was not retried." }
   }
 }
 

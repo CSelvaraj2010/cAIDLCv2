@@ -37,3 +37,19 @@ The collaborative AI-DLC sample imports intents from GitHub Issues, GitLab Issue
 - Intake lists the project's issues that are not in the Done status category, by JQL (`text ~` for a search, `key =` for a key), newest change first. The description and comments are converted from Atlassian Document Format to Markdown.
 - Accepting copies the issue's small text attachments (text, JSON, XML, YAML, CSV, scripts; within the intent's five attachments of 256 KB) into the intent; others are listed as links. Each file's result is reported. The token is sent only to the site's own attachment URLs.
 - Delivery and merge comments are written as ADF. Jira is never moved to another status.
+
+## Slice 34 addendum: delivery comments and close on merge, where people see them
+
+Slices 27 and 27b already comment on the issue when delivery is recorded (`tracker-synced`). When every pull request merges, the delivery watcher comments again and moves a Linear issue to its team's first completed state (`tracker-completed`). Jira only gets the comment. This slice shows where each issue stands and lets a failed sync be retried.
+
+- **Status:** `trackerStatusOf(events)` reads a run's issue state.
+  - It starts linked, becomes commented, then merged (with the Linear state it was closed as), or failed with the reason.
+  - A later success clears a failure, and the status notes whether the work had merged.
+- **Review card:** shows the issue key, linked to the issue, and its state:
+  - "comments when delivery is recorded";
+  - "commented; closes when every pull request merges" (Linear), or "commented; a merge comment follows" (Jira);
+  - "closed as Done" (Linear), or "merge comment posted (Jira status is not changed)";
+  - or "sync failed: …", with a Retry tracker sync button.
+- **Intake item:** an accepted issue shows where its intent stands: draft open, intent running or failed, "Delivered, commented", "Merged, closed as <state>", or "Tracker sync failed: retry on Review".
+- **Retry:** `POST /intents/:id/sync-tracker` posts the delivery comment again, or the merge comment and close once the work merged. It records `tracker-synced` or `tracker-completed` with `retried: true`, or `tracker-sync-failed` again with the reason. A run that is in sync, or that did not come from an issue, is refused.
+- **Not checked live:** posting to Linear or Jira needs the user's accounts.

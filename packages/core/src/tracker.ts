@@ -250,3 +250,43 @@ export function deliveryComment(input: {
   }
   return lines.join("\n");
 }
+
+/**
+ * Where a run's tracker issue stands (slice 34), from the run's events: linked when accepted, commented once
+ * delivery commented on it, closed once its work merged (Linear moves it to a completed state; Jira only gets
+ * the comment), or failed when the last sync could not reach the tracker. A later success clears a failure.
+ */
+export type TrackerStatus = {
+  kind: TrackerKind;
+  key: string;
+  url: string;
+  state: "linked" | "commented" | "merged" | "failed";
+  /** The completed state Linear moved the issue to; null for Jira, which is never moved. */
+  completedAs: string | null;
+  error: string | null;
+  /** The work had merged when the sync failed: a retry closes rather than comments. */
+  merged: boolean;
+};
+
+export function trackerStatusOf(events: readonly { type: string; payload?: unknown }[]): TrackerStatus | null {
+  let status: TrackerStatus | null = null;
+  let merged = false;
+  for (const event of events) {
+    const payload = (event.payload ?? {}) as Record<string, unknown>;
+    if (event.type === "tracker-linked") {
+      const parsed = intentTrackerSchema.pick({ kind: true, key: true, url: true }).safeParse(payload);
+      if (parsed.success) status = { ...parsed.data, state: "linked", completedAs: null, error: null, merged: false };
+      continue;
+    }
+    if (!status) continue;
+    if (event.type === "delivery-merged") merged = true;
+    if (event.type === "tracker-synced") status = { ...status, state: status.state === "merged" ? "merged" : "commented", error: null };
+    if (event.type === "tracker-completed") {
+      status = { ...status, state: "merged", completedAs: typeof payload.state === "string" ? payload.state : null, error: null };
+    }
+    if (event.type === "tracker-sync-failed") {
+      status = { ...status, state: "failed", error: typeof payload.message === "string" ? payload.message : "The tracker could not be reached" };
+    }
+  }
+  return status ? { ...status, merged } : null;
+}
