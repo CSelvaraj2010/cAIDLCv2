@@ -7,6 +7,7 @@ import {
   decisionText,
   gateDecisionSchema,
   gateOptions,
+  gateAnswerSchema,
   questionAnswerSchema,
   questionAnswerText,
   type StageQuestion,
@@ -72,9 +73,10 @@ export type OperationDeps = {
     questions(executionId: string): Promise<StageQuestion[]>;
     /** Construction lanes (slice 32): a running lane makes the run cancellable. */
     lanes?(executionId: string): Promise<{ laneId: string; status: string; runId: string | null }[]>;
+    setLane?(executionId: string, laneId: string, update: { status: "FAILED" }): Promise<void>;
   };
-  /** The lane engine (slice 32): cancels a lane's run. */
-  lanes?: { cancel(runId: string): Promise<void> };
+  /** The lane engine (slice 32): cancels a lane's run, and reports one (Repair execution, slice 33). */
+  lanes?: { cancel(runId: string): Promise<void>; status?(runId: string): Promise<{ status: string } | undefined> };
   memory: {
     learningCandidates(
       executionId: string,
@@ -366,7 +368,9 @@ export async function answerPause(deps: OperationDeps, runId: string, answer: un
   }
   const custom = (answer as { text?: unknown }).text;
   const text = typeof custom === "string" && custom.trim().length > 0 ? custom : decisionText(parsed.data);
-  await deps.engine.triggerEvent({ runId, eventName: target.eventName, data: { text, decision: parsed.data } });
+  // Who answered (slice 33), recorded with the answer: the autonomy choice names its member.
+  const by = gateAnswerSchema.shape.by.safeParse((answer as { by?: unknown }).by);
+  await deps.engine.triggerEvent({ runId, eventName: target.eventName, data: { text, decision: parsed.data, ...(by.success && by.data ? { by: by.data } : {}) } });
 }
 
 /** Answers the open learning question for one stage. */
@@ -422,6 +426,34 @@ export async function cancelRun(deps: OperationDeps, runId: string): Promise<voi
   }
   await deps.execution.setStatus(runId, "CANCELLED");
   await deps.execution.appendEvent(runId, "run-cancelled", { from: execution.status, ...(running.length ? { lanes: running.map((lane) => lane.laneId) } : {}) });
+}
+
+/**
+ * Repair execution (slice 33): brings a run's lane records back in line with its lane runs after a crash or a
+ * lost job. A lane whose run no longer exists is marked failed (so the run halts and asks), and a parent parked
+ * on its lane poll is woken to settle finished lanes now instead of at its next poll.
+ */
+export async function repairRun(deps: OperationDeps, runId: string): Promise<{ lost: string[]; nudged: boolean }> {
+  const run = await loadRun(deps, runId);
+  const execution = await deps.execution.get(runId);
+  if (!execution) throw new OperationError(404, `Run ${runId} has no execution record`);
+  if (!deps.execution.lanes || !deps.lanes?.status || !deps.execution.setLane) {
+    throw new OperationError(409, "This worker cannot repair lanes");
+  }
+  const lost: string[] = [];
+  for (const lane of await deps.execution.lanes(runId)) {
+    if (lane.status !== "RUNNING") continue;
+    const child = lane.runId ? await deps.lanes.status(lane.runId).catch(() => undefined) : undefined;
+    if (child) continue;
+    await deps.execution.setLane(runId, lane.laneId, { status: "FAILED" });
+    await deps.execution.appendEvent(runId, "lane-failed", { laneId: lane.laneId, reason: "The lane's run was lost; Repair execution marked it failed." });
+    lost.push(lane.laneId);
+  }
+  const step = (run as { currentStepId?: string }).currentStepId ?? "";
+  const nudged = run.status === "paused" && step.startsWith("lanes:wait#");
+  if (nudged) await deps.engine.triggerEvent({ runId, eventName: `__poll_${step}` });
+  await deps.execution.appendEvent(runId, "execution-repaired", { lost, nudged });
+  return { lost, nudged };
 }
 
 /**
@@ -528,8 +560,10 @@ export async function describePause(
   const revision = gateRevision(open.gateId);
   const phase = open.kind === "phase-boundary" ? named : undefined;
   const round = open.kind === "question" ? Number(named?.split("@")[1] ?? 1) : undefined;
-  const stageId =
-    open.kind === "phase-boundary" && gate?.stageInstanceId.startsWith(`${runId}:`)
+  const laneGate = open.kind.startsWith("lane-");
+  const stageId = laneGate
+    ? undefined
+    : open.kind === "phase-boundary" && gate?.stageInstanceId.startsWith(`${runId}:`)
       ? gate.stageInstanceId.slice(runId.length + 1)
       : open.kind === "question"
         ? named?.split("@")[0]
@@ -558,11 +592,12 @@ export async function describePause(
     maxRevisions: MAX_REVISIONS,
     options: gateOptions({ kind: open.kind as Parameters<typeof gateOptions>[0]["kind"], revision, laterStages }),
     laterStages:
-      open.kind === "phase-boundary" || open.kind === "question" || open.kind === "stage-failed" || open.kind === "delivery-failed"
+      open.kind === "phase-boundary" || open.kind === "question" || open.kind === "stage-failed" || open.kind === "delivery-failed" || laneGate
         ? []
         : laterStages,
     ...(open.kind === "stage-failed" ? { error: failureOf(events, stageId) } : {}),
     ...(open.kind === "delivery-failed" ? { error: deliveryFailureOf(events) } : {}),
+    ...(open.kind === "lane-halt" ? { error: laneFailuresOf(events) } : {}),
     ...(phase ? { phase } : {}),
     ...(round !== undefined ? { round, questions: questions ?? [] } : {}),
   };
@@ -633,6 +668,18 @@ async function assertOpenRun(deps: OperationDeps, runId: string): Promise<void> 
 
 /** The latest failure message recorded for a stage's attempt. */
 /** The last delivery attempt's error (slice 26). */
+/** Why the lanes a halt asks about failed: each lane's latest reason (slice 33). */
+function laneFailuresOf(events: readonly { type: string; payload?: unknown }[]): string {
+  const reasons = new Map<string, string>();
+  for (const event of events) {
+    if (event.type === "lanes-retried" || event.type === "lanes-skipped") reasons.clear();
+    if (event.type !== "lane-failed") continue;
+    const payload = event.payload as { laneId?: unknown; reason?: unknown } | undefined;
+    if (typeof payload?.laneId === "string") reasons.set(payload.laneId, typeof payload.reason === "string" ? payload.reason : "The lane failed.");
+  }
+  return reasons.size === 0 ? "A construction lane failed." : [...reasons].map(([lane, reason]) => `${lane}: ${reason}`).join("\n");
+}
+
 function deliveryFailureOf(events: readonly { type: string; payload?: unknown }[]): string {
   const failed = [...events].reverse().find((event) => event.type === "delivery-failed");
   const message = (failed?.payload as { message?: unknown } | undefined)?.message;

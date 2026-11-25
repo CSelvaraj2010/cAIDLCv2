@@ -68,6 +68,8 @@ import {
   isPerUnitStage,
   laneBranch,
   laneSettled,
+  laneState,
+  lanesToSkip,
   scheduleLanes,
   executionMetrics,
   integrationWaits,
@@ -221,6 +223,8 @@ function intentHandler(
       // A lane run (slice 32) works for its parent: every record it writes goes to the parent's execution.
       const lane = input.lane ?? null;
       const runId = lane ? lane.parentRunId : ownRunId;
+      // A retried lane (slice 33) runs its stages again as later attempts of the same stage instances.
+      const attemptBase = lane ? lane.attempt - 1 : 0;
       // A space's published toolchain image (slice 31) replaces the standard stage image for this run.
       const runResources = input.toolchain ? { ...stage.resources, image: input.toolchain.image } : stage.resources;
 
@@ -701,6 +705,7 @@ function intentHandler(
             ...(decision.feedback ? { feedback: decision.feedback } : {}),
             ...(decision.skipTo ? { skipTo: decision.skipTo } : {}),
             ...(decision.skipStages?.length ? { skipStages: decision.skipStages } : {}),
+            ...(parsed.by ? { by: parsed.by } : {}),
           });
           // A question gate answered with free text (the CLI) is a chat reply.
           const questions = spec.kind === "question" ? (parsed.questions ?? { mode: "chat" as const, answers: [], message: parsed.text }) : undefined;
@@ -865,8 +870,9 @@ function intentHandler(
         if (handledByLanes.has(stageId)) continue;
         if (!lane && perUnit?.stageIds.includes(stageId) && !lanesHandled) {
           const unitsForLanes: { id: string; title: string; dependsOn: string[] }[] = [];
+          // A parked replay holds undefined notes for stages whose steps it skipped (slice 33): they add nothing.
           for (const item of noted) {
-            for (const unit of item.units) {
+            for (const unit of item?.units ?? []) {
               const existing = unitsForLanes.find((candidate) => candidate.id === unit.id);
               if (!existing) unitsForLanes.push({ id: unit.id, title: unit.title, dependsOn: [...unit.dependsOn] });
               else if (unit.dependsOn.length > 0 && existing.dependsOn.length === 0) existing.dependsOn = [...unit.dependsOn];
@@ -902,10 +908,85 @@ function intentHandler(
               });
               return { parallelism, seq: event.seq };
             });
+            // Lane gates (ADR 0005, slice 33): once the walking skeleton is integrated a person chooses autonomous
+            // or gated; gated opens a gate after every batch; a failed lane halts new starts until a person retries,
+            // skips, or aborts. The choices replay from their cached answers, so a resumed run takes the same path.
+            let laneMode: "autonomous" | "gated" | null = null;
+            let gatedThrough = 0;
+            let halts = 0;
+            const gateAt = `${runId}:${laneStageIds[0] ?? stageId}`;
+            const abortLanes = async (gateId: string, by: string) =>
+              step.run(`lanes:abort@${gateId}`, async () => {
+                await execution.setStatus(runId, "FAILED");
+                await execution.appendEvent(runId, "lanes-aborted", { gateId, by });
+                throw new Error(`The construction lanes were aborted at ${gateId}`);
+              });
             for (let round = 0; lanePlan && round < MAX_LANE_ROUNDS; round++) {
+              const state = await step.run(`lanes:state#${round}`, async () => laneState(await execution.lanes(runId)));
+              if (!state) break;
+              if (state.running === 0 && state.failed.length > 0) {
+                halts += 1;
+                const halt = halts;
+                const decision = await awaitPause(pauseSpec("lane-halt", undefined, 0, halt), gateAt, {
+                  open: `lanes:open-halt@${halt}`,
+                  wait: `lanes:halt@${halt}`,
+                  resume: `lanes:resume-halt@${halt}`,
+                });
+                if (!decision) break;
+                if (decision.decision === "abort") {
+                  await abortLanes(`lanes:halt@${halt}`, "person");
+                  break;
+                }
+                const failedLanes = state.failed;
+                await step.run(`lanes:apply-halt@${halt}`, async () => {
+                  const records = await execution.lanes(runId);
+                  // Free text (the CLI) retries: skipping drops work, so it must be chosen.
+                  if (decision.decision !== "skip") {
+                    for (const id of failedLanes) await execution.setLane(runId, id, { status: "READY" });
+                    await execution.appendEvent(runId, "lanes-retried", { lanes: failedLanes });
+                    return { retried: failedLanes };
+                  }
+                  const skipped = lanesToSkip(records, failedLanes);
+                  for (const id of skipped) await execution.setLane(runId, id, { status: "SKIPPED" });
+                  await execution.appendEvent(runId, "lanes-skipped", { lanes: skipped });
+                  return { skipped };
+                });
+                continue;
+              }
+              if (laneMode === null && state.integrated > 0 && state.running === 0 && state.pending > 0) {
+                const decision = await awaitPause(pauseSpec("lane-skeleton"), gateAt, {
+                  open: "lanes:open-skeleton",
+                  wait: "lanes:skeleton",
+                  resume: "lanes:resume-skeleton",
+                });
+                if (!decision) break;
+                if (decision.decision === "abort") {
+                  await abortLanes("lanes:skeleton", "person");
+                  break;
+                }
+                laneMode = decision.decision === "gated" ? "gated" : "autonomous";
+                gatedThrough = state.lastWave;
+                continue;
+              }
+              if (laneMode === "gated" && state.running === 0 && state.pending > 0 && state.lastWave > gatedThrough) {
+                const wave = state.lastWave;
+                const decision = await awaitPause(pauseSpec("lane-batch", undefined, 0, wave), gateAt, {
+                  open: `lanes:open-batch@${wave}`,
+                  wait: `lanes:batch@${wave}`,
+                  resume: `lanes:resume-batch@${wave}`,
+                });
+                if (!decision) break;
+                if (decision.decision === "abort") {
+                  await abortLanes(`lanes:batch@${wave}`, "person");
+                  break;
+                }
+                gatedThrough = wave;
+                continue;
+              }
+              const batch = laneMode !== "autonomous";
               const started = await step.run(`lanes:start#${round}`, async () => {
                 const records = await execution.lanes(runId);
-                const next = scheduleLanes(records, lanePlan.parallelism);
+                const next = scheduleLanes(records, lanePlan.parallelism, { batch });
                 for (const id of next.unblock) await execution.setLane(runId, id, { status: "READY" });
                 if (next.start.length === 0) return { started: [] as string[], done: next.done };
                 const wave = Math.max(0, ...records.map((record) => record.wave ?? 0)) + 1;
@@ -916,6 +997,8 @@ function intentHandler(
                 for (const laneId of next.start) {
                   const unit = unitsForLanes.find((item) => item.id === laneId);
                   const name = branch ? laneBranch(branch.name, wave, laneId) : null;
+                  const attempt =
+                    (await execution.events(runId)).filter((event) => event.type === "lane-started" && (event.payload as { laneId?: unknown } | null)?.laneId === laneId).length + 1;
                   const child = await lanes.start({
                     ...carried,
                     lane: {
@@ -923,6 +1006,7 @@ function intentHandler(
                       laneId,
                       title: unit?.title ?? laneId,
                       wave,
+                      attempt,
                       branch: branch && name && from ? { repository: branch.repository, url: branch.url, base: from, name, host: branch.host ?? "local" } : null,
                       stages: laneStages,
                       pinned: pinned as Record<string, unknown>,
@@ -931,7 +1015,7 @@ function intentHandler(
                     },
                   });
                   await execution.setLane(runId, laneId, { status: "RUNNING", runId: child.runId, branch: name, wave });
-                  await execution.appendEvent(runId, "lane-started", { laneId, wave, runId: child.runId, branch: name });
+                  await execution.appendEvent(runId, "lane-started", { laneId, wave, attempt, runId: child.runId, branch: name });
                 }
                 return { started: next.start, done: false };
               });
@@ -1000,7 +1084,7 @@ function intentHandler(
                 await execution.putStage({ executionId: runId, stageInstanceId: `${runId}:${id}`, stageId: id, status: ok ? "SUCCEEDED" : "FAILED", attempt: 1 });
               }
               if (!ok) {
-                // Halt-and-ask comes with slice 33; until then a failed lane fails the run once the others finish.
+                // Only a run that ran out of scheduling rounds gets here: a failure otherwise halts and asks.
                 await execution.setStatus(runId, "FAILED");
                 await execution.appendEvent(runId, "lanes-failed", { failed });
                 throw new Error(`Construction lanes failed: ${failed.join(", ") || "lanes did not finish"}`);
@@ -1014,12 +1098,12 @@ function intentHandler(
         const laterStages = plan.stages.slice(plan.stages.findIndex((item) => item.stageId === stageId) + 1).map((item) => item.stageId);
         let feedback: string | null = null;
         let skipTo: string | null = null;
-        let finalAttempt = 1;
+        let finalAttempt = attemptBase + 1;
         let skippedAfterFailure = false;
         // Revision 0 is the stage's first run. A change request runs it again, up to MAX_REVISIONS times.
         const revise = async (next: number, reason: string, gate: "summary-confirmation" | "stage-approval" | "review" | "phase-boundary" | "retry") => {
           await step.run(`revise:${stageId}~r${next}`, async () => {
-            await execution.putStage({ executionId: runId, stageInstanceId, stageId, status: "REVISING", attempt: next + 1 });
+            await execution.putStage({ executionId: runId, stageInstanceId, stageId, status: "REVISING", attempt: attemptBase + next + 1 });
             const event = await execution.appendEvent(runId, "stage-revision-requested", {
               stageInstanceId,
               stageId,
@@ -1046,12 +1130,12 @@ function intentHandler(
               stageInstanceId,
               stageId,
               status: "RUNNING",
-              attempt: revision + 1,
+              attempt: attemptBase + revision + 1,
             });
             const event = await execution.appendEvent(runId, "stage-started", {
               stageInstanceId,
               stageId,
-              attempt: revision + 1,
+              attempt: attemptBase + revision + 1,
             });
             return { seq: event.seq };
           });
@@ -1529,7 +1613,7 @@ function intentHandler(
               stageInstanceId,
               stageId,
               status: ceremony.stageApproval ? "AWAITING_APPROVAL" : "SUCCEEDED",
-              attempt: revision + 1,
+              attempt: attemptBase + revision + 1,
             });
             const chunk = await execution.appendOutput({
               executionId: runId,
@@ -2002,14 +2086,14 @@ function intentHandler(
               }
             }
           }
-          finalAttempt = revision + 1;
+          finalAttempt = attemptBase + revision + 1;
           break;
           } catch (error) {
             if (!(error instanceof StageFailure)) throw error;
             // The stage failed. Hold it at a gate: retry it as its next attempt, or skip it and carry on.
             const failure = error.message;
             await step.run(id("hold-failure"), async () => {
-              await execution.putStage({ executionId: runId, stageInstanceId, stageId, status: "FAILED", attempt: revision + 1 });
+              await execution.putStage({ executionId: runId, stageInstanceId, stageId, status: "FAILED", attempt: attemptBase + revision + 1 });
               const event = await execution.appendEvent(runId, "stage-attempt-failed", {
                 stageInstanceId,
                 stageId,
@@ -2070,7 +2154,7 @@ function intentHandler(
           const strategy = header?.settings?.prStrategy ?? "intent-pr";
           const units: { id: string; title: string; files: { path: string; body: string }[] }[] = [];
           for (const item of noted) {
-            for (const unit of item.units) {
+            for (const unit of item?.units ?? []) {
               const existing = units.find((candidate) => candidate.id === unit.id);
               if (!existing) {
                 units.push({
@@ -2179,7 +2263,7 @@ function intentHandler(
       if (!lanesHandled) await step.run("record-lanes", async () => {
         const units: { id: string; dependsOn: string[] }[] = [];
         for (const item of noted) {
-          for (const unit of item.units) {
+          for (const unit of item?.units ?? []) {
             const existing = units.find((candidate) => candidate.id === unit.id);
             if (!existing) {
               units.push({ id: unit.id, dependsOn: [...unit.dependsOn] });

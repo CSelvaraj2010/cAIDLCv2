@@ -35,6 +35,8 @@ import { openGate, WorkerUnavailable, type GateView } from "@/lib/worker"
 import { phaseTone } from "@/lib/phase"
 import { graphOf, observabilityOf, restartChainOf } from "@/lib/observe"
 import { auditOf } from "@/lib/audit"
+import { laneBoardOf } from "@/lib/lanes"
+import { LaneBoard } from "@/components/session/lane-board"
 import { AuditView } from "@/components/session/audit-view"
 import { GraphView } from "@/components/session/graph-view"
 import { ObservabilityView } from "@/components/session/observability-view"
@@ -48,6 +50,7 @@ const one = (value: string | string[] | undefined) =>
 /** One tab bar for the whole run (slice 19c): what each tab shows, in the order people use them. */
 const tabs = [
   { id: "progress", label: "Progress" },
+  { id: "lanes", label: "Lanes" },
   { id: "outputs", label: "Outputs" },
   { id: "changes", label: "Changes" },
   { id: "discussion", label: "Discussion" },
@@ -237,6 +240,8 @@ export default async function SessionPage({
   const tab: Tab =
     tabs.find((item) => item.id === one(search.tab))?.id ?? "progress"
   const { stages, phases } = await stagesOf(runId)
+  // The lane board (slice 33): its tab shows only for a run whose construction ran in lanes.
+  const laneBoard = await laneBoardOf(runId)
   const ran = stages.filter((stage) => stage.status !== "SKIPPED")
   const followed = followedStage(ran, selectedStage)
   const links = await restartLinks(runId)
@@ -413,7 +418,7 @@ export default async function SessionPage({
           aria-label="Run"
           className="mt-3 -mb-2 flex gap-1 overflow-x-auto text-sm"
         >
-          {tabs.map((item) => (
+          {tabs.filter((item) => item.id !== "lanes" || laneBoard.lanes.length > 0).map((item) => (
             <Link
               key={item.id}
               href={link({
@@ -538,7 +543,9 @@ export default async function SessionPage({
         </div>
       ) : null}
 
-      {tab === "graph" ? (
+      {tab === "lanes" ? (
+        <LaneBoard runId={runId} board={laneBoard} canRepair={roleAllows(role, "answer")} />
+      ) : tab === "graph" ? (
         <div className="flex min-h-[75svh] flex-col">
           <GraphView
             {...await graphOf(runId, stagePhase)}

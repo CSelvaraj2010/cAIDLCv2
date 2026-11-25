@@ -4,7 +4,7 @@ import type { PauseKind } from "./pause.js";
 /** AI-DLC's revision cap: a stage can be sent back for changes this many times. */
 export const MAX_REVISIONS = 3;
 
-export const gateDecisions = ["approve", "request-changes", "accept-as-is", "skip-to", "retry", "skip"] as const;
+export const gateDecisions = ["approve", "request-changes", "accept-as-is", "skip-to", "retry", "skip", "autonomous", "gated", "abort"] as const;
 export type GateDecisionKind = (typeof gateDecisions)[number];
 
 const stageIdPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -17,6 +17,8 @@ const stageIdPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
  * - skip-to: carry on from a later stage; the stages between are skipped.
  * - retry: a stage failed; run it again as its next attempt (shares the revision cap).
  * - skip: a stage failed; mark it skipped and carry on with the next stage.
+ * - autonomous / gated: after the walking skeleton (ADR 0005), lanes continue on their own, or a gate opens
+ *   after every batch. retry and skip also answer a lane halt; abort stops the run there.
  */
 export const gateDecisionSchema = z
   .object({
@@ -64,6 +66,10 @@ export function gateOptions(input: {
     // Cancel is the run's own action (Cancel run), not a gate decision.
     return input.revision < MAX_REVISIONS ? ["retry", "skip"] : ["skip"];
   }
+  if (input.kind === "lane-skeleton") return ["autonomous", "gated", "abort"];
+  if (input.kind === "lane-batch") return ["approve", "abort"];
+  // A failed lane halts new starts (ADR 0005): retry the failed lanes, skip them (and what depends on them), or abort.
+  if (input.kind === "lane-halt") return ["retry", "skip", "abort"];
   if (input.kind === "question") {
     // Answered with the question modes, not a decision; approve carries the answers.
     return ["approve"];
@@ -90,6 +96,12 @@ export function decisionText(decision: GateDecision): string {
       return decision.feedback ? `Retry. ${decision.feedback}` : "Retry the stage.";
     case "skip":
       return decision.feedback ? `Skip the failed stage. ${decision.feedback}` : "Skip the failed stage.";
+    case "autonomous":
+      return decision.feedback ? `Continue autonomously. ${decision.feedback}` : "Continue autonomously.";
+    case "gated":
+      return decision.feedback ? `Gate every batch. ${decision.feedback}` : "Gate every batch.";
+    case "abort":
+      return decision.feedback ? `Abort. ${decision.feedback}` : "Abort the run.";
   }
 }
 

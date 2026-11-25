@@ -256,6 +256,14 @@ export async function compose(databaseUrl: string) {
         cancel: async (laneRunId: string) => {
           if (laneEngine) await laneEngine.cancelWorkflow({ runId: laneRunId });
         },
+        status: async (laneRunId: string) => {
+          if (!laneEngine) return undefined;
+          try {
+            return { status: (await laneEngine.getRun({ runId: laneRunId })).status };
+          } catch {
+            return undefined;
+          }
+        },
       },
       catalog,
       tenantSettings,

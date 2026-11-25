@@ -78,6 +78,12 @@ export function pauseNotice(kind: string, stageId: string | null): string {
       return `A phase check found gaps${where}`;
     case "human-gate":
       return "Your run is waiting for final approval";
+    case "lane-skeleton":
+      return "The walking skeleton is integrated: continue the lanes autonomously or gate every batch";
+    case "lane-batch":
+      return "A batch of lanes is integrated and waiting for you";
+    case "lane-halt":
+      return "A construction lane failed; retry, skip, or abort";
     default:
       return `Your run is waiting for approval${where}`;
   }

@@ -321,7 +321,7 @@ export type {
   StageSensorReport,
   StageSensorVerdict,
 } from "./sensor.js";
-export { constructionLaneSchema, constructionLanes, isPerUnitStage, laneBranch, laneSettled, laneStatusValues, scheduleLanes, unitDependencies } from "./lane.js";
+export { constructionLaneSchema, constructionLanes, isPerUnitStage, laneBranch, laneSettled, laneState, laneStatusValues, lanesToSkip, scheduleLanes, unitDependencies } from "./lane.js";
 export type { LaneStatus } from "./lane.js";
 export { executionMetricSchema, executionMetrics, metricNames } from "./metric.js";
 export type { ExecutionMetric, ExecutionMetricInput } from "./metric.js";

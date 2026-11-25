@@ -94,3 +94,15 @@ test("a scope turns the three process pauses on or off apart from each other", (
     /summary confirmation/,
   );
 });
+
+test("lane gates have their own ids and events, and resume from their ids (slice 33)", async () => {
+  const { pauseSpec, resumeTarget } = await import("./pause.js");
+  const { gateOptions } = await import("./gate-decision.js");
+  assert.deepEqual(pauseSpec("lane-skeleton"), { gateId: "lanes:skeleton", eventName: "lanes-answered:skeleton", kind: "lane-skeleton" });
+  assert.deepEqual(pauseSpec("lane-batch", undefined, 0, 3), { gateId: "lanes:batch@3", eventName: "lanes-answered:batch@3", kind: "lane-batch" });
+  for (const spec of [pauseSpec("lane-skeleton"), pauseSpec("lane-batch", undefined, 0, 2), pauseSpec("lane-halt", undefined, 0, 1)]) {
+    assert.deepEqual(resumeTarget(spec.gateId), spec);
+  }
+  assert.deepEqual(gateOptions({ kind: "lane-skeleton", revision: 0, laterStages: [] }), ["autonomous", "gated", "abort"]);
+  assert.deepEqual(gateOptions({ kind: "lane-halt", revision: 0, laterStages: [] }), ["retry", "skip", "abort"]);
+});

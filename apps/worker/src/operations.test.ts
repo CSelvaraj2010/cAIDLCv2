@@ -10,7 +10,9 @@ import {
   cancelRun,
   describeRun,
   OperationError,
+  repairRun,
   restartRun,
+  describePause,
   startIntent,
   type OperationDeps,
 } from "./operations.js";
@@ -525,4 +527,45 @@ test("an Azure DevOps clone URL binds as azure-devops, without the organization 
   assert.deepEqual(seen, [{ url: "https://dev.azure.com/acme/Shop%20App/_git/orders-api", host: "azure-devops", base: "main" }]);
   await refusal(bindRepository(deps, { url: "https://acme:pat@dev.azure.com/acme/shop/_git/api", baseBranch: "main" }), 400);
   assert.equal(calls.bound.length, 1);
+});
+
+test("lane gates: a halt lists why each lane failed, offers retry, skip, abort, and an answer names who gave it", async () => {
+  const { deps, calls } = fakeDeps({
+    gates: [{ ...gate("lanes:halt@1"), stageInstanceId: `${RUN}:code-generation` }],
+    events: [
+      { type: "lane-failed", payload: { laneId: "api", reason: "code-generation failed in lane api: tests red" } },
+      { type: "lane-failed", payload: { laneId: "ui", reason: "Integration failed: conflict" } },
+    ],
+  });
+  const pause = await describePause(deps, RUN, await deps.execution.gates(RUN));
+  assert.equal(pause?.kind, "lane-halt");
+  assert.deepEqual(pause?.options, ["retry", "skip", "abort"]);
+  assert.equal(pause?.stageId, undefined);
+  assert.equal(pause?.error, "api: code-generation failed in lane api: tests red\nui: Integration failed: conflict");
+  await refusal(answerPause(deps, RUN, { decision: "approve" }), 409);
+  await answerPause(deps, RUN, { decision: "skip", by: { id: "user_1", name: "Ada" } });
+  assert.deepEqual(calls.triggered.at(-1), {
+    eventName: "lanes-answered:halt@1",
+    data: { text: "Skip the failed stage.", decision: { decision: "skip" }, by: { id: "user_1", name: "Ada" } },
+  });
+  const skeleton = fakeDeps({ gates: [gate("lanes:skeleton")] });
+  assert.deepEqual((await describePause(skeleton.deps, RUN, await skeleton.deps.execution.gates(RUN)))?.options, ["autonomous", "gated", "abort"]);
+});
+
+test("Repair execution marks a lane whose run is lost as failed and wakes a parent parked on its lane poll", async () => {
+  const { deps, calls } = fakeDeps({ run: "paused" });
+  const lanes = [
+    { laneId: "api", status: "RUNNING", runId: "run_lane_api" },
+    { laneId: "ui", status: "RUNNING", runId: "run_lane_gone" },
+    { laneId: "db", status: "MERGED", runId: "run_lane_db" },
+  ];
+  const set: string[] = [];
+  deps.execution.lanes = async () => lanes;
+  deps.execution.setLane = async (_id, laneId, update) => void set.push(`${laneId}=${update.status}`);
+  deps.lanes = { cancel: async () => undefined, status: async (id) => (id === "run_lane_gone" ? undefined : { status: "running" }) };
+  deps.engine.getRun = async () => ({ ...makeRun("paused"), currentStepId: "lanes:wait#4" }) as WorkflowRun;
+  assert.deepEqual(await repairRun(deps, RUN), { lost: ["ui"], nudged: true });
+  assert.deepEqual(set, ["ui=FAILED"]);
+  assert.deepEqual(calls.triggered.at(-1), { eventName: "__poll_lanes:wait#4" });
+  assert.equal(calls.events.at(-1)?.type, "execution-repaired");
 });

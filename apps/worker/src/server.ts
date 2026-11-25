@@ -10,6 +10,7 @@ import {
   suggestForDraft,
   describeRun,
   OperationError,
+  repairRun,
   restartRun,
   startIntent,
   type OperationDeps,
@@ -25,6 +26,7 @@ const RUN_ID = /^[A-Za-z0-9_-]{1,128}$/;
  * POST /intents                     { text, scopeId?, spaceId?, depth?, testStrategy?, skipStages?, attachments?, draftId? } -> 202 { sessionId, runId }
  * GET  /intents/:runId                                      -> 200 run view
  * POST /intents/:runId/answer       { text } or { decision, feedback?, skipTo?, text? } or { questions } -> 202
+ * POST /intents/:runId/repair       Repair execution: lost lane runs fail, a parked lane poll is woken (slice 33) -> 200
  * POST /intents/:runId/learn        { stageId, selections } -> 202
  * POST /compose                    { spaceId?, text, scopes } -> 200 { scopeId, why, text }
  * POST /intents/:runId/cancel                               -> 200
@@ -124,6 +126,10 @@ async function handle(
         const body = await readJson(request);
         await answerLearning(deps, runId, body.stageId, body.selections);
         send(response, 202, { runId });
+        return;
+      }
+      if (parts[2] === "repair" && method === "POST") {
+        send(response, 200, await repairRun(deps, runId));
         return;
       }
       if (parts[2] === "check-delivery") {

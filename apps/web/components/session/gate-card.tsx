@@ -5,7 +5,7 @@ import { Button } from "@workspace/ui/components/button"
 import { cn } from "@workspace/ui/lib/utils"
 import { answerGateAction, type GateFormState } from "@/app/(shell)/intents/[runId]/actions"
 
-type Option = "approve" | "request-changes" | "accept-as-is" | "skip-to" | "retry" | "skip"
+type Option = "approve" | "request-changes" | "accept-as-is" | "skip-to" | "retry" | "skip" | "autonomous" | "gated" | "abort"
 
 const kindLabel: Record<string, { title: string; ask: string }> = {
   "plan-approval": {
@@ -28,6 +28,18 @@ const kindLabel: Record<string, { title: string; ask: string }> = {
   "delivery-failed": {
     title: "Delivery failed",
     ask: "The pull requests could not be opened, so the run is holding here. Retry delivery tries again; Finish without it skips delivery and goes to final approval.",
+  },
+  "lane-skeleton": {
+    title: "Walking skeleton integrated",
+    ask: "The first unit is built and integrated. Continue the other lanes autonomously, or open a gate after every batch so you can look at each one. Abort stops the run here.",
+  },
+  "lane-batch": {
+    title: "Batch integrated",
+    ask: "This batch of lanes is integrated into the intent branch. Approve to start the next batch, or abort the run.",
+  },
+  "lane-halt": {
+    title: "A lane failed",
+    ask: "New lanes are on hold. Retry runs the failed lanes again; Skip drops them and every lane that depends on them; Abort stops the run.",
   },
   "phase-boundary": {
     title: "Phase check",
@@ -73,7 +85,7 @@ export function GateCard(props: {
           <span aria-hidden>◆</span> {label.title}
         </span>
         {props.stageId ? <span className="font-medium">{props.stageId}</span> : null}
-        {props.kind !== "plan-approval" && props.kind !== "human-gate" ? (
+        {props.kind !== "plan-approval" && props.kind !== "human-gate" && !props.kind.startsWith("lane-") ? (
           <span className="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground" title="Revisions used">
             {props.revision === 0 ? "First run" : `Revision ${props.revision} of ${props.maxRevisions}`}
             <span className="flex gap-0.5" aria-hidden>
@@ -150,14 +162,29 @@ export function GateCard(props: {
                 {props.kind === "plan-approval" ? "Approve plan" : "Approve"}
               </Button>
             ) : null}
+            {offers("autonomous") ? (
+              <Button type="submit" name="decision" value="autonomous" disabled={pending}>
+                Continue autonomously
+              </Button>
+            ) : null}
+            {offers("gated") ? (
+              <Button type="submit" name="decision" value="gated" variant="outline" disabled={pending}>
+                Gate every batch
+              </Button>
+            ) : null}
             {offers("retry") ? (
               <Button type="submit" name="decision" value="retry" disabled={pending}>
-                {props.kind === "delivery-failed" ? "Retry delivery" : "Retry stage"}
+                {props.kind === "delivery-failed" ? "Retry delivery" : props.kind === "lane-halt" ? "Retry failed lanes" : "Retry stage"}
               </Button>
             ) : null}
             {offers("skip") ? (
               <Button type="submit" name="decision" value="skip" variant="outline" disabled={pending}>
-                {props.kind === "delivery-failed" ? "Finish without it" : "Skip stage"}
+                {props.kind === "delivery-failed" ? "Finish without it" : props.kind === "lane-halt" ? "Skip failed lanes" : "Skip stage"}
+              </Button>
+            ) : null}
+            {offers("abort") ? (
+              <Button type="submit" name="decision" value="abort" variant="destructive" disabled={pending}>
+                Abort run
               </Button>
             ) : null}
             {offers("request-changes") ? (

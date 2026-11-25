@@ -53,6 +53,7 @@ export function laneSettled(status: LaneStatus): boolean {
 export function scheduleLanes(
   lanes: readonly Pick<ConstructionLane, "laneId" | "status" | "dependsOn">[],
   parallelism: number,
+  options: { batch?: boolean } = {},
 ): { start: string[]; unblock: string[]; halted: boolean; done: boolean } {
   const integrated = new Set(lanes.filter((lane) => lane.status === "MERGED" || lane.status === "COMPLETE").map((lane) => lane.laneId));
   const unblock = lanes
@@ -62,7 +63,14 @@ export function scheduleLanes(
   const running = lanes.filter((lane) => lane.status === "RUNNING").length;
   const ready = lanes.filter((lane) => lane.status === "READY" || unblock.includes(lane.laneId)).map((lane) => lane.laneId);
   const skeletonPending = integrated.size === 0;
-  const room = skeletonPending ? (running === 0 ? 1 : 0) : Math.max(0, Math.min(32, parallelism) - running);
+  // Gate every batch (ADR 0005): a batch starts together, and the next waits for it to settle.
+  const room = skeletonPending
+    ? running === 0
+      ? 1
+      : 0
+    : options.batch && running > 0
+      ? 0
+      : Math.max(0, Math.min(32, parallelism) - running);
   const start = halted ? [] : ready.slice(0, room);
   const done = running === 0 && start.length === 0;
   return { start, unblock, halted, done };
@@ -255,4 +263,45 @@ function assertAcyclic(ids: readonly string[], edges: ReadonlyMap<string, readon
     state.set(id, "done");
   };
   for (const id of ids) visit(id, []);
+}
+
+/**
+ * Skipping failed lanes (ADR 0005, halt-and-ask): they and every lane that depends on them, directly or not,
+ * are skipped, since a dependent cannot integrate without them. Settled lanes stay as they are.
+ */
+export function lanesToSkip(
+  lanes: readonly Pick<ConstructionLane, "laneId" | "status" | "dependsOn">[],
+  failed: readonly string[],
+): string[] {
+  const skipped = new Set(failed);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const lane of lanes) {
+      if (skipped.has(lane.laneId) || laneSettled(lane.status) || lane.status === "RUNNING") continue;
+      if (lane.dependsOn.some((dependency) => skipped.has(dependency))) {
+        skipped.add(lane.laneId);
+        grew = true;
+      }
+    }
+  }
+  return lanes.map((lane) => lane.laneId).filter((id) => skipped.has(id));
+}
+
+/** Where the lanes stand, for the parent's gates (ADR 0005). */
+export function laneState(lanes: readonly Pick<ConstructionLane, "laneId" | "status" | "wave">[]): {
+  running: number;
+  failed: string[];
+  pending: number;
+  integrated: number;
+  /** The latest wave started. */
+  lastWave: number;
+} {
+  return {
+    running: lanes.filter((lane) => lane.status === "RUNNING").length,
+    failed: lanes.filter((lane) => lane.status === "FAILED").map((lane) => lane.laneId),
+    pending: lanes.filter((lane) => lane.status === "READY" || lane.status === "BLOCKED").length,
+    integrated: lanes.filter((lane) => lane.status === "MERGED" || lane.status === "COMPLETE").length,
+    lastWave: Math.max(0, ...lanes.map((lane) => lane.wave ?? 0)),
+  };
 }
