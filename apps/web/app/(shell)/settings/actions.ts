@@ -20,7 +20,7 @@ import { STANDARD_IMAGE, tenantSettingsStore } from "@/lib/tenant"
 import { AccessDenied, authorize } from "@/lib/auth"
 import { composeCatalog } from "@/lib/drafts"
 import { credentialStore, spaceStore } from "@/lib/settings"
-import { bindRepository, bindTracker, WorkerUnavailable } from "@/lib/worker"
+import { bindRepository, bindTracker, verifyRepository, WorkerUnavailable } from "@/lib/worker"
 
 export type SettingsState = { error?: string; saved?: string }
 
@@ -59,6 +59,45 @@ export async function saveGeneralAction(
     return saved("/settings/general")
   } catch (error) {
     return failed(error, "The space was not saved.")
+  }
+}
+
+/** Park release (0 to 900 s), max parallel units, and pull requests: General's run settings (slice 35). */
+export async function saveRunSettingsAction(spaceId: string, _previous: SettingsState, form: FormData): Promise<SettingsState> {
+  try {
+    await authorize(spaceId, "edit-settings")
+    const store = await spaceStore()
+    const current = await store.get(spaceId)
+    if (!current) return { error: "This space does not exist." }
+    const parkReleaseSeconds = Number(form.get("parkReleaseSeconds"))
+    if (!Number.isInteger(parkReleaseSeconds) || parkReleaseSeconds < 0 || parkReleaseSeconds > 900) {
+      return { error: "Park release is a whole number of seconds from 0 to 900." }
+    }
+    const parallelism = Number(form.get("parallelism"))
+    if (!Number.isInteger(parallelism) || parallelism < 1 || parallelism > 32) {
+      return { error: "Max parallel units is a whole number from 1 to 32." }
+    }
+    const settings = runtimeSettingsSchema.parse({
+      ...current.settings,
+      parkReleaseSeconds,
+      parallelism,
+      prStrategy: String(form.get("prStrategy") ?? current.settings.prStrategy),
+    })
+    await store.saveSettings(spaceId, settings)
+    return saved("/settings/general")
+  } catch (error) {
+    return failed(error, "The run settings were not saved.")
+  }
+}
+
+/** Verify (slice 35): the current binding, checked again with the space's token. */
+export async function verifyRepositoryAction(spaceId: string, _previous: SettingsState, _form: FormData): Promise<SettingsState> {
+  try {
+    await authorize(spaceId, "edit-settings")
+    await verifyRepository(spaceId)
+    return saved("/settings/source-control")
+  } catch (error) {
+    return failed(error, "The repository could not be verified.")
   }
 }
 

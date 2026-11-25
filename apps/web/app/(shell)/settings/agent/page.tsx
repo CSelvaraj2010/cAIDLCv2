@@ -1,4 +1,3 @@
-import { prStrategies } from "@caidlc/core"
 import { Button } from "@workspace/ui/components/button"
 import { saveAgentAction } from "@/app/(shell)/settings/actions"
 import { ActionForm } from "@/components/settings/action-form"
@@ -37,7 +36,8 @@ export default async function AgentSettingsPage() {
         <h2 className="font-semibold">Runtime</h2>
         <p className="text-xs text-muted-foreground">
           A run copies these when it starts; changing them does not change a run
-          already going. The CLIs and models on offer are set in Tenant settings.
+          already going. The CLIs and models on offer are set in Tenant settings. Park release, parallel units and
+          pull requests are in General.
         </p>
         {settings ? (
           <ActionForm
@@ -84,48 +84,6 @@ export default async function AgentSettingsPage() {
                   className="h-9 w-full rounded-md border bg-background px-2 font-mono text-xs"
                 />
               )}
-            </label>
-            <label className="space-y-1">
-              <span className="text-xs font-medium">
-                Park release (seconds)
-              </span>
-              <input
-                name="parkReleaseSeconds"
-                type="number"
-                min={0}
-                defaultValue={settings.parkReleaseSeconds}
-                disabled={!context.canEdit}
-                className="h-9 w-full rounded-md border bg-background px-2"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="text-xs font-medium">Parallelism</span>
-              <input
-                name="parallelism"
-                type="number"
-                min={1}
-                max={32}
-                defaultValue={settings.parallelism}
-                disabled={!context.canEdit}
-                className="h-9 w-full rounded-md border bg-background px-2"
-              />
-            </label>
-            <label className="space-y-1 sm:col-span-2">
-              <span className="text-xs font-medium">Pull requests</span>
-              <select
-                name="prStrategy"
-                defaultValue={settings.prStrategy}
-                disabled={!context.canEdit}
-                className="h-9 w-full rounded-md border bg-background px-2"
-              >
-                {prStrategies.map((strategy) => (
-                  <option key={strategy} value={strategy}>
-                    {strategy === "intent-pr"
-                      ? "One pull request per intent"
-                      : "One pull request per unit"}
-                  </option>
-                ))}
-              </select>
             </label>
             {context.canEdit ? (
               <div className="sm:col-span-2">

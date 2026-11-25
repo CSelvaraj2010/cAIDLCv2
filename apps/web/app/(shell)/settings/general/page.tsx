@@ -1,6 +1,6 @@
 import { workflowLabel } from "@caidlc/core"
 import { Button } from "@workspace/ui/components/button"
-import { saveDefaultScopeAction, saveGeneralAction, saveWorkflowChoiceAction } from "@/app/(shell)/settings/actions"
+import { saveDefaultScopeAction, saveGeneralAction, saveRunSettingsAction, saveWorkflowChoiceAction } from "@/app/(shell)/settings/actions"
 import { WorkflowChoice } from "@/components/settings/workflow-choice"
 import { catalog } from "@/lib/catalog"
 import { BoardToggles } from "@/components/work/board-toggles"
@@ -16,7 +16,9 @@ export default async function GeneralSettingsPage() {
   if (!context) return <NotMember />
   const store = await spaceStore()
   const profile = await store.profile(context.space.id)
-  const automation = (await store.get(context.space.id))?.settings.automation
+  const current = await store.get(context.space.id)
+  const automation = current?.settings.automation
+  const runSettings = current?.settings
   const { scopes, workflow } = await composeCatalog(context.space.id)
   // The tenant's own saved versions, then SYSTEM's: never another tenant's (ADR 0010).
   const tenantId = await store.tenantOf(context.space.id)
@@ -66,6 +68,65 @@ export default async function GeneralSettingsPage() {
         </p>
         {context.canEdit ? <Button type="submit">Save</Button> : null}
       </ActionForm>
+      {runSettings ? (
+        <section aria-labelledby="runs-heading" className="mt-8 space-y-3 border-t pt-6">
+          <div className="space-y-1">
+            <h2 id="runs-heading" className="text-sm font-semibold">
+              Runs
+            </h2>
+            <p className="text-xs text-muted-foreground">
+              A run copies these when it starts, so changing them leaves open runs as they are.
+            </p>
+          </div>
+          <ActionForm action={saveRunSettingsAction.bind(null, context.space.id)} className="grid max-w-2xl gap-3 sm:grid-cols-2">
+            <label className="space-y-1">
+              <span className="text-xs font-medium">Park release (seconds, 0 to 900)</span>
+              <input
+                name="parkReleaseSeconds"
+                type="number"
+                min={0}
+                max={900}
+                defaultValue={Math.min(runSettings.parkReleaseSeconds, 900)}
+                disabled={!context.canEdit}
+                className="h-9 w-full rounded-md border bg-background px-2"
+              />
+              <span className="block text-xs text-muted-foreground">How long a run waiting on a person keeps its place before it parks.</span>
+            </label>
+            <label className="space-y-1">
+              <span className="text-xs font-medium">Max parallel units (1 to 32)</span>
+              <input
+                name="parallelism"
+                type="number"
+                min={1}
+                max={32}
+                defaultValue={runSettings.parallelism}
+                disabled={!context.canEdit}
+                className="h-9 w-full rounded-md border bg-background px-2"
+              />
+              <span className="block text-xs text-muted-foreground">Construction lanes that run at once, after the walking skeleton.</span>
+            </label>
+            <label className="space-y-1 sm:col-span-2">
+              <span className="text-xs font-medium">Pull requests</span>
+              <select
+                name="prStrategy"
+                defaultValue={runSettings.prStrategy}
+                disabled={!context.canEdit}
+                className="h-9 w-full rounded-md border bg-background px-2"
+              >
+                <option value="intent-pr">One pull request per intent</option>
+                <option value="pr-per-unit">One pull request per unit</option>
+              </select>
+            </label>
+            {context.canEdit ? (
+              <div className="sm:col-span-2">
+                <Button type="submit" variant="outline" size="sm">
+                  Save run settings
+                </Button>
+              </div>
+            ) : null}
+          </ActionForm>
+        </section>
+      ) : null}
       <section aria-labelledby="workflow-heading" className="mt-8 space-y-3 border-t pt-6">
         <div className="space-y-1">
           <h2 id="workflow-heading" className="text-sm font-semibold">

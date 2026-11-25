@@ -71,6 +71,8 @@ export class PostgresSpace implements SpaceStore {
     `);
     // Slice 30: the workflow version the space's new intents walk (ADR 0004). Null is the baseline.
     await this.pool.query(`alter table spaces add column if not exists workflow jsonb`);
+    // Slice 35: when the binding was last verified (bound, or checked with Verify).
+    await this.pool.query(`alter table space_repositories add column if not exists verified_at timestamptz`);
     // Slice 31: the published toolchain image the space's stages run in. Null is the platform's default.
     await this.pool.query(`alter table spaces add column if not exists toolchain text`);
     // Slice 27: the issue tracker a space's Intake lists (ADR 0006).
@@ -179,13 +181,29 @@ export class PostgresSpace implements SpaceStore {
       throw new Error(`Space ${spaceId} was not found`);
     }
     await this.pool.query(
-      `insert into space_repositories (space_id, name, url, base_branch, host)
-       values ($1, $2, $3, $4, $5)
+      `insert into space_repositories (space_id, name, url, base_branch, host, verified_at)
+       values ($1, $2, $3, $4, $5, now())
        on conflict (space_id) do update
-         set name = excluded.name, url = excluded.url, base_branch = excluded.base_branch, host = excluded.host, updated_at = now()`,
+         set name = excluded.name, url = excluded.url, base_branch = excluded.base_branch, host = excluded.host,
+             updated_at = now(), verified_at = now()`,
       [spaceId, parsed.name, parsed.url, parsed.baseBranch, parsed.host],
     );
     return parsed;
+  }
+
+  /** Records a successful Verify of the current binding (slice 35); returns when, or null with no binding. */
+  async markRepositoryVerified(spaceId: string): Promise<string | null> {
+    const result = await this.pool.query<{ verified_at: Date }>(
+      "update space_repositories set verified_at = now() where space_id = $1 returning verified_at",
+      [spaceId],
+    );
+    return result.rows[0]?.verified_at.toISOString() ?? null;
+  }
+
+  /** When the binding was last verified, or null. */
+  async repositoryVerifiedAt(spaceId: string): Promise<string | null> {
+    const result = await this.pool.query<{ verified_at: Date | null }>("select verified_at from space_repositories where space_id = $1", [spaceId]);
+    return result.rows[0]?.verified_at?.toISOString() ?? null;
   }
 
   async tracker(spaceId: string): Promise<TrackerBinding | undefined> {

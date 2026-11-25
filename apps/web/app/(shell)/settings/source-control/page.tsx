@@ -1,5 +1,5 @@
 import { Button } from "@workspace/ui/components/button"
-import { bindRepositoryAction } from "@/app/(shell)/settings/actions"
+import { bindRepositoryAction, verifyRepositoryAction } from "@/app/(shell)/settings/actions"
 import { ActionForm } from "@/components/settings/action-form"
 import { Credentials } from "@/components/settings/credentials"
 import { NotMember, SettingsFrame } from "@/components/settings/settings-frame"
@@ -10,7 +10,9 @@ export const dynamic = "force-dynamic"
 export default async function SourceControlSettingsPage() {
   const context = await settingsContext()
   if (!context) return <NotMember />
-  const binding = await (await spaceStore()).repository(context.space.id)
+  const store = await spaceStore()
+  const binding = await store.repository(context.space.id)
+  const verifiedAt = binding ? await store.repositoryVerifiedAt(context.space.id) : null
   const views = await credentialViews(context.space.id, context.person.id, [
     "github",
     "azure-devops",
@@ -66,7 +68,7 @@ export default async function SourceControlSettingsPage() {
             className="h-9 rounded-md border bg-background px-2 text-xs"
           />
           {context.canEdit ? (
-            <Button type="submit">{binding ? "Rebind" : "Bind"}</Button>
+            <Button type="submit">{binding ? "Rebind and verify" : "Bind and verify"}</Button>
           ) : null}
         </ActionForm>
         {binding ? (
@@ -78,7 +80,18 @@ export default async function SourceControlSettingsPage() {
               : binding.host === "azure-devops"
                 ? " on Azure DevOps: delivery opens a real pull request there"
                 : " (local: delivery opens local pull-request refs)"}.
+            {verifiedAt ? ` Last verified ${verifiedAt.slice(0, 16).replace("T", " ")} UTC.` : " Not verified yet."}
           </p>
+        ) : null}
+        {binding && context.canEdit ? (
+          <ActionForm action={verifyRepositoryAction.bind(null, context.space.id)} className="flex flex-wrap items-center gap-2">
+            <Button type="submit" variant="outline" size="sm">
+              Verify
+            </Button>
+            <span className="text-xs text-muted-foreground">
+              Checks the worker can still reach the repository with the space&apos;s token and that {binding.baseBranch} exists.
+            </span>
+          </ActionForm>
         ) : (
           <p className="text-xs text-muted-foreground">
             Not bound: stages run without a repository checkout.

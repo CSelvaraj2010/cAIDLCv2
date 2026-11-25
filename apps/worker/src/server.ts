@@ -11,6 +11,7 @@ import {
   describeRun,
   OperationError,
   repairRun,
+  verifyRepository,
   restartRun,
   startIntent,
   type OperationDeps,
@@ -32,6 +33,7 @@ const RUN_ID = /^[A-Za-z0-9_-]{1,128}$/;
  * POST /compose                    { spaceId?, text, scopes } -> 200 { scopeId, why, text }
  * POST /intents/:runId/cancel                               -> 200
  * PUT  /repository                  { url, baseBranch?, name? } -> 200 binding
+ * POST /repository/verify           { spaceId } -> 200 { binding, verifiedAt }: checks the current binding again (slice 35)
  */
 export function createControlServer(options: { deps: OperationDeps; token: string }): Server {
   if (options.token.length < 32) {
@@ -66,6 +68,12 @@ async function handle(
   }
   const parts = url.pathname.split("/").filter((part) => part.length > 0);
   try {
+    if (parts.length === 2 && parts[0] === "repository" && parts[1] === "verify" && method === "POST") {
+      const body = await readJson(request);
+      if (typeof body.spaceId !== "string" || !body.spaceId) throw new OperationError(400, "verify needs the spaceId");
+      send(response, 200, await verifyRepository(deps, body.spaceId));
+      return;
+    }
     if (parts.length === 1 && parts[0] === "repository" && method === "PUT") {
       const body = await readJson(request);
       send(response, 200, await bindRepository(deps, { url: body.url, baseBranch: body.baseBranch, name: body.name, spaceId: body.spaceId, host: body.host }));

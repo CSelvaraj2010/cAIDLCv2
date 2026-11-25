@@ -100,6 +100,8 @@ export type OperationDeps = {
     /** The space's settings and its toolchain pick, checked against its tenant's (slice 31, ADR 0010). */
     get?(spaceId: string): Promise<{ settings: { cli: CliId; model: string } } | undefined>;
     toolchain?(spaceId: string): Promise<string | null>;
+    /** Records a successful Verify of the binding (slice 35). */
+    markRepositoryVerified?(spaceId: string): Promise<string | null>;
     /** The tenant that owns the space: a run may walk only SYSTEM's versions and its own tenant's (ADR 0010). */
     tenantOf?(spaceId: string): Promise<string | undefined>;
   };
@@ -268,27 +270,53 @@ export async function bindRepository(
   }
   // Space settings names its space; the CLI binds the default space.
   const spaceId = typeof request.spaceId === "string" && request.spaceId ? request.spaceId : (await deps.space.ensureDefault()).id;
-  if (parsed.data.host === "local") {
+  await checkBinding(deps, spaceId, parsed.data, hasBranch);
+  return deps.space.bindRepository(spaceId, parsed.data);
+}
+
+/** That the worker can reach the binding with the space's token, and that its base branch exists. */
+async function checkBinding(
+  deps: OperationDeps,
+  spaceId: string,
+  binding: RepositoryBinding,
+  hasBranch: (url: string, branch: string) => Promise<boolean>,
+): Promise<void> {
+  if (binding.host === "local") {
     let found = false;
     try {
-      found = await hasBranch(parsed.data.url, parsed.data.baseBranch);
+      found = await hasBranch(binding.url, binding.baseBranch);
     } catch {
-      throw new OperationError(400, `${parsed.data.url} is not a git repository the worker can read`);
+      throw new OperationError(400, `${binding.url} is not a git repository the worker can read`);
     }
     if (!found) {
-      throw new OperationError(400, `${parsed.data.url} has no branch ${parsed.data.baseBranch}`);
+      throw new OperationError(400, `${binding.url} has no branch ${binding.baseBranch}`);
     }
-  } else {
-    if (!deps.repositoryAccess) throw new OperationError(503, "This worker cannot reach hosted repositories");
-    try {
-      const access = await deps.repositoryAccess(spaceId, parsed.data);
-      if (!access.provider) throw new Error(`No provider for ${parsed.data.host}`);
-      await access.provider.check(parsed.data.baseBranch);
-    } catch (error) {
-      throw new OperationError(400, error instanceof Error ? error.message : "The repository could not be reached");
-    }
+    return;
   }
-  return deps.space.bindRepository(spaceId, parsed.data);
+  if (!deps.repositoryAccess) throw new OperationError(503, "This worker cannot reach hosted repositories");
+  try {
+    const access = await deps.repositoryAccess(spaceId, binding);
+    if (!access.provider) throw new Error(`No provider for ${binding.host}`);
+    await access.provider.check(binding.baseBranch);
+  } catch (error) {
+    throw new OperationError(400, error instanceof Error ? error.message : "The repository could not be reached");
+  }
+}
+
+/**
+ * Verify (slice 35): checks the space's current binding again, as a bind does, without changing it. A token
+ * that was revoked, or a base branch that was deleted, shows here before an intent finds out.
+ */
+export async function verifyRepository(
+  deps: OperationDeps,
+  spaceId: string,
+  hasBranch: (url: string, branch: string) => Promise<boolean> = remoteHasBranch,
+): Promise<{ binding: RepositoryBinding; verifiedAt: string | null }> {
+  const binding = await deps.space.repository(spaceId);
+  if (!binding) throw new OperationError(404, "This space has no repository bound");
+  await checkBinding(deps, spaceId, binding, hasBranch);
+  const verifiedAt = deps.space.markRepositoryVerified ? await deps.space.markRepositoryVerified(spaceId) : null;
+  return { binding, verifiedAt };
 }
 
 /** The engine run, the execution record, and whichever question is open. */
