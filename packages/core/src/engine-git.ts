@@ -160,6 +160,44 @@ export async function branchChanges(input: { remote: string; base: string; branc
 }
 
 /**
+ * Integrates a lane's branch into the intent branch with `--no-ff` (ADR 0005), and pushes it. The intent branch
+ * is created from the base when no stage has pushed it yet. A conflict aborts the merge and throws: the lane
+ * fails rather than leaving a half-merged branch.
+ */
+export async function integrateBranch(input: {
+  remote: string;
+  base: string;
+  into: string;
+  from: string;
+  dir: string;
+  message: string;
+  auth?: GitAuth | null;
+}): Promise<{ commit: string }> {
+  await rm(input.dir, { recursive: true, force: true });
+  await mkdir(path.dirname(input.dir), { recursive: true });
+  const exists = await remoteHasBranch(input.remote, input.into, input.auth);
+  await git(
+    path.dirname(input.dir),
+    ["clone", "--quiet", "--no-hardlinks", "--config", "core.autocrlf=false", "--branch", exists ? input.into : input.base, input.remote, input.dir],
+    input.auth,
+  );
+  try {
+    if (!exists) await git(input.dir, ["checkout", "--quiet", "-b", input.into]);
+    await git(input.dir, ["fetch", "--quiet", "origin", `${input.from}:refs/remotes/origin/${input.from}`], input.auth);
+    try {
+      await git(input.dir, [...identity, "merge", "--no-ff", "--no-edit", "-m", input.message, `origin/${input.from}`]);
+    } catch (error) {
+      await git(input.dir, ["merge", "--abort"]).catch(() => undefined);
+      throw new Error(`${input.from} does not merge cleanly into ${input.into}: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
+    }
+    await git(input.dir, ["push", "--quiet", "origin", `HEAD:refs/heads/${input.into}`], input.auth);
+    return { commit: (await git(input.dir, ["rev-parse", "HEAD"])).trim() };
+  } finally {
+    await rm(input.dir, { recursive: true, force: true });
+  }
+}
+
+/**
  * Whether a branch has been merged into the base: its tip is already in the base's history. A local
  * repository has no pull-request page, so this is how its delivery wait closes (slice 26).
  */

@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
-import { branchChanges, checkpoint, prepareCheckout, remoteBranchHead } from "./engine-git.js";
+import { branchChanges, checkpoint, integrateBranch, prepareCheckout, remoteBranchHead } from "./engine-git.js";
 import { checkpointMessage, intentBranch, repositoryBindingSchema } from "./repository.js";
 
 const root = mkdtempSync(path.join(os.tmpdir(), "caidlc-engine-git-"));
@@ -98,4 +98,44 @@ test("a stage that changes nothing still publishes the new intent branch", async
   await prepareCheckout({ remote, base: "main", branch, dir: path.join(root, "ws3", "repo") });
   await checkpoint({ dir: path.join(root, "ws3", "repo"), branch, message: "unused\n" });
   assert.equal(await remoteBranchHead(remote, branch), git(remote, "rev-parse", "main").trim());
+});
+
+test("lanes branch off the intent branch and integrate into it with --no-ff; a conflict fails the lane", async () => {
+  const remote = path.join(root, "lanes.git");
+  const seed = path.join(root, "lanes-seed");
+  git(root, "init", "--quiet", "--bare", "--initial-branch=main", remote);
+  git(root, "init", "--quiet", "--initial-branch=main", seed);
+  writeFileSync(path.join(seed, "README.md"), "# app\n");
+  git(seed, "add", "README.md");
+  git(seed, "-c", "user.name=seed", "-c", "user.email=seed@example.com", "commit", "--quiet", "-m", "base");
+  git(seed, "push", "--quiet", remote, "main");
+  const intent = "aidlc/two-units-abc123";
+  // Each lane starts from the intent branch (here: not pushed yet, so from main) and commits its own file.
+  for (const [lane, file, body] of [
+    [`${intent}--s1-unit-api`, "api.ts", "export const api = 1;\n"],
+    [`${intent}--s2-unit-ui`, "ui.ts", "export const ui = 1;\n"],
+    [`${intent}--s2-unit-clash`, "README.md", "# clash\n"],
+  ] as const) {
+    const dir = path.join(root, "lanes", lane.replace(/[^a-z0-9]+/gi, "-"), "repo");
+    await prepareCheckout({ remote, base: "main", branch: lane, dir });
+    writeFileSync(path.join(dir, file), body);
+    await checkpoint({ dir, branch: lane, message: `lane ${lane}\n` });
+  }
+  await integrateBranch({ remote, base: "main", into: intent, from: `${intent}--s1-unit-api`, dir: path.join(root, "integrate", "1"), message: "Integrate api" });
+  // The intent branch moved on (README changed) before the clashing lane integrates.
+  const work = path.join(root, "lanes", "intent", "repo");
+  await prepareCheckout({ remote, base: "main", branch: intent, dir: work });
+  writeFileSync(path.join(work, "README.md"), "# app, integrated\n");
+  await checkpoint({ dir: work, branch: intent, message: "intent edit\n" });
+  await integrateBranch({ remote, base: "main", into: intent, from: `${intent}--s2-unit-ui`, dir: path.join(root, "integrate", "2"), message: "Integrate ui" });
+  const log = git(remote, "log", "--format=%s|%p", intent).trim().split("\n");
+  assert.equal(log[0]?.split("|")[0], "Integrate ui");
+  assert.equal(log[0]?.split("|")[1]?.split(" ").length, 2, "a --no-ff merge commit has two parents");
+  assert.deepEqual(git(remote, "ls-tree", "--name-only", intent).trim().split("\n").sort(), ["README.md", "api.ts", "ui.ts"]);
+  const before = git(remote, "rev-parse", intent).trim();
+  await assert.rejects(
+    integrateBranch({ remote, base: "main", into: intent, from: `${intent}--s2-unit-clash`, dir: path.join(root, "integrate", "3"), message: "Integrate clash" }),
+    /does not merge cleanly/,
+  );
+  assert.equal(git(remote, "rev-parse", intent).trim(), before, "a failed integration leaves the intent branch as it was");
 });

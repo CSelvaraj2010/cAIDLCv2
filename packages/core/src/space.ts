@@ -96,9 +96,7 @@ export function assertHonoredSettings(settings: RuntimeSettings): void {
   if (settings.cli !== "claude" && settings.cli !== "codex" && settings.cli !== "opencode") {
     throw new Error(`CLI ${settings.cli} is not runnable in this loop`);
   }
-  if (settings.parallelism !== 1) {
-    throw new Error(`Parallelism ${settings.parallelism} is not runnable in this loop`);
-  }
+  // Parallelism 1 to 32 is honored by construction lanes (ADR 0005, slice 32); the schema bounds it.
   if (!modelIdPattern.test(settings.model)) {
     throw new Error("Model id is not runnable in this loop");
   }

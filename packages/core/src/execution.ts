@@ -64,7 +64,7 @@ export const gateStatusSchema = z.enum(gateStatuses);
 
 export type GateStatus = z.infer<typeof gateStatusSchema>;
 
-export const laneStatuses = ["READY", "RUNNING", "BLOCKED", "COMPLETE"] as const;
+export { laneStatusValues as laneStatuses } from "./lane.js";
 
 export const waitKinds = ["PR", "TRACKER"] as const;
 
@@ -215,6 +215,8 @@ export interface ExecutionStore {
   /** Replaces the construction lanes for this execution. */
   recordLanes(executionId: string, lanes: readonly ConstructionLaneInput[]): Promise<void>;
   lanes(executionId: string): Promise<ConstructionLane[]>;
+  /** Updates one lane (slice 32): its status, and the run, branch, and wave once it starts. */
+  setLane(executionId: string, laneId: string, update: { status: ConstructionLane["status"]; runId?: string | null; branch?: string | null; wave?: number | null }): Promise<void>;
   /** Replaces the integration waits for this execution. */
   recordWaits(executionId: string, waits: readonly IntegrationWaitInput[]): Promise<void>;
   waits(executionId: string): Promise<IntegrationWait[]>;

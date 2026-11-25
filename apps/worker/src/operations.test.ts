@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { test } from "node:test";
-import { defaultTenantSettings, defaultRuntimeSettings, ENGINE_VERSION, type ExecutionHeader, type GateState, type SpaceWorkflow } from "@caidlc/core";
+import { defaultTenantSettings, defaultRuntimeSettings, ENGINE_VERSION, RESUMABLE_ENGINE_VERSION, type ExecutionHeader, type GateState, type SpaceWorkflow } from "@caidlc/core";
 import type { WorkflowRun } from "pg-workflows";
 import {
   answerLearning,
@@ -412,7 +412,7 @@ test("a run that started under an older engine is not resumed, but can still be 
   const old = fakeDeps({ gates: [gate("approve:code-generation")], engineVersion: null });
   assert.match(await refusal(answerPause(old.deps, RUN, "yes"), 409), /engine version 1/);
   assert.deepEqual(old.calls.triggered, []);
-  const learning = fakeDeps({ gates: [gate("learning:requirements-analysis")], engineVersion: ENGINE_VERSION - 1 });
+  const learning = fakeDeps({ gates: [gate("learning:requirements-analysis")], engineVersion: RESUMABLE_ENGINE_VERSION - 1 });
   await refusal(
     answerLearning(learning.deps, RUN, "requirements-analysis", {
       selections: [{ candidateId: "c0123456789ab", choice: "no" }],

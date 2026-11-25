@@ -13,8 +13,15 @@
  * 7: write-mode sensors (sense-writes step in the stage loop).
  * 8: a failed stage holds at a stage-failed gate (retry or skip) instead of failing the run.
  * 9: composed intents (depth, test strategy, stages turned off, attachments in the run input).
+ * 10: construction lanes (per-unit stages in parallel lane runs, integrated with --no-ff), slice 32.
  */
-export const ENGINE_VERSION = 9;
+export const ENGINE_VERSION = 10;
+
+/**
+ * The oldest engine a run may resume under. Version 10 (construction lanes, slice 32) adds steps only for runs
+ * pinned at 10, so a run pinned at 9 replays exactly as before and may still be resumed.
+ */
+export const RESUMABLE_ENGINE_VERSION = 9;
 
 /** The upstream event names this platform emits, by upstream category. */
 export const upstreamEvents = {

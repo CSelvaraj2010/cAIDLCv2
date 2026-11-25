@@ -1,6 +1,7 @@
 import { ComposeError, type ComposeSuggestion, type ScopeChoice } from "./compose-ai.js";
 import {
   ENGINE_VERSION,
+  RESUMABLE_ENGINE_VERSION,
   MAX_REVISIONS,
   baseGateId,
   decisionText,
@@ -69,7 +70,11 @@ export type OperationDeps = {
     appendEvent(executionId: string, type: string, payload: unknown): Promise<unknown>;
     events(executionId: string): Promise<{ type: string; payload?: unknown }[]>;
     questions(executionId: string): Promise<StageQuestion[]>;
+    /** Construction lanes (slice 32): a running lane makes the run cancellable. */
+    lanes?(executionId: string): Promise<{ laneId: string; status: string; runId: string | null }[]>;
   };
+  /** The lane engine (slice 32): cancels a lane's run. */
+  lanes?: { cancel(runId: string): Promise<void> };
   memory: {
     learningCandidates(
       executionId: string,
@@ -401,14 +406,22 @@ export async function cancelRun(deps: OperationDeps, runId: string): Promise<voi
   if (execution.status === "CANCELLED") {
     return;
   }
-  if (execution.status !== "WAITING" && execution.status !== "FAILED") {
+  // While its construction lanes run, the parent waits between polls: it can be cancelled with its lanes.
+  const running = deps.execution.lanes ? (await deps.execution.lanes(runId)).filter((lane) => lane.status === "RUNNING") : [];
+  if (execution.status !== "WAITING" && execution.status !== "FAILED" && running.length === 0) {
     throw new OperationError(409, `Only a waiting or failed run can be cancelled; this run is ${execution.status}`);
   }
   if (run.status !== "completed" && run.status !== "cancelled") {
     await deps.engine.cancelWorkflow({ runId });
   }
+  // A lane in the middle of a stage stops when that stage's step ends; the request does not wait for it.
+  for (const lane of running) {
+    if (lane.runId && deps.lanes) {
+      void deps.lanes.cancel(lane.runId).catch((error: unknown) => console.error(`[worker] lane ${lane.laneId} cancel: ${String(error)}`));
+    }
+  }
   await deps.execution.setStatus(runId, "CANCELLED");
-  await deps.execution.appendEvent(runId, "run-cancelled", { from: execution.status });
+  await deps.execution.appendEvent(runId, "run-cancelled", { from: execution.status, ...(running.length ? { lanes: running.map((lane) => lane.laneId) } : {}) });
 }
 
 /**
@@ -598,7 +611,7 @@ async function assertCurrentEngine(deps: OperationDeps, runId: string): Promise<
     payload !== null && typeof payload === "object" && typeof (payload as { engineVersion?: unknown }).engineVersion === "number"
       ? (payload as { engineVersion: number }).engineVersion
       : 1;
-  if (version < ENGINE_VERSION) {
+  if (version < RESUMABLE_ENGINE_VERSION) {
     throw new OperationError(
       409,
       `Run ${runId} started under engine version ${version}; this worker is version ${ENGINE_VERSION}. ` +

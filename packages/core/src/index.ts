@@ -4,6 +4,7 @@ export {
   eventTypes,
   gateAnswerSchema,
   intentInputSchema,
+  laneInputSchema,
   restartSchema,
   toolCallPayloadSchema,
   toolResultPayloadSchema,
@@ -13,6 +14,7 @@ export type {
   EventType,
   GateAnswer,
   IntentInput,
+  LaneInput,
   Restart,
   ToolCallPayload,
   ToolResultPayload,
@@ -319,7 +321,8 @@ export type {
   StageSensorReport,
   StageSensorVerdict,
 } from "./sensor.js";
-export { constructionLaneSchema, constructionLanes, unitDependencies } from "./lane.js";
+export { constructionLaneSchema, constructionLanes, isPerUnitStage, laneBranch, laneSettled, laneStatusValues, scheduleLanes, unitDependencies } from "./lane.js";
+export type { LaneStatus } from "./lane.js";
 export { executionMetricSchema, executionMetrics, metricNames } from "./metric.js";
 export type { ExecutionMetric, ExecutionMetricInput } from "./metric.js";
 export { integrationWaitSchema, integrationWaits, nextWaitCheck, trackersFromOutput, waitStatuses } from "./wait.js";
@@ -397,12 +400,13 @@ export {
   gitAuthEnv,
   githubGitAuth,
   prepareCheckout,
+  integrateBranch,
   publishUnitBranch,
   remoteBranchHead,
   remoteHasBranch,
 } from "./engine-git.js";
 export type { Checkpoint, GitAuth } from "./engine-git.js";
-export { ENGINE_VERSION, upstreamEvent, upstreamEvents } from "./audit.js";
+export { ENGINE_VERSION, RESUMABLE_ENGINE_VERSION, upstreamEvent, upstreamEvents } from "./audit.js";
 export type { UpstreamCategory, UpstreamEvent, UpstreamEventName } from "./audit.js";
 export { channelSchema, SCOPE_TOKEN_SECONDS, scopeClaimsSchema, signScopeToken, verifyScopeToken } from "./scope-token.js";
 export type { ScopeClaims } from "./scope-token.js";

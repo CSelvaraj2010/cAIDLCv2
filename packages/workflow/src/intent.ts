@@ -6,6 +6,7 @@ import {
   openHostedDelivery,
   type DeliveryRecord,
   type GitAuth,
+  type IntentInput,
   type IntentTracker,
   type PullRequestProvider,
   type RepositoryBinding,
@@ -62,6 +63,12 @@ import {
   learningEventName,
   learningGateId,
   constructionLanes,
+  integrateBranch,
+  remoteHasBranch,
+  isPerUnitStage,
+  laneBranch,
+  laneSettled,
+  scheduleLanes,
   executionMetrics,
   integrationWaits,
   openRecordedDelivery,
@@ -95,7 +102,7 @@ import {
   type SpaceStore,
   type WorkflowPin,
 } from "@caidlc/core";
-import { workflow } from "pg-workflows";
+import { workflow, type WorkflowContext } from "pg-workflows";
 
 export const INTENT_WORKFLOW_ID = "intent";
 export const GATE_EVENT = "gate-answered";
@@ -148,9 +155,57 @@ export type StageStep = {
   trackerSync?: (input: { spaceId: string; tracker: IntentTracker; runId: string; delivery: DeliveryRecord; merged: boolean }) => Promise<void>;
   /** Opens the stage MCP endpoint. Its token stays on the command and is not a step result. */
   openMcp: (scope: StageMcpScope) => Promise<StageMcp>;
+  /**
+   * The lane engine (slice 32, ADR 0005): starts one unit's lane run and reports how it ended. Absent, units
+   * run their per-unit stages once, as before.
+   */
+  lanes?: {
+    start(input: IntentInput): Promise<{ runId: string }>;
+    status(runId: string): Promise<{ status: string; output: unknown; error: string | null }>;
+  };
 };
 
-export function createIntentWorkflow(
+type IntentDeps = [
+  session: Session,
+  stage: StageStep,
+  artifacts: ArtifactStore,
+  graph: Graph,
+  catalog: Catalog,
+  execution: ExecutionStore,
+  spaces: SpaceStore,
+  codekb: Codekb,
+  memory: Memory,
+  workflowPin: WorkflowPin,
+];
+
+export function createIntentWorkflow(...deps: IntentDeps) {
+  return workflow(INTENT_WORKFLOW_ID, intentHandler(...deps), { inputSchema: intentInputSchema });
+}
+
+/**
+ * A construction lane's run (ADR 0005, slice 32), on the lane engine: the intent handler in lane mode, for one
+ * unit. It never waits on a person. A lane that fails returns `{ failed }` so its parent can halt and say why.
+ */
+export function createLaneWorkflow(...deps: IntentDeps) {
+  const handler = intentHandler(...deps);
+  return workflow(
+    LANE_WORKFLOW_ID,
+    async (context) => {
+      // pg-workflows needs one parsed step and completes a run on its last one: `lane-finished` is both.
+      const { step } = context;
+      let result: unknown;
+      try {
+        result = (await handler(context)) ?? {};
+      } catch (error) {
+        result = { failed: error instanceof Error ? error.message : String(error) };
+      }
+      return step.run("lane-finished", async () => result as Record<string, unknown>);
+    },
+    { inputSchema: intentInputSchema },
+  );
+}
+
+function intentHandler(
   session: Session,
   stage: StageStep,
   artifacts: ArtifactStore,
@@ -162,13 +217,14 @@ export function createIntentWorkflow(
   memory: Memory,
   workflowPin: WorkflowPin,
 ) {
-  return workflow(
-    INTENT_WORKFLOW_ID,
-    async ({ step, input, runId }) => {
+  return async ({ step, input, runId: ownRunId }: WorkflowContext<typeof intentInputSchema>) => {
+      // A lane run (slice 32) works for its parent: every record it writes goes to the parent's execution.
+      const lane = input.lane ?? null;
+      const runId = lane ? lane.parentRunId : ownRunId;
       // A space's published toolchain image (slice 31) replaces the standard stage image for this run.
       const runResources = input.toolchain ? { ...stage.resources, image: input.toolchain.image } : stage.resources;
 
-      const pinned = await step.run("pin-workflow", async () => {
+      const pinned = lane ? (lane.pinned as never) : await step.run("pin-workflow", async () => {
         // A run walks the version it names (a saved default version, ADR 0004), else the imported baseline.
         const chosen = input.workflow ?? workflowPin;
         const version = await catalog.getWorkflow(chosen);
@@ -228,10 +284,12 @@ export function createIntentWorkflow(
           scopeId: header.scopeId,
           seq: event.seq,
           autoApprovePlans: autoApprovePlans?.on ? autoApprovePlans : null,
+          // Lanes (slice 32) schedule only for runs pinned at engine version 10 or later.
+          engineVersion: ENGINE_VERSION,
         };
       });
 
-      await step.run("honor-settings", async () => {
+      if (!lane) await step.run("honor-settings", async () => {
         const header = await execution.get(runId);
         if (!header) {
           throw new Error(`Execution ${runId} is not open`);
@@ -248,12 +306,16 @@ export function createIntentWorkflow(
         return { honored: true };
       });
 
-      await step.run("record-intent", async () => {
+      if (!lane) await step.run("record-intent", async () => {
         const event = await session.emitEvent(input.sessionId, "user", { text: input.restart ? input.restart.guidance : input.text });
         return { seq: event.seq };
       });
 
-      const ceremony = await step.run("scope-ceremony", async () => {
+      // A lane is autonomous (ADR 0005): no plan, summary, approval, or learning gates, and no reviewer, since
+      // lanes write their artifacts side by side.
+      const ceremony = lane
+        ? ({ ...lane.ceremony, planApproval: false, summaryConfirmation: false, stageApproval: false, learnings: false, reviewCap: "none" } as never)
+        : await step.run("scope-ceremony", async () => {
         const pin = workflowPinSchema.parse(pinned);
         try {
           const heads = await catalog.resolveBlocks(pin.owner);
@@ -288,7 +350,7 @@ export function createIntentWorkflow(
         }
       });
 
-      await step.run("store-templates", async () => {
+      if (!lane) await step.run("store-templates", async () => {
         const pin = workflowPinSchema.parse(pinned);
         const heads = await catalog.resolveBlocks(pin.owner);
         const blocks: { type: string; id: string; body: string }[] = [];
@@ -308,7 +370,7 @@ export function createIntentWorkflow(
         return { count: templates.length };
       });
 
-      const plan = await step.run("load-composition", async () => {
+      const plan = lane ? ({ ruleRefs: lane.ruleRefs, skipped: [], stages: lane.stages } as never) : await step.run("load-composition", async () => {
         const pin = workflowPinSchema.parse(pinned);
         const composition = await catalog.getComposition(pin);
         if (!composition) {
@@ -344,7 +406,7 @@ export function createIntentWorkflow(
         }
       });
 
-      await step.run("plan-stages", async () => {
+      if (!lane) await step.run("plan-stages", async () => {
         for (const planned of plan.stages) {
           await execution.putStage({
             executionId: runId,
@@ -447,7 +509,7 @@ export function createIntentWorkflow(
         : null;
       const carriedStages = new Set(restarted?.carried ?? []);
 
-      const branch = await step.run("open-branch", async () => {
+      const branch = lane ? (lane.branch as never) : await step.run("open-branch", async () => {
         const binding = await spaces.repository(input.spaceId);
         if (!binding) return null;
         const name = intentBranch(input.text, runId);
@@ -503,7 +565,7 @@ export function createIntentWorkflow(
           status: "FAILED",
           attempt: 1,
         });
-        await execution.setStatus(runId, "FAILED");
+        if (!lane) await execution.setStatus(runId, "FAILED");
         const message = error instanceof Error ? error.message : "stage failed";
         await execution.appendEvent(runId, "stage-failed", { stageInstanceId, message });
       };
@@ -597,6 +659,13 @@ export function createIntentWorkflow(
         stageInstanceId: string,
         names: { open: string; wait: string; resume: string },
       ): Promise<(GateDecision & { questions?: QuestionAnswer }) | undefined> => {
+        // A lane has no one to ask (ADR 0005): questions take the recommended answers; nothing else pauses.
+        if (lane) {
+          if (spec.kind === "question") {
+            return { decision: "approve", questions: { mode: "chat", answers: [], message: LANE_ANSWER } } as never;
+          }
+          return { decision: "approve" } as never;
+        }
         await step.run(names.open, async () => {
           await execution.setStatus(runId, "WAITING");
           await execution.openGate({
@@ -707,10 +776,26 @@ export function createIntentWorkflow(
         trackers: string[];
       }[] = [];
       let lastStageId = "";
-      let currentPhase: string | null = null;
+      let currentPhase: string | null = lane ? (lane.stages[0]?.phaseId ?? null) : null;
+
+      // Per-unit stages (ADR 0005): known for runs pinned since slice 32 when a lane engine is present.
+      const engineVersion = (pinned as { engineVersion?: number } | undefined)?.engineVersion ?? 0;
+      const perUnit =
+        !lane && stage.lanes && engineVersion >= 10
+          ? await step.run("find-per-unit-stages", async () => {
+              const stageIds: string[] = [];
+              for (const planned of plan.stages) {
+                const body = await catalog.getBlock({ owner: planned.blockOwner, type: "stage", id: planned.stageId, version: planned.blockVersion });
+                if (body && isPerUnitStage(body)) stageIds.push(planned.stageId);
+              }
+              return { stageIds };
+            })
+          : null;
+      let lanesHandled = false;
+      const handledByLanes = new Set<string>();
       for (const planned of plan.stages) {
         const stageId = planned.stageId;
-        const stageInstanceId = `${runId}:${stageId}`;
+        const stageInstanceId = lane ? `${runId}:${stageId}--${lane.laneId}` : `${runId}:${stageId}`;
         lastStageId = stageId;
         const phase = planned.phaseId ?? null;
         const phaseChange = phase !== currentPhase ? { from: currentPhase, to: phase } : null;
@@ -774,6 +859,157 @@ export function createIntentWorkflow(
             return { seq: event.seq };
           });
           continue;
+        }
+        // Construction lanes (ADR 0005, slice 32): once units exist, the per-unit stages run once per unit, each
+        // unit in its own lane run on its own branch, up to the space's parallelism at once.
+        if (handledByLanes.has(stageId)) continue;
+        if (!lane && perUnit?.stageIds.includes(stageId) && !lanesHandled) {
+          const unitsForLanes: { id: string; title: string; dependsOn: string[] }[] = [];
+          for (const item of noted) {
+            for (const unit of item.units) {
+              const existing = unitsForLanes.find((candidate) => candidate.id === unit.id);
+              if (!existing) unitsForLanes.push({ id: unit.id, title: unit.title, dependsOn: [...unit.dependsOn] });
+              else if (unit.dependsOn.length > 0 && existing.dependsOn.length === 0) existing.dependsOn = [...unit.dependsOn];
+            }
+          }
+          const here = plan.stages.findIndex((item) => item.stageId === stageId);
+          const laneStageIds = perUnit.stageIds.filter((id) => {
+            const at = plan.stages.findIndex((item) => item.stageId === id);
+            return at >= here && !reshaped.has(id) && !carriedStages.has(id);
+          });
+          if (unitsForLanes.length > 0 && laneStageIds.length > 0 && stage.lanes) {
+            lanesHandled = true;
+            for (const id of laneStageIds) handledByLanes.add(id);
+            const lanes = stage.lanes;
+            const laneChange = phaseChange;
+            const laneStages = plan.stages.filter((item) => laneStageIds.includes(item.stageId));
+            const lanePlan = await step.run("lanes:plan", async () => {
+              if (laneChange?.from) await execution.appendEvent(runId, "phase-completed", { phase: laneChange.from });
+              if (laneChange?.to) await execution.appendEvent(runId, "phase-started", { phase: laneChange.to });
+              const records = constructionLanes(unitsForLanes);
+              await execution.recordLanes(runId, records);
+              for (const id of laneStageIds) {
+                await execution.putStage({ executionId: runId, stageInstanceId: `${runId}:${id}`, stageId: id, status: "RUNNING", attempt: 1 });
+              }
+              const header = await execution.get(runId);
+              const parallelism = header?.settings?.parallelism ?? 1;
+              const event = await execution.appendEvent(runId, "lanes-planned", {
+                lanes: records.length,
+                ready: records.filter((record) => record.status === "READY").length,
+                blocked: records.filter((record) => record.status === "BLOCKED").length,
+                stageIds: laneStageIds,
+                parallelism,
+              });
+              return { parallelism, seq: event.seq };
+            });
+            for (let round = 0; lanePlan && round < MAX_LANE_ROUNDS; round++) {
+              const started = await step.run(`lanes:start#${round}`, async () => {
+                const records = await execution.lanes(runId);
+                const next = scheduleLanes(records, lanePlan.parallelism);
+                for (const id of next.unblock) await execution.setLane(runId, id, { status: "READY" });
+                if (next.start.length === 0) return { started: [] as string[], done: next.done };
+                const wave = Math.max(0, ...records.map((record) => record.wave ?? 0)) + 1;
+                // Each wave branches from the intent branch as integrated so far (the base before the first).
+                const auth = (await access()).auth;
+                const from = branch ? ((await remoteHasBranch(branch.url, branch.name, auth)) ? branch.name : branch.base) : null;
+                const { restart: _restart, autoStarted: _autoStarted, tracker: _tracker, draftId: _draftId, ...carried } = input;
+                for (const laneId of next.start) {
+                  const unit = unitsForLanes.find((item) => item.id === laneId);
+                  const name = branch ? laneBranch(branch.name, wave, laneId) : null;
+                  const child = await lanes.start({
+                    ...carried,
+                    lane: {
+                      parentRunId: runId,
+                      laneId,
+                      title: unit?.title ?? laneId,
+                      wave,
+                      branch: branch && name && from ? { repository: branch.repository, url: branch.url, base: from, name, host: branch.host ?? "local" } : null,
+                      stages: laneStages,
+                      pinned: pinned as Record<string, unknown>,
+                      ceremony: ceremony as Record<string, unknown>,
+                      ruleRefs: plan.ruleRefs,
+                    },
+                  });
+                  await execution.setLane(runId, laneId, { status: "RUNNING", runId: child.runId, branch: name, wave });
+                  await execution.appendEvent(runId, "lane-started", { laneId, wave, runId: child.runId, branch: name });
+                }
+                return { started: next.start, done: false };
+              });
+              if (!started || started.done) break;
+              const waited = await step.poll(
+                `lanes:wait#${round}`,
+                async () => {
+                  const finished: { laneId: string; status: string; output: unknown; error: string | null }[] = [];
+                  for (const record of await execution.lanes(runId)) {
+                    if (record.status !== "RUNNING" || !record.runId) continue;
+                    const run = await lanes.status(record.runId);
+                    if (run.status === "completed" || run.status === "failed" || run.status === "cancelled") {
+                      finished.push({ laneId: record.laneId, status: run.status, output: run.output, error: run.error });
+                    }
+                  }
+                  return finished.length > 0 ? { finished } : false;
+                },
+                { interval: "30s" },
+              );
+              const finished = waited && !waited.timedOut ? waited.data?.finished : undefined;
+              if (!finished) break;
+              const settled = await step.run(`lanes:settle#${round}`, async () => {
+                const notes: unknown[] = [];
+                // Lanes integrate one at a time, in the order they finished (ADR 0005).
+                for (const item of finished) {
+                  const output = item.output as { failed?: string; notes?: unknown[] } | null;
+                  const reason = item.status !== "completed" ? (item.error ?? `The lane run was ${item.status}`) : (output?.failed ?? null);
+                  const record = (await execution.lanes(runId)).find((candidate) => candidate.laneId === item.laneId);
+                  if (reason) {
+                    await execution.setLane(runId, item.laneId, { status: "FAILED" });
+                    await execution.appendEvent(runId, "lane-failed", { laneId: item.laneId, reason: reason.slice(0, 2000) });
+                    continue;
+                  }
+                  if (branch && record?.branch) {
+                    try {
+                      await integrateBranch({
+                        remote: branch.url,
+                        base: branch.base,
+                        into: branch.name,
+                        from: record.branch,
+                        dir: path.join(tmpdir(), "caidlc-integrate", `${runId}-${item.laneId}`),
+                        message: `Integrate unit ${item.laneId}\n\nAIDLC-Execution: ${runId}\nAIDLC-Lane: ${item.laneId}`,
+                        auth: (await access()).auth,
+                      });
+                    } catch (error) {
+                      const message = error instanceof Error ? error.message : String(error);
+                      await execution.setLane(runId, item.laneId, { status: "FAILED" });
+                      await execution.appendEvent(runId, "lane-failed", { laneId: item.laneId, reason: `Integration failed: ${message}`.slice(0, 2000) });
+                      continue;
+                    }
+                  }
+                  await execution.setLane(runId, item.laneId, { status: "MERGED" });
+                  await execution.appendEvent(runId, "lane-integrated", { laneId: item.laneId, branch: record?.branch ?? null, into: branch?.name ?? null });
+                  notes.push(...(output?.notes ?? []));
+                }
+                return { notes };
+              });
+              if (!settled) break;
+              for (const note of settled.notes) noted.push(note as (typeof noted)[number]);
+            }
+            await step.run("lanes:finish", async () => {
+              const records = await execution.lanes(runId);
+              const failed = records.filter((record) => record.status === "FAILED").map((record) => record.laneId);
+              const ok = failed.length === 0 && records.every((record) => laneSettled(record.status));
+              for (const id of laneStageIds) {
+                await execution.putStage({ executionId: runId, stageInstanceId: `${runId}:${id}`, stageId: id, status: ok ? "SUCCEEDED" : "FAILED", attempt: 1 });
+              }
+              if (!ok) {
+                // Halt-and-ask comes with slice 33; until then a failed lane fails the run once the others finish.
+                await execution.setStatus(runId, "FAILED");
+                await execution.appendEvent(runId, "lanes-failed", { failed });
+                throw new Error(`Construction lanes failed: ${failed.join(", ") || "lanes did not finish"}`);
+              }
+              const event = await execution.appendEvent(runId, "lanes-completed", { lanes: records.length, stageIds: laneStageIds });
+              return { seq: event.seq };
+            });
+            continue;
+          }
         }
         const laterStages = plan.stages.slice(plan.stages.findIndex((item) => item.stageId === stageId) + 1).map((item) => item.stageId);
         let feedback: string | null = null;
@@ -1302,7 +1538,8 @@ export function createIntentWorkflow(
             });
             const written = await artifacts.write({
               sessionId: input.sessionId,
-              stage: stageId,
+              // A lane's artifacts are its unit's, side by side with the other lanes' (ADR 0005).
+              stage: lane ? `${stageId}--${lane.laneId}` : stageId,
               body: artifactWriteSchema.shape.body.parse(output),
               executionId: runId,
               stageInstanceId,
@@ -1710,7 +1947,7 @@ export function createIntentWorkflow(
           // Phase-boundary verification: the stage that closes a phase checks the phase before the next one starts.
           const nextStageId = skipTo ?? laterStages[0] ?? null;
           const nextPhase = nextStageId ? (plan.stages.find((item) => item.stageId === nextStageId)?.phaseId ?? null) : null;
-          if (phase && nextPhase !== phase) {
+          if (!lane && phase && nextPhase !== phase) {
             const check = await guard(id("verify-phase"), async () => {
               const states = await execution.stages(runId);
               const stored = new Set((await artifacts.listCurrent(input.sessionId)).map((artifact) => artifact.stage));
@@ -1781,6 +2018,8 @@ export function createIntentWorkflow(
               });
               return { seq: event.seq };
             });
+            // A lane's failed stage fails the lane; its parent halts and reports it (ADR 0005).
+            if (lane) throw new Error(`${stageId} failed in lane ${lane.laneId}: ${failure}`);
             const held = await awaitPause(pauseSpec("stage-failed", stageId, revision), stageInstanceId, {
               open: id("open-failed"),
               wait: id("failed"),
@@ -1810,6 +2049,9 @@ export function createIntentWorkflow(
         });
         if (skipTo) skipUntil = skipTo;
       }
+
+      // A lane's work ends with its stages: the parent integrates it, then delivers once for the intent.
+      if (lane) return { lane: lane.laneId, notes: noted };
 
       const lastPhase = currentPhase;
       if (lastPhase) {
@@ -1933,7 +2175,8 @@ export function createIntentWorkflow(
         break;
       }
 
-      await step.run("record-lanes", async () => {
+      // A run whose lanes ran (slice 32) already holds their records, with status, branch, and wave: keep them.
+      if (!lanesHandled) await step.run("record-lanes", async () => {
         const units: { id: string; dependsOn: string[] }[] = [];
         for (const item of noted) {
           for (const unit of item.units) {
@@ -2087,9 +2330,7 @@ export function createIntentWorkflow(
           workflowVersion: pinned.version,
         };
       });
-    },
-    { inputSchema: intentInputSchema },
-  );
+  };
 }
 
 /** Claude Code's conversation files under the workspace, as workspace-relative paths, so a fresh sandbox can resume. */
@@ -2116,6 +2357,16 @@ async function conversationFiles(workspace: string): Promise<{ path: string; bod
 }
 
 const FAILURE_KEY = "__stageFailure";
+
+/** The lane engine's workflow (slice 32). */
+export const LANE_WORKFLOW_ID = "intent-lane";
+
+/** At most this many scheduling rounds: each starts lanes, waits for one to finish, and integrates it. */
+const MAX_LANE_ROUNDS = 200;
+
+/** What a lane answers when its stage asks a question: there is no one to ask. */
+const LANE_ANSWER =
+  "No one answers questions during an autonomous construction lane. Proceed with the recommended answers, and record each assumption in your output.";
 
 /** A stage step failed; the stage loop holds the stage at a stage-failed gate. */
 class StageFailure extends Error {}

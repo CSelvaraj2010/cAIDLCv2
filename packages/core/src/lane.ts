@@ -2,17 +2,71 @@ import { z } from "zod";
 
 const unitIdSchema = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
 
+/**
+ * Lane states (ADR 0005). READY and BLOCKED wait to start; RUNNING has a lane run; MERGED is integrated into
+ * the intent branch (shown as "Integrated"); FAILED and SKIPPED stopped. COMPLETE is the pre-slice-32 record.
+ */
+export const laneStatusValues = ["READY", "RUNNING", "BLOCKED", "COMPLETE", "MERGED", "FAILED", "SKIPPED"] as const;
+
+export type LaneStatus = (typeof laneStatusValues)[number];
+
 export const constructionLaneSchema = z.object({
   executionId: z.string().min(1),
   laneId: unitIdSchema,
   unitSlug: unitIdSchema,
-  status: z.enum(["READY", "RUNNING", "BLOCKED", "COMPLETE"]),
+  status: z.enum(laneStatusValues),
   dependsOn: z.array(unitIdSchema),
+  /** The lane's own run on the lane engine (slice 32). */
+  runId: z.string().nullable().default(null),
+  /** The lane's branch, `<intent branch>--s<k>-unit-<slug>`. */
+  branch: z.string().nullable().default(null),
+  /** The wave the lane started in: 1 is the walking skeleton. */
+  wave: z.number().int().positive().nullable().default(null),
 });
 
 export type ConstructionLane = z.infer<typeof constructionLaneSchema>;
 
-export type ConstructionLaneInput = Omit<ConstructionLane, "executionId">;
+export type ConstructionLaneInput = Omit<ConstructionLane, "executionId" | "runId" | "branch" | "wave"> &
+  Partial<Pick<ConstructionLane, "runId" | "branch" | "wave">>;
+
+/** A stage that upstream repeats for every unit of work: `for_each: unit-of-work` in its front matter. */
+export function isPerUnitStage(body: string): boolean {
+  const head = body.startsWith("---") ? (body.split(/\r?\n---/)[0] ?? "") : "";
+  return /^for_each:\s*unit-of-work\s*$/m.test(head);
+}
+
+/** A lane's branch (ADR 0005): the intent branch, its wave, and the unit. */
+export function laneBranch(intentBranch: string, wave: number, unitSlug: string): string {
+  return `${intentBranch}--s${wave}-unit-${unitIdSchema.parse(unitSlug)}`;
+}
+
+/** Done for scheduling: nothing more will run for it. */
+export function laneSettled(status: LaneStatus): boolean {
+  return status === "MERGED" || status === "FAILED" || status === "SKIPPED" || status === "COMPLETE";
+}
+
+/**
+ * The next lanes to start (ADR 0005): BLOCKED lanes whose dependencies are all integrated become READY; up to
+ * `parallelism` lanes run at once, READY ones starting in record order. The first wave is the walking skeleton
+ * alone: the first ready lane, until it is integrated. Nothing starts while a lane has failed (halt).
+ */
+export function scheduleLanes(
+  lanes: readonly Pick<ConstructionLane, "laneId" | "status" | "dependsOn">[],
+  parallelism: number,
+): { start: string[]; unblock: string[]; halted: boolean; done: boolean } {
+  const integrated = new Set(lanes.filter((lane) => lane.status === "MERGED" || lane.status === "COMPLETE").map((lane) => lane.laneId));
+  const unblock = lanes
+    .filter((lane) => lane.status === "BLOCKED" && lane.dependsOn.every((dependency) => integrated.has(dependency)))
+    .map((lane) => lane.laneId);
+  const halted = lanes.some((lane) => lane.status === "FAILED");
+  const running = lanes.filter((lane) => lane.status === "RUNNING").length;
+  const ready = lanes.filter((lane) => lane.status === "READY" || unblock.includes(lane.laneId)).map((lane) => lane.laneId);
+  const skeletonPending = integrated.size === 0;
+  const room = skeletonPending ? (running === 0 ? 1 : 0) : Math.max(0, Math.min(32, parallelism) - running);
+  const start = halted ? [] : ready.slice(0, room);
+  const done = running === 0 && start.length === 0;
+  return { start, unblock, halted, done };
+}
 
 /**
  * One lane per unit. A unit with no dependency is ready. A unit that depends on
@@ -87,6 +141,8 @@ function dependsLines(body: string): string[][] {
   for (const line of body.split(/\r?\n/)) {
     const match = /^depends:\s+(\S+(?:\s+\S+)*)\s*$/.exec(line.trim());
     if (!match?.[1]) continue;
+    // `depends: none` (as in `environment: none`) says there are no dependencies: it is not a line to read.
+    if (/^(none|-)$/i.test(match[1].trim())) continue;
     const parts = match[1].split(/\s+/);
     if (parts.length < 2 || parts.some((part) => !unitIdSchema.safeParse(part).success)) {
       throw new Error("Lane plan is not readable");

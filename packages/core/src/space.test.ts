@@ -59,7 +59,9 @@ test("this loop honors claude, codex, and opencode, and both pull request strate
   assert.doesNotThrow(() => assertHonoredSettings({ ...defaultRuntimeSettings, cli: "opencode" }));
   assert.throws(() => assertHonoredSettings({ ...defaultRuntimeSettings, cli: "kiro" }), /kiro/);
   assert.throws(() => stageHarness("kiro"), /kiro/);
-  assert.throws(() => assertHonoredSettings({ ...defaultRuntimeSettings, parallelism: 2 }), /2/);
+  // Construction lanes honor parallelism 1 to 32 (ADR 0005).
+  assert.doesNotThrow(() => assertHonoredSettings({ ...defaultRuntimeSettings, parallelism: 2 }));
+  assert.doesNotThrow(() => assertHonoredSettings({ ...defaultRuntimeSettings, parallelism: 32 }));
   assert.throws(
     () => assertHonoredSettings({ ...defaultRuntimeSettings, model: "claude opus" }),
     /Model id/,
