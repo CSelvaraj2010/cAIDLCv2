@@ -49,6 +49,8 @@ export const laneInputSchema = z.object({
   laneId: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
   title: z.string().max(300).default(""),
   wave: z.number().int().positive(),
+  /** 1 for a lane's first run; a retry after halt-and-ask is the next (slice 33). */
+  attempt: z.number().int().positive().default(1),
   /** The lane's branch, made from `base` (the intent branch once it exists). Null without a repository. */
   branch: z
     .object({ repository: z.string(), url: z.string(), base: z.string(), name: z.string(), host: z.string() })
@@ -101,6 +103,8 @@ export const gateAnswerSchema = z.object({
   decision: gateDecisionSchema.optional(),
   /** A question gate's answers, in the mode the person chose. */
   questions: questionAnswerSchema.optional(),
+  /** The member who answered (slice 33): recorded with the answer, as the autonomy choice needs. */
+  by: z.object({ id: z.string().min(1).max(200), name: z.string().max(200) }).optional(),
 });
 
 export type GateAnswer = z.infer<typeof gateAnswerSchema>;

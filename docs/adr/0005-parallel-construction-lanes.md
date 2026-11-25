@@ -70,3 +70,29 @@ Other changes:
   - The walking skeleton `farewell-module` ran alone in wave 1, committed `src/farewell.ts` on `…--s1-unit-farewell-module`, and integrated.
   - `greet-module` then ran in wave 2 from the integrated intent branch and integrated `src/greet.ts`.
   - The intent branch holds both files through two `--no-ff` merge commits. Delivery recorded two units, and the run reached its human gate.
+
+## Slice 33 addendum: lane gates, the lane board, and Repair execution
+
+Each scheduling round first reads the lane state (`lanes:state#k`). It then opens at most one gate before starting more lanes:
+- **Walking skeleton** (`lanes:skeleton`): once the skeleton is integrated and lanes still wait. The choices are "Continue autonomously", "Gate every batch", or "Abort". The answer records the member who gave it (`by` on the answer and on `pause-answered`). Free text from the CLI continues autonomously.
+- **Batch** (`lanes:batch@<wave>`): under "Gate every batch", after each wave settles while lanes still wait. The choices are approve or abort. A gated batch starts together, and the next waits for it.
+- **Halt** (`lanes:halt@<n>`): when a lane has failed and none is running. New starts stop while running lanes finish.
+  - Retry sets the failed lanes READY. A retried lane runs again as the next attempt of its stage instances, on a new branch from the integrated intent branch.
+  - Skip skips the failed lanes and every lane that depends on them, directly or not.
+  - Abort fails the run.
+  - Free text retries, since skipping drops work and must be chosen.
+
+Supporting changes:
+- **Engine:** the gates replay from their cached answers, so a resumed run takes the same path. The halt lists each lane's latest failure.
+- **Lane board:** the run's Lanes tab, shown when it had lanes, has one column per wave, the walking skeleton first, then the lanes not started. Each lane shows its state ("Integrated" for MERGED), dependencies, branch, and failure. The header shows the autonomy choice and who made it, and the parallelism.
+- **Repair execution:** `POST /intents/:id/repair` and a button on the lane board. A lane whose run no longer exists is marked failed, so the run halts and asks. A parent parked on its lane poll is woken to settle finished lanes now.
+- Found in the live check and fixed:
+  - A retried lane carries its attempt number, so its stages count as later attempts and their metrics add up instead of clashing ("started twice").
+  - Lane planning skips the empty delivery notes a parked replay holds.
+- Live check (Haiku, parallelism 2, three units: `base-module`, then `alpha-module` and `beta-module`, which both depend on it and both rewrite README.md's first line):
+  - The skeleton `base-module` integrated in wave 1, and the skeleton gate was answered "Gate every batch" by a named member.
+  - `alpha` and `beta` ran in parallel in wave 2. `alpha` integrated, `beta` conflicted and failed, and the run halted at `lanes:halt@1`.
+  - Retry set `beta` READY. The batch gate `lanes:batch@2` opened, and once approved `beta` ran again in wave 3 from the integrated branch and integrated.
+  - The intent branch holds `src/base.ts`, `src/alpha.ts`, `src/beta.ts`, and README `# app (beta)` through three `--no-ff` merges.
+  - Metrics recorded a duration per lane stage, and `beta`'s sums both attempts. The run reached final approval and completed.
+  - The Lanes tab showed the waves, the skeleton, the integrated lanes, the choice and who made it, and Repair execution.

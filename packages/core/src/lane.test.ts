@@ -117,3 +117,15 @@ test("`depends: none` means no dependencies, as `environment: none` does", () =>
   const units = snapshotStageDelivery("units-generation", "unit: greet-module Greeting helper\nunit: farewell-module Farewell helper\ndepends: none\n").units;
   assert.deepEqual(units.map((unit) => [unit.id, unit.dependsOn]), [["greet-module", []], ["farewell-module", []]]);
 });
+
+test("lane gates: batches wait for the batch to settle; skipping a failed lane skips what depends on it", async () => {
+  const { scheduleLanes, lanesToSkip, laneState } = await import("./lane.js");
+  const lane = (laneId: string, status: string, dependsOn: string[] = [], wave: number | null = null) => ({ laneId, status: status as never, dependsOn, wave });
+  const lanes = [lane("api", "MERGED", [], 1), lane("ui", "RUNNING", [], 2), lane("db", "READY"), lane("web", "READY")];
+  assert.deepEqual(scheduleLanes(lanes, 4).start, ["db", "web"], "autonomous: start as room allows");
+  assert.deepEqual(scheduleLanes(lanes, 4, { batch: true }).start, [], "gated: the next batch waits for this one");
+  assert.deepEqual(scheduleLanes([lane("api", "MERGED"), lane("db", "READY"), lane("web", "READY")], 4, { batch: true }).start, ["db", "web"]);
+  const tree = [lane("api", "FAILED"), lane("ui", "BLOCKED", ["api"]), lane("web", "BLOCKED", ["ui"]), lane("db", "READY"), lane("ops", "MERGED", ["api"])];
+  assert.deepEqual(lanesToSkip(tree, ["api"]), ["api", "ui", "web"]);
+  assert.deepEqual(laneState([...tree, lane("x", "RUNNING", [], 3)]), { running: 1, failed: ["api"], pending: 3, integrated: 1, lastWave: 3 });
+});

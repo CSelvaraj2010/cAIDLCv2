@@ -5,7 +5,19 @@ import type { IntentTracker } from "@caidlc/core"
 /** What the worker reports about a run's open gate (apps/worker PendingPause). */
 export type GateView = {
   gateId: string
-  kind: "plan-approval" | "summary-confirmation" | "stage-approval" | "learning" | "human-gate" | "phase-boundary" | "question" | "stage-failed" | "delivery-failed"
+  kind:
+    | "plan-approval"
+    | "summary-confirmation"
+    | "stage-approval"
+    | "learning"
+    | "human-gate"
+    | "phase-boundary"
+    | "question"
+    | "stage-failed"
+    | "delivery-failed"
+    | "lane-skeleton"
+    | "lane-batch"
+    | "lane-halt"
   stageId?: string
   /** A stage-failed gate: why the attempt failed. */
   error?: string
@@ -16,11 +28,18 @@ export type GateView = {
   questions?: { questionId: string; text: string; choices: string[]; recommended: string | null; why: string | null }[]
   revision: number
   maxRevisions: number
-  options: ("approve" | "request-changes" | "accept-as-is" | "skip-to" | "retry" | "skip")[]
+  options: ("approve" | "request-changes" | "accept-as-is" | "skip-to" | "retry" | "skip" | "autonomous" | "gated" | "abort")[]
   laterStages: string[]
 }
 
-export type GateAnswer = { decision: GateView["options"][number]; feedback?: string; skipTo?: string; skipStages?: string[] }
+export type GateAnswer = {
+  decision: GateView["options"][number]
+  feedback?: string
+  skipTo?: string
+  skipStages?: string[]
+  /** Who answered (slice 33): kept with the answer. */
+  by?: { id: string; name: string }
+}
 
 export class WorkerUnavailable extends Error {}
 
@@ -92,6 +111,11 @@ export type DeliveryCheck = {
 /** Check delivery (slice 26): asks the host where each of the run's pull requests stands now. */
 export async function checkDelivery(runId: string): Promise<DeliveryCheck> {
   return call("POST", `intents/${encodeURIComponent(runId)}/check-delivery`, {}, 30_000)
+}
+
+/** Repair execution (slice 33): lost lane runs fail, and a parked lane poll is woken. */
+export async function repairRun(runId: string): Promise<{ lost: string[]; nudged: boolean }> {
+  return call("POST", `intents/${encodeURIComponent(runId)}/repair`, {}, 30_000)
 }
 
 export async function answerGate(runId: string, answer: GateAnswer): Promise<void> {

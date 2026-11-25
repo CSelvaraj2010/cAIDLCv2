@@ -11,6 +11,10 @@ export const pauseKinds = [
   "question",
   "stage-failed",
   "delivery-failed",
+  // Construction lanes (ADR 0005, slice 33): after the walking skeleton, after a batch, and when a lane fails.
+  "lane-skeleton",
+  "lane-batch",
+  "lane-halt",
 ] as const;
 
 export type PauseKind = (typeof pauseKinds)[number];
@@ -36,7 +40,7 @@ const stageIdPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
  */
 export function pauseSpec(kind: PauseKind, stageId?: string, revision = 0, round = 1): PauseSpec {
   const base = basePauseSpec(kind, stageId, round);
-  if (revision === 0 || kind === "plan-approval" || kind === "human-gate" || kind === "learning") {
+  if (revision === 0 || kind === "plan-approval" || kind === "human-gate" || kind === "learning" || kind.startsWith("lane-")) {
     return base;
   }
   return { ...base, gateId: `${base.gateId}#r${revision}`, eventName: `${base.eventName}#r${revision}` };
@@ -53,6 +57,10 @@ function basePauseSpec(kind: PauseKind, stageId?: string, round = 1): PauseSpec 
     // Delivery belongs to the run, not a stage (slice 26).
     return { gateId: "delivery-failed", eventName: "delivery-failed-answered", kind };
   }
+  // Lane gates belong to the run's lanes, not a stage: the batch is its wave, the halt its count.
+  if (kind === "lane-skeleton") return { gateId: "lanes:skeleton", eventName: "lanes-answered:skeleton", kind };
+  if (kind === "lane-batch") return { gateId: `lanes:batch@${round}`, eventName: `lanes-answered:batch@${round}`, kind };
+  if (kind === "lane-halt") return { gateId: `lanes:halt@${round}`, eventName: `lanes-answered:halt@${round}`, kind };
   const id = requireStage(stageId, kind);
   if (kind === "stage-failed") {
     return { gateId: `failed:${id}`, eventName: `failed-answered:${id}`, kind };
@@ -86,6 +94,9 @@ export function resumeTarget(revisionedGateId: string): PauseSpec {
     if (gateId === "delivery-failed") return pauseSpec("delivery-failed", undefined, revision);
     throw new Error(`Gate ${revisionedGateId} is not a pause`);
   }
+  if (gateId === "lanes:skeleton") return pauseSpec("lane-skeleton");
+  const laneGate = /^lanes:(batch|halt)@([1-9][0-9]*)$/.exec(gateId);
+  if (laneGate?.[1] && laneGate[2]) return pauseSpec(laneGate[1] === "batch" ? "lane-batch" : "lane-halt", undefined, 0, Number(laneGate[2]));
   if (gateId === "plan-approval") return pauseSpec("plan-approval");
   if (gateId === "human-gate") return pauseSpec("human-gate");
   if (gateId.startsWith("summary:")) return pauseSpec("summary-confirmation", gateId.slice("summary:".length));

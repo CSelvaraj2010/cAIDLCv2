@@ -201,6 +201,10 @@ export function gateLabel(gateId: string): { kind: string; stageId: string | nul
   if (base === "plan-approval") return { kind: "Plan approval", stageId: null, revision }
   if (base === "human-gate") return { kind: "Final approval", stageId: null, revision }
   if (base === "delivery-failed") return { kind: "Delivery failed", stageId: null, revision }
+  // Construction lanes (slice 33): the gates belong to the lanes, not a stage.
+  if (base === "lanes:skeleton") return { kind: "Walking skeleton integrated", stageId: null, revision }
+  if (base.startsWith("lanes:batch@")) return { kind: `Batch ${base.slice("lanes:batch@".length)} integrated`, stageId: null, revision }
+  if (base.startsWith("lanes:halt@")) return { kind: "A lane failed", stageId: null, revision }
   const [prefix, named] = base.split(":") as [string, string | undefined]
   // A question gate names its round after the stage: question:<stage>@<round>.
   const stageId = named?.split("@")[0]

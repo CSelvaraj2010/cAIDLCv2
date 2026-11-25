@@ -6,18 +6,19 @@ import { AccessDenied, authorize } from "@/lib/auth"
 import { sessionHeader } from "@/lib/session"
 import { isHarness, parseQuestionsFile } from "@caidlc/core"
 import { signedExportPath } from "@/lib/export"
-import { answerGate, answerQuestions, cancelRun, openGate, restartRun, WorkerUnavailable, type GateAnswer, type QuestionsAnswer } from "@/lib/worker"
+import { answerGate, answerQuestions, cancelRun, openGate, repairRun, restartRun, WorkerUnavailable, type GateAnswer, type QuestionsAnswer } from "@/lib/worker"
 
 export type GateFormState = { error?: string; answered?: string }
 
-const decisions = new Set(["approve", "request-changes", "accept-as-is", "skip-to", "retry", "skip"])
+const decisions = new Set(["approve", "request-changes", "accept-as-is", "skip-to", "retry", "skip", "autonomous", "gated", "abort"])
 
 /** Answers a run's open gate. Any member who may answer in the run's space can; the worker checks the rest. */
 export async function answerGateAction(runId: string, _previous: GateFormState, form: FormData): Promise<GateFormState> {
   const header = await sessionHeader(runId)
   if (!header) return { error: "This run no longer exists." }
+  let person: { id: string; name: string | null; email: string }
   try {
-    await authorize(header.spaceId, "answer")
+    person = (await authorize(header.spaceId, "answer")).person
   } catch (error) {
     if (error instanceof AccessDenied) return { error: "Your role in this space cannot answer gates." }
     throw error
@@ -37,6 +38,7 @@ export async function answerGateAction(runId: string, _previous: GateFormState, 
     ...(decision === "approve" && form.getAll("skipStages").length > 0
       ? { skipStages: form.getAll("skipStages").map(String).slice(0, 50) }
       : {}),
+    by: { id: person.id, name: person.name ?? person.email },
   }
   try {
     await answerGate(runId, answer)
@@ -98,6 +100,26 @@ export async function answerQuestionsAction(runId: string, _previous: GateFormSt
 }
 
 /** Cancels a waiting or failed run. Any member who may answer its gates may cancel it; the worker refuses a running one. */
+/** Repair execution (slice 33): for a run whose lanes are out of step with their runs. */
+export async function repairRunAction(runId: string, _previous: GateFormState, _form: FormData): Promise<GateFormState> {
+  const header = await sessionHeader(runId)
+  if (!header) return { error: "This run no longer exists." }
+  try {
+    await authorize(header.spaceId, "answer")
+    const result = await repairRun(runId)
+    revalidatePath(`/intents/${runId}`)
+    const parts = [
+      result.lost.length ? `marked ${result.lost.join(", ")} failed (their runs were lost)` : null,
+      result.nudged ? "woke the run to settle finished lanes now" : null,
+    ].filter(Boolean)
+    return { answered: parts.length ? `Repaired: ${parts.join("; ")}.` : "Nothing needed repair." }
+  } catch (error) {
+    if (error instanceof AccessDenied) return { error: "Your role in this space cannot repair runs." }
+    if (error instanceof WorkerUnavailable) return { error: error.message }
+    return { error: error instanceof Error ? error.message : "The repair did not run." }
+  }
+}
+
 export async function cancelRunAction(runId: string, _previous: GateFormState, _form: FormData): Promise<GateFormState> {
   const header = await sessionHeader(runId)
   if (!header) return { error: "This run no longer exists." }
