@@ -11,6 +11,7 @@ import {
   describeRun,
   OperationError,
   repairRun,
+  verifyRepository,
   restartRun,
   describePause,
   startIntent,
@@ -568,4 +569,23 @@ test("Repair execution marks a lane whose run is lost as failed and wakes a pare
   assert.deepEqual(set, ["ui=FAILED"]);
   assert.deepEqual(calls.triggered.at(-1), { eventName: "__poll_lanes:wait#4" });
   assert.equal(calls.events.at(-1)?.type, "execution-repaired");
+});
+
+test("Verify checks the current binding again without changing it, and records when it passed (slice 35)", async () => {
+  const { deps } = fakeDeps();
+  await refusal(verifyRepository(deps, SPACE, async () => true), 404);
+  const local = { name: "app", url: "C:\repos\app", baseBranch: "main", host: "local" as const };
+  deps.space.repository = async () => local;
+  let marked = 0;
+  deps.space.markRepositoryVerified = async () => {
+    marked += 1;
+    return "2026-11-24T12:00:00.000Z";
+  };
+  assert.deepEqual(await verifyRepository(deps, SPACE, async () => true), { binding: local, verifiedAt: "2026-11-24T12:00:00.000Z" });
+  assert.match(await refusal(verifyRepository(deps, SPACE, async () => false), 400), /has no branch main/);
+  const hosted = { name: "app", url: "https://github.com/acme/app", baseBranch: "main", host: "github" as const };
+  deps.space.repository = async () => hosted;
+  deps.repositoryAccess = async () => ({ auth: null, provider: { check: async () => { throw new Error("The GitHub token was refused"); } } as never });
+  assert.match(await refusal(verifyRepository(deps, SPACE), 400), /token was refused/);
+  assert.equal(marked, 1, "only a passing check is recorded");
 });
