@@ -40,7 +40,7 @@ pnpm --filter @caidlc/sandbox-docker test
 pnpm --filter web build
 ```
 
-Expected: all pass. At slice 35: core 179, worker 50, catalog 2, membership 4.
+Expected: all pass. At slice 36: core 180, worker 51, catalog 2, membership 4, mcp 17, plan 4, graph 8, sandbox-docker 4.
 
 ### 2. Scenario checks
 
@@ -124,7 +124,40 @@ Expect: `--no-ff` merges on the intent branch, per-lane durations, final approva
 2. Invite the second account to a space; it sees only that space; a non-member gets 404 on a run and no live token.
 3. Repeat S2 step 3 and S6 with the two accounts.
 
-### 3. Outstanding account-gated checks
+### 3. Results: run of 2026-11-27
+
+S1 to S12 were run on the local stack (local operator, local test repository, Haiku for paid runs). Five model runs cost $0.11 in total. S13 and posting to Linear or Jira were not run: they need the user's accounts or permission.
+
+| Scenario | Result | What was seen |
+| --- | --- | --- |
+| Automated | Pass | 267 tests across 8 packages; typecheck 20 of 20. After slice 36: 270 tests. |
+| S1 Space settings | Pass | Park release 1000 refused by the server; 120 s and 3 units saved and restored; Verify updated "Last verified"; a deployment environment added and removed. |
+| S2 Draft and Compose | Pass, with bug 1 | Text, scope, stage switches and an attachment synced live between two tabs with presence; Compose with AI suggested a scope and "Use this" applied it; the run stopped at plan approval on Haiku. |
+| S3 Gates and steering | Pass | Reshape and a plan note; Request changes revised the stage (attempt 2, new commit, new gate `#r1`) and the requested sentence reached the file; Restart from this stage with guidance (earlier stages carried, plan approval first); Cancel. Revise answer is offered on a run that answered a question; it was not triggered, since no question came up. |
+| S4 Failure and recovery | Pass, with finding 4 | A fake personal key failed the first stage and held the run; with the key removed, Retry stage succeeded as attempt 2 on the tenant key. |
+| S5 Observing | Pass, with finding 3 | Outputs, Changes, Graph, Cost & time, Audit (40 graph tool calls) and Lanes render for a lane run. |
+| S6 Discussions and notifications | Pass | Thread on a work product with an `@` mention from the picker; a reply from a second tab arrived live; Resolve, Reopen and Redact; gate notifications open the run. |
+| S7 Export | Pass | All five harnesses export; 40 of 40 manifest entries match size and SHA-256; no credentials or `.git`; a forged link returns 410. |
+| S8 Lanes | Pass, with finding 3 and 4 | Skeleton gate (Gate every batch); two lanes in parallel; a README conflict halted the run; Repair execution answered "Nothing needed repair"; Retry failed lanes; batch gate; attempt 2 integrated; three `--no-ff` merges; final approval completed the run. |
+| S9 Delivery and Review | Pass | After the intent branch was merged into main, Check delivery marked it merged, the run finished, and its card moved to Merged. |
+| S10 Composer | Pass | Out-of-order insight; the draft survived a reload; Discard cleared it; SYSTEM v1 opens read only. No version was saved (slices 29 and 30 proved save and run). |
+| S11 Tenants | Pass | A new tenant's switcher group, Spaces, Users, Agents and Composer showed only its own; removed afterwards with a script, as there is no delete. |
+| S12 Board and Intake | Pass | Auto-start refused without a default scope; with both toggles on, a new intent started at once and skipped plan approval only; Intake shows its empty state (no tracker bound). |
+
+Findings, and what slice 36 did about them:
+
+| # | Finding | Fix in slice 36 | Checked |
+| --- | --- | --- | --- |
+| 1 | Start intent opened the run page before the run existed: a 404 until reload (twice). | Start from Compose, Auto-start and Restart all wait up to 15 s for the run's record (`untilRecorded`). | Live: Start went straight to the run. |
+| 2 | A stage turned off at plan approval showed as pending, and counted in "of N stages", until the run reached it. | The session reads the plan-approval answer: those stages count as skipped and are listed as "Turned off at plan approval". | Live. |
+| 3 | Lane stages were all named "code-generation" (Progress, Cost & time); selecting one opened the parent stage, which read "Running" at a lane gate. | Stages are selected and loaded by instance (`code-generation--u1-base-module`) and show their lane; a stage holding at an open gate shows as waiting. | Live on the S8 run. |
+| 4 | The Stage failed card said "Stage command exited 1" while the reason was "Invalid API key"; a lane conflict ended "git -c failed". | The sandbox adds the CLI's own error from its JSON stream; git failures name the subcommand past `-c`, and a merge conflict names the files. | Live for the key; unit tests on real git for the conflict. |
+| 5 | A run the engine failed (worker died, job expired) stayed RUNNING and notified no one; no run ever got a "failed" notification. | A worker pass every minute (`CAIDLC_RUN_WATCH_SECONDS`) records `run-failed`, marks the run FAILED and sends a "Run failed" notification to its starter. | Unit test; live, it closed one stale RUNNING run. |
+| 6 | Stale labels: "Platform admins edit versions"; keys fall back to "the platform's". | Tenant admins; personal, space, tenant, then the install. | Live. |
+
+Not fixed yet: Redact's confirm button is also labelled "Redact"; a lane run's Graph shows no relations; tenants cannot be deleted from the UI; the batch gate has no "request changes"; empty "Untitled draft" cards stay on the board.
+
+### 4. Outstanding account-gated checks
 
 | Check | Needs | Exit it closes |
 | --- | --- | --- |
@@ -186,7 +219,7 @@ Marks: **Aligned** (same behavior and labels), **Partial** (present, narrower or
 | Harnesses Claude, Codex, Kiro CLI, Kiro IDE, OpenCode | Same | Aligned |
 | State exported: running = last checkpoint, waiting, terminal | Same | Aligned |
 | ZIP contents incl. manifest with SHA-256, no source or credentials | Same | Aligned |
-| Handoff warning, then Download workspace; setup dialog with clone commands | Check the confirmation and setup dialog | Open |
+| Handoff warning, then Download workspace; setup dialog with clone commands | Create download link, then a link; the panel states what is left out; no setup dialog | Partial |
 | 15-minute link | Same | Aligned |
 | Fork-release distribution warnings | Not built (forks export their blocks) | Partial |
 
@@ -216,7 +249,7 @@ Marks: **Aligned** (same behavior and labels), **Partial** (present, narrower or
 | Audit page | Audit tab | Aligned |
 | Prices from the AWS Price List; unpriced shown as unavailable | CLI-reported cost; unpriced calls marked | Deviation (no Bedrock) |
 | Space-level usage and cost | Check the Overview page | Open |
-| Gates: questions, stage reviews, engine lane gates | Same | Aligned |
+| Gates: questions, stage reviews, engine lane gates | Same; the batch gate offers Approve or Abort, not request changes | Partial |
 | Course-correct note on any gate answer; Revise answer; Restart from this stage; Retry; Cancel run | Revise answer, Restart with guidance, Retry stage, Cancel; check the note on every gate answer | Partial |
 
 ### Managing Workflows (`workflows/`)
@@ -224,7 +257,7 @@ Marks: **Aligned** (same behavior and labels), **Partial** (present, narrower or
 | Sample feature | Here | Mark |
 | --- | --- | --- |
 | Platform admin edits; everyone reads | Tenant admin edits (per tenant); members read the pinned composition | Deviation (tenancy) |
-| Block library tabs by type; SYSTEM read only with lock | Library with lock and fork badge | Partial: check tabs by type |
+| Block library tabs by type; SYSTEM read only with lock | Tabs for stage, agent, scope, rule, sensor, artifact, knowledge, skill, template; lock and fork badge | Aligned |
 | Fork a SYSTEM block; it shadows the id | Same, per tenant | Aligned |
 | Create a block from scratch; full stage editor | Edit a fork's body | Gap |
 | Workflow list: Start blank, Fork an existing workflow, kebab-case ids, delete | Versions of `aidlc-v2` only | Gap |
@@ -323,4 +356,4 @@ Ordered by how often a person meets them:
 11. PR per unit promotion and Address feedback; branch cleanup.
 12. Platform: deployment strip, default PR strategy, Graph Enrichment, default models read live.
 
-Open items marked **Open** above should be checked in the code before they are scheduled.
+Open items marked **Open** above should be checked in the code before they are scheduled. The 2026-11-27 run settled the block library tabs (Aligned), the export flow (Partial) and the batch gate (Partial).

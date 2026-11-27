@@ -29,10 +29,16 @@ export type SessionHeader = {
 export type StageRow = {
   stageInstanceId: string
   stageId: string
+  /** The instance without the run prefix: the stage id, or `<stage>--<lane>` for a lane stage. Selects it in the URL. */
+  key: string
   phaseId: string
   status: StageStatus
   checkbox: string
   attempt: number
+  /** The unit a construction lane ran this stage for (slice 32), shown beside the stage id. */
+  unit: string | null
+  /** Turned off at plan approval (Reshape) and not reached yet: shown skipped before the run records it. */
+  reshaped: boolean
 }
 
 export type PhaseChip = { phaseId: string; label: string; done: number; total: number; state: "done" | "active" | "pending" | "skipped" }
@@ -119,6 +125,17 @@ export async function sessionHeader(runId: string): Promise<SessionHeader | unde
   }
 }
 
+/**
+ * The lane of a stage instance (slice 32): `<run>:<stage>--u1-base-module` gives `u1-base-module`, the name the
+ * Lanes tab shows. Null for a stage that ran once for the whole intent.
+ */
+export function laneUnit(stageInstanceId: string, stageId: string): string | null {
+  const marker = `:${stageId}--`
+  const at = stageInstanceId.indexOf(marker)
+  if (at < 0) return null
+  return stageInstanceId.slice(at + marker.length) || null
+}
+
 /** Stages in workflow order with their phase, and the phase chips for the pipeline bar. */
 export async function stagesOf(runId: string): Promise<{ stages: StageRow[]; phases: PhaseChip[] }> {
   const store = catalog()
@@ -139,15 +156,43 @@ export async function stagesOf(runId: string): Promise<{ stages: StageRow[]; pha
     "select stage_instance_id, stage_id, status, attempt from execution_stages where execution_id = $1",
     [runId],
   )
+  // Reshape (slice 21): the engine records a turned-off stage as skipped only when the run reaches it, so read the
+  // plan-approval answer too, or those stages look pending until then (verification S3).
+  const plan = await pool().query<{ skip: string[] | null }>(
+    `select array(select jsonb_array_elements_text(payload->'skipStages')) as skip from execution_events
+      where execution_id = $1 and type = 'pause-answered' and payload->>'gateId' = 'plan-approval'
+      order by seq desc limit 1`,
+    [runId],
+  )
+  const turnedOff = new Set(plan.rows[0]?.skip ?? [])
+  // A stage holding at an open gate is waiting on a person, not running: the lane gates (slice 33) open on the
+  // construction stage while its row stays RUNNING (verification S8).
+  const open = await pool().query<{ stage_instance_id: string }>(
+    `select g.stage_instance_id from execution_gates g join executions x on x.id = g.execution_id
+      where g.execution_id = $1 and g.status = 'PENDING' and x.status = 'WAITING'`,
+    [runId],
+  )
+  const holding = new Set(open.rows.map((row) => row.stage_instance_id))
   const stages = result.rows
-    .map((row) => ({
-      stageInstanceId: row.stage_instance_id,
-      stageId: row.stage_id,
-      phaseId: placement.get(row.stage_id)?.phaseId ?? "initialization",
-      status: row.status,
-      checkbox: stageCheckbox(row.status),
-      attempt: row.attempt,
-    }))
+    .map((row) => {
+      const reshaped = row.status === "PENDING" && turnedOff.has(row.stage_id)
+      const status: StageStatus = reshaped
+        ? "SKIPPED"
+        : row.status === "RUNNING" && holding.has(row.stage_instance_id)
+          ? "AWAITING_APPROVAL"
+          : row.status
+      return {
+        stageInstanceId: row.stage_instance_id,
+        stageId: row.stage_id,
+        key: row.stage_instance_id.startsWith(`${runId}:`) ? row.stage_instance_id.slice(runId.length + 1) : row.stage_id,
+        phaseId: placement.get(row.stage_id)?.phaseId ?? "initialization",
+        status,
+        checkbox: stageCheckbox(status),
+        attempt: row.attempt,
+        unit: laneUnit(row.stage_instance_id, row.stage_id),
+        reshaped,
+      }
+    })
     .sort((a, b) => {
       const phase = (phaseOrder.get(a.phaseId) ?? 0) - (phaseOrder.get(b.phaseId) ?? 0)
       return phase || (placement.get(a.stageId)?.position ?? 0) - (placement.get(b.stageId)?.position ?? 0)
@@ -296,8 +341,10 @@ export async function timelineOf(runId: string): Promise<TimelineEntry[]> {
   }))
 }
 
-export async function stageDetail(runId: string, stageId: string): Promise<StageDetail> {
-  const stageInstanceId = `${runId}:${stageId}`
+/** One stage instance's detail, by its key: the stage id, or `<stage>--<lane>` for a construction lane's stage. */
+export async function stageDetail(runId: string, key: string): Promise<StageDetail> {
+  const stageInstanceId = `${runId}:${key}`
+  const stageId = key.split("--")[0] ?? key
   const [stage, metric, events, sensors, gates] = await Promise.all([
     pool().query<{ status: StageStatus; attempt: number }>(
       "select status, attempt from execution_stages where execution_id = $1 and stage_instance_id = $2",
@@ -305,11 +352,13 @@ export async function stageDetail(runId: string, stageId: string): Promise<Stage
     ),
     pool().query<{ value: number }>(
       "select value from execution_metrics where execution_id = $1 and metric_id = $2",
-      [runId, `duration:${stageId}`],
+      [runId, `duration:${key}`],
     ),
     pool().query<{ type: string; payload: Record<string, unknown> }>(
-      "select type, payload from execution_events where execution_id = $1 and type in ('stage-usage', 'stage-committed') and payload->>'stageId' = $2 order by seq",
-      [runId, stageId],
+      // By instance, so a lane's detail is its own; older events without an instance id match by stage.
+      `select type, payload from execution_events where execution_id = $1 and type in ('stage-usage', 'stage-committed')
+         and (payload->>'stageInstanceId' = $3 or (payload->>'stageInstanceId' is null and payload->>'stageId' = $2)) order by seq`,
+      [runId, stageId, stageInstanceId],
     ),
     pool().query<{ sensor_id: string; verdict: string; severity: string }>(
       "select sensor_id, verdict, severity from execution_sensors where execution_id = $1 and stage_instance_id = $2 order by sensor_id",
@@ -486,4 +535,14 @@ export async function answeredQuestionsOf(runId: string, stageInstanceId: string
     [runId, stageInstanceId],
   )
   return result.rows
+}
+
+/**
+ * The worker opens a run's record in the run's first step, a moment after it accepts the start; redirecting
+ * before then shows a 404 (verification S2). Waits up to 15 seconds for the record, then lets the page load anyway.
+ */
+export async function untilRecorded(runId: string): Promise<void> {
+  for (let tries = 0; tries < 60 && !(await sessionHeader(runId)); tries++) {
+    await new Promise((resolve) => setTimeout(resolve, 250))
+  }
 }

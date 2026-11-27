@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { sandboxRelativePath, type Sandbox, type SandboxPolicy, type SandboxResources } from "@caidlc/core";
-import { LineSplitter, redact, stderrTail } from "./stream.js";
+import { LineSplitter, redact, stderrTail, stdoutError } from "./stream.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -406,7 +406,9 @@ function streamDocker(
         return;
       }
       if (code !== 0) {
-        const tail = redact(stderrTail(stderr), secrets);
+        // The CLI's own reason (an invalid key, a quota) is in its JSON stream; stderr adds the rest.
+        const reason = [stdoutError(stdout.join("")), stderrTail(stderr)].filter(Boolean).join("\n");
+        const tail = redact(reason, secrets);
         rejectPromise(new Error(`Stage command exited ${String(code)}${tail ? `: ${tail}` : ""}`));
         return;
       }

@@ -177,8 +177,9 @@ export function ObservabilityView({
                   const stageEnd = stage.end ?? now
                   return (
                     <div key={stage.stageInstanceId} className="grid grid-cols-[13rem_minmax(0,1fr)_14rem] items-center hover:bg-muted/30">
-                      <div className="truncate px-3 py-1.5" title={stage.stageId}>
+                      <div className="truncate px-3 py-1.5" title={stage.unit ? `${stage.stageId} for ${stage.unit}` : stage.stageId}>
                         {stage.stageId}
+                        {stage.unit ? <span className="ml-1 rounded bg-muted px-1 text-[10px] text-muted-foreground">{stage.unit}</span> : null}
                         {stage.attempt > 1 ? <span className="ml-1 text-xs text-muted-foreground">×{stage.attempt}</span> : null}
                         {stage.failedAttempts > 0 ? (
                           <span className="ml-1 text-xs text-destructive" title="Attempts that failed and were held">
@@ -257,7 +258,7 @@ export function ObservabilityView({
                   const cells = data.matrix.get(stage.stageInstanceId)
                   return (
                     <tr key={stage.stageInstanceId} className="border-t">
-                      <td className={cn("border-l-4 px-3 py-1", phaseTone(phaseOf(stage)).rule)}>{stage.stageId}</td>
+                      <td className={cn("border-l-4 px-3 py-1", phaseTone(phaseOf(stage)).rule)}>{stage.stageId}{stage.unit ? ` · ${stage.unit}` : ""}</td>
                       {data.sensors.map((sensor) => {
                         const cell = cells?.get(sensor)
                         if (!cell) {

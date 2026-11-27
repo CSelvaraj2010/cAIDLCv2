@@ -7,7 +7,7 @@ import { z } from "zod";
  * you, failed, or finished.
  */
 
-export const notificationKinds = ["mention", "reply", "needs-you", "stage-failed", "run-finished"] as const;
+export const notificationKinds = ["mention", "reply", "needs-you", "stage-failed", "run-failed", "run-finished"] as const;
 export type NotificationKind = (typeof notificationKinds)[number];
 
 export const notificationSchema = z.object({

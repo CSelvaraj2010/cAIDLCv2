@@ -103,8 +103,8 @@ function Level(props: {
 }
 
 /**
- * Keys at three levels. A run uses the starting member's own key, then the space's, then the platform's
- * (the worker's environment). Stored keys are encrypted and never shown again: only their last four.
+ * Keys at three levels and the install. A run uses the starting member's own key, then the space's, then the
+ * tenant's, then the install's (the worker's environment). Stored keys are encrypted and never shown again: only their last four.
  */
 export function Credentials(props: {
   spaceId: string

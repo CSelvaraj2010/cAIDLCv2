@@ -4,7 +4,7 @@ import { azureDevOpsGitAuth, azureDevOpsProvider, githubGitAuth, githubProvider,
 import { PostgresCredentials, PostgresNotifications } from "@caidlc/space";
 import { ComposeError, suggestCompose, type ScopeChoice } from "./compose-ai.js";
 import { randomBytes } from "node:crypto";
-import { cliEgress, sandboxPolicySchema } from "@caidlc/core";
+import { cliEgress, sandboxPolicySchema, type ExecutionHeader, type NotificationInput } from "@caidlc/core";
 import { PostgresArtifactStore } from "@caidlc/artifact";
 import { PostgresGraph } from "@caidlc/graph";
 import { PostgresCatalog } from "@caidlc/catalog";
@@ -268,6 +268,18 @@ export async function compose(databaseUrl: string) {
       catalog,
       tenantSettings,
       workflowId: INTENT_WORKFLOW_ID,
+      notify: (notice: NotificationInput) => notifications.notify(notice),
+      // Runs the engine may have failed without a step of theirs running (verification S3): see run-watch.ts.
+      failureCandidates: async (limit: number) =>
+        (
+          await pool.query<{ id: string; status: ExecutionHeader["status"]; space_id: string | null }>(
+            `select x.id, x.status, x.space_id from executions x
+              where (x.status in ('RUNNING', 'WAITING') or (x.status = 'FAILED' and x.updated_at > now() - interval '1 hour'))
+                and not exists (select 1 from execution_events e where e.execution_id = x.id and e.type = 'run-failed')
+              order by x.updated_at desc limit $1`,
+            [limit],
+          )
+        ).rows.map((row) => ({ id: row.id, status: row.status, spaceId: row.space_id })),
       repositoryAccess,
       trackerFor,
       trackerMerged: (sync: { spaceId: string; tracker: IntentTracker; runId: string; delivery: DeliveryRecord }) =>

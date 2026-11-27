@@ -44,6 +44,19 @@ function remoteCwd(remote: string): string {
   return /^[a-z][a-z0-9+.-]*:\/\//i.test(remote) ? tmpdir() : path.dirname(remote);
 }
 
+/** The git subcommand in an argument list, past any `-c key=value` options (verification S8 showed "git -c failed"). */
+export function gitSubcommand(args: readonly string[]): string {
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index] ?? "";
+    if (arg === "-c" || arg === "-C") {
+      index++;
+      continue;
+    }
+    if (!arg.startsWith("-")) return arg;
+  }
+  return "";
+}
+
 async function git(cwd: string, args: string[], auth?: GitAuth | null): Promise<string> {
   try {
     const { stdout } = await exec("git", [...safe, ...args], {
@@ -54,8 +67,11 @@ async function git(cwd: string, args: string[], auth?: GitAuth | null): Promise<
     });
     return stdout;
   } catch (error) {
-    const stderr = (error as { stderr?: string }).stderr?.trim().split(/\r?\n/).slice(-3).join(" ");
-    throw new Error(`git ${args[0] ?? ""} failed${stderr ? `: ${stderr}` : ""}`);
+    // git reports some failures (a merge conflict) on stdout, not stderr.
+    const failure = error as { stderr?: string; stdout?: string };
+    const output = failure.stderr?.trim() || failure.stdout?.trim() || "";
+    const detail = output.split(/\r?\n/).slice(-3).join(" ");
+    throw new Error(`git ${gitSubcommand(args)} failed${detail ? `: ${detail}` : ""}`);
   }
 }
 
@@ -187,8 +203,18 @@ export async function integrateBranch(input: {
     try {
       await git(input.dir, [...identity, "merge", "--no-ff", "--no-edit", "-m", input.message, `origin/${input.from}`]);
     } catch (error) {
+      // Name the files that conflict, so a halted lane says what to fix.
+      const conflicted = (await git(input.dir, ["diff", "--name-only", "--diff-filter=U"]).catch(() => ""))
+        .split(/\r?\n/)
+        .filter((line) => line.trim().length > 0);
       await git(input.dir, ["merge", "--abort"]).catch(() => undefined);
-      throw new Error(`${input.from} does not merge cleanly into ${input.into}: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
+      const why =
+        conflicted.length > 0
+          ? `conflicts in ${conflicted.slice(0, 10).join(", ")}${conflicted.length > 10 ? ` and ${conflicted.length - 10} more` : ""}`
+          : error instanceof Error
+            ? error.message.split("\n")[0]
+            : String(error);
+      throw new Error(`${input.from} does not merge cleanly into ${input.into}: ${why}`);
     }
     await git(input.dir, ["push", "--quiet", "origin", `HEAD:refs/heads/${input.into}`], input.auth);
     return { commit: (await git(input.dir, ["rev-parse", "HEAD"])).trim() };
