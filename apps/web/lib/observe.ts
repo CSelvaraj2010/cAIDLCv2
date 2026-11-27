@@ -1,5 +1,5 @@
 import { pool } from "@/lib/db"
-import { artifactsOf, type Artifact } from "@/lib/session"
+import { artifactsOf, laneUnit, type Artifact } from "@/lib/session"
 
 /* ------------------------------------------------------------------ Graph */
 
@@ -49,6 +49,8 @@ export type Wait = { gateId: string; kind: string; from: number; to: number | nu
 export type StageTrace = {
   stageId: string
   stageInstanceId: string
+  /** The unit a construction lane ran this stage for, or null (slice 32). */
+  unit: string | null
   attempt: number
   start: number
   end: number | null
@@ -134,6 +136,7 @@ export async function observabilityOf(runId: string): Promise<Observability> {
         stages.set(id, {
           stageId,
           stageInstanceId: id,
+          unit: laneUnit(id, stageId),
           attempt: num(event.payload.attempt) || 1,
           start: previous?.start ?? at,
           end: null,

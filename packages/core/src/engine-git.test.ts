@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
-import { branchChanges, checkpoint, integrateBranch, prepareCheckout, remoteBranchHead } from "./engine-git.js";
+import { branchChanges, checkpoint, gitSubcommand, integrateBranch, prepareCheckout, remoteBranchHead } from "./engine-git.js";
 import { checkpointMessage, intentBranch, repositoryBindingSchema } from "./repository.js";
 
 const root = mkdtempSync(path.join(os.tmpdir(), "caidlc-engine-git-"));
@@ -135,7 +135,13 @@ test("lanes branch off the intent branch and integrate into it with --no-ff; a c
   const before = git(remote, "rev-parse", intent).trim();
   await assert.rejects(
     integrateBranch({ remote, base: "main", into: intent, from: `${intent}--s2-unit-clash`, dir: path.join(root, "integrate", "3"), message: "Integrate clash" }),
-    /does not merge cleanly/,
+    /does not merge cleanly into .*: conflicts in README.md$/,
   );
   assert.equal(git(remote, "rev-parse", intent).trim(), before, "a failed integration leaves the intent branch as it was");
+});
+
+test("a git failure names its subcommand past -c options", () => {
+  assert.equal(gitSubcommand(["-c", "user.name=a", "-c", "user.email=b", "merge", "--no-ff"]), "merge");
+  assert.equal(gitSubcommand(["clone", "--quiet"]), "clone");
+  assert.equal(gitSubcommand(["-C", "dir", "status"]), "status");
 });

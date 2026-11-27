@@ -14,7 +14,7 @@ import {
 import { AccessDenied, authorize } from "@/lib/auth"
 import { shellContext } from "@/lib/current-space"
 import { composeCatalog, drafts } from "@/lib/drafts"
-import { sessionHeader } from "@/lib/session"
+import { untilRecorded } from "@/lib/session"
 import { spaceStore } from "@/lib/settings"
 import { startRun, suggestCompose, WorkerUnavailable, type ComposeSuggestion } from "@/lib/worker"
 
@@ -112,6 +112,7 @@ export async function startDraftAction(draftId: string): Promise<DraftActionStat
     })
     await (await drafts()).markStarted(draft.id, started.runId)
     runId = started.runId
+    await untilRecorded(runId)
   } catch (error) {
     if (error instanceof AccessDenied) return { error: "Your role in this space cannot start intents." }
     if (error instanceof WorkerUnavailable) return { error: error.message }
@@ -159,10 +160,7 @@ export async function autoStartAction(_previous: DraftActionState, form: FormDat
       autoStarted: true,
     })
     runId = started.runId
-    // The worker opens the run's record a moment after it accepts the start; going there first shows a 404.
-    for (let tries = 0; tries < 40 && !(await sessionHeader(runId)); tries++) {
-      await new Promise((resolve) => setTimeout(resolve, 250))
-    }
+    await untilRecorded(runId)
   } catch (error) {
     if (error instanceof AccessDenied) return { error: "Your role in this space cannot start intents." }
     if (error instanceof WorkerUnavailable) return { error: error.message }

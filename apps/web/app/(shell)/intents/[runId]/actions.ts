@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache"
 import { redirect } from "next/navigation"
 import { AccessDenied, authorize } from "@/lib/auth"
-import { sessionHeader } from "@/lib/session"
+import { sessionHeader, untilRecorded } from "@/lib/session"
 import { isHarness, parseQuestionsFile } from "@caidlc/core"
 import { signedExportPath } from "@/lib/export"
 import { answerGate, answerQuestions, cancelRun, openGate, repairRun, restartRun, WorkerUnavailable, type GateAnswer, type QuestionsAnswer } from "@/lib/worker"
@@ -172,10 +172,7 @@ export async function restartAction(runId: string, _previous: GateFormState, for
       startedBy: personId,
     })
     next = started.runId
-    // The worker opens the new run's record a moment after it accepts the restart.
-    for (let tries = 0; tries < 40 && !(await sessionHeader(next)); tries++) {
-      await new Promise((resolve) => setTimeout(resolve, 250))
-    }
+    await untilRecorded(next)
   } catch (error) {
     if (error instanceof WorkerUnavailable) return { error: error.message }
     return { error: error instanceof Error ? error.message : "The run did not restart." }

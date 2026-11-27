@@ -13,6 +13,7 @@ const kindLabel: Record<NotificationKind, { label: string; className: string }> 
   reply: { label: "Reply", className: "bg-muted text-muted-foreground" },
   "needs-you": { label: "Needs you", className: "bg-gate text-gate-foreground" },
   "stage-failed": { label: "Stage failed", className: "bg-destructive/15 text-destructive" },
+  "run-failed": { label: "Run failed", className: "bg-destructive/15 text-destructive" },
   "run-finished": { label: "Finished", className: "bg-phase-operation/15 text-phase-operation" },
 }
 

@@ -192,7 +192,7 @@ function followedStage(
   stages: StageRow[],
   selected: string | undefined
 ): StageRow | undefined {
-  if (selected) return stages.find((stage) => stage.stageId === selected)
+  if (selected) return stages.find((stage) => stage.key === selected) ?? stages.find((stage) => stage.stageId === selected)
   const live = stages.find((stage) =>
     ["RUNNING", "AWAITING_APPROVAL", "REVISING", "FAILED"].includes(
       stage.status
@@ -262,7 +262,7 @@ export default async function SessionPage({
   )
   const [stream, detail, pendingGates] = await Promise.all([
     followed ? streamOf(runId, followed.stageInstanceId) : Promise.resolve([]),
-    followed ? stageDetail(runId, followed.stageId) : Promise.resolve(null),
+    followed ? stageDetail(runId, followed.key) : Promise.resolve(null),
     pool()
       .query<{ gate_id: string }>(
         // A cancelled run (or one that was restarted) waits on no one, though its last gate row stays open.
@@ -673,10 +673,10 @@ export default async function SessionPage({
                         {inPhase.map((stage) => (
                           <li key={stage.stageInstanceId}>
                             <Link
-                              href={link({ stage: stage.stageId })}
+                              href={link({ stage: stage.key })}
                               className={cn(
                                 "flex items-center gap-2 rounded px-2 py-1 hover:bg-muted",
-                                followed?.stageId === stage.stageId &&
+                                followed?.key === stage.key &&
                                   "bg-muted font-medium",
                                 stage.status === "AWAITING_APPROVAL" &&
                                   "bg-gate/15"
@@ -684,7 +684,9 @@ export default async function SessionPage({
                             >
                               <StageIcon status={stage.status} />
                               <span className="truncate">{stage.stageId}</span>
-                            </Link>
+                              {stage.unit ? (
+                                <span className="truncate rounded bg-muted px-1 text-[10px] text-muted-foreground">{stage.unit}</span>
+                              ) : null}                            </Link>
                           </li>
                         ))}
                       </ol>
@@ -692,10 +694,19 @@ export default async function SessionPage({
                   )
                 })}
             </div>
-            {stages.some((stage) => stage.status === "SKIPPED") ? (
+            {stages.some((stage) => stage.status === "SKIPPED" && !stage.reshaped) ? (
               <p className="mt-3 px-2 text-xs text-muted-foreground">
-                {stages.filter((stage) => stage.status === "SKIPPED").length}{" "}
+                {stages.filter((stage) => stage.status === "SKIPPED" && !stage.reshaped).length}{" "}
                 stages are not part of this scope
+              </p>
+            ) : null}
+            {stages.some((stage) => stage.reshaped) ? (
+              <p className="mt-1 px-2 text-xs text-muted-foreground">
+                Turned off at plan approval:{" "}
+                {stages
+                  .filter((stage) => stage.reshaped)
+                  .map((stage) => stage.stageId)
+                  .join(", ")}
               </p>
             ) : null}
           </aside>
@@ -706,6 +717,7 @@ export default async function SessionPage({
                 {followed ? <StageIcon status={followed.status} /> : null}
                 <h2 className="text-base font-semibold">
                   {followed?.stageId ?? "No stage has started yet"}
+                  {followed?.unit ? <span className="ml-2 font-normal text-muted-foreground">for {followed.unit}</span> : null}
                 </h2>
                 {followed ? (
                   <span className="text-xs text-muted-foreground">

@@ -133,7 +133,7 @@ export default async function GeneralSettingsPage() {
             Workflow
           </h2>
           <p className="text-xs text-muted-foreground">
-            The workflow version new intents in this space run. Platform admins edit versions in the Composer. A run keeps
+            The workflow version new intents in this space run. Tenant admins edit versions in the Composer. A run keeps
             the version it started on, so changing this leaves open runs as they are.
             {workflow ? ` New intents run on ${workflow.label}.` : " The chosen version is not in the catalog."}
           </p>

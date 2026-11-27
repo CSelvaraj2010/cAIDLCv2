@@ -97,8 +97,8 @@ export default async function AgentSettingsPage() {
         <h2 className="font-semibold">Model keys</h2>
         <p className="text-xs text-muted-foreground">
           A run uses the key of the member who started it, then the
-          space&apos;s, then the platform&apos;s. Keys are encrypted and never
-          shown again.
+          space&apos;s, then the tenant&apos;s, then the install&apos;s. Keys are
+          encrypted and never shown again.
         </p>
         <Credentials
           spaceId={context.space.id}

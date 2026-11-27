@@ -13,6 +13,7 @@ import { answerLearning, answerPause, bindRepository, cancelRun, describeRun, st
 import { startArgs } from "./cli-args.js";
 import { createControlServer } from "./server.js";
 import { startDeliveryPoll, type WatchDeps } from "./delivery-watch.js";
+import { startRunWatch } from "./run-watch.js";
 
 const usage = `Usage:
   pnpm --filter @caidlc/worker dev serve
@@ -143,6 +144,9 @@ async function serve(databaseUrl: string): Promise<void> {
     // Pull-request waits until merge (slice 26): a pass every CAIDLC_PR_POLL_SECONDS (60 by default).
     const stopPoll = startDeliveryPoll(worker as unknown as WatchDeps);
     process.once("exit", stopPoll);
+    // Runs the engine failed without a step of theirs running: recorded once, and their starter told.
+    const stopWatch = startRunWatch(worker);
+    process.once("exit", stopWatch);
     await new Promise<void>((resolveStop) => {
       const stop = () => resolveStop();
       process.once("SIGINT", stop);
