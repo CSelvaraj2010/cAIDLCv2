@@ -103,6 +103,15 @@ test("lane gates have their own ids and events, and resume from their ids (slice
   for (const spec of [pauseSpec("lane-skeleton"), pauseSpec("lane-batch", undefined, 0, 2), pauseSpec("lane-halt", undefined, 0, 1)]) {
     assert.deepEqual(resumeTarget(spec.gateId), spec);
   }
-  assert.deepEqual(gateOptions({ kind: "lane-skeleton", revision: 0, laterStages: [] }), ["autonomous", "gated", "abort"]);
+  assert.deepEqual(gateOptions({ kind: "lane-skeleton", revision: 0, laterStages: [] }), ["autonomous", "gated", "request-changes", "abort"]);
   assert.deepEqual(gateOptions({ kind: "lane-halt", revision: 0, laterStages: [] }), ["retry", "skip", "abort"]);
+});
+
+test("a skeleton sent back for changes (slice 37) opens again under its next number, and lane gates offer request changes", async () => {
+  const { gateOptions } = await import("./gate-decision.js");
+  assert.deepEqual(pauseSpec("lane-skeleton", undefined, 0, 2), { gateId: "lanes:skeleton@2", eventName: "lanes-answered:skeleton@2", kind: "lane-skeleton" });
+  assert.deepEqual(pauseSpec("lane-skeleton", undefined, 0, 1), pauseSpec("lane-skeleton"));
+  assert.deepEqual(resumeTarget("lanes:skeleton@2"), pauseSpec("lane-skeleton", undefined, 0, 2));
+  assert.deepEqual(gateOptions({ kind: "lane-skeleton", revision: 0, laterStages: [] }), ["autonomous", "gated", "request-changes", "abort"]);
+  assert.deepEqual(gateOptions({ kind: "lane-batch", revision: 0, laterStages: [] }), ["approve", "request-changes", "abort"]);
 });

@@ -37,6 +37,10 @@ type Row = {
   tracker: unknown;
 };
 
+/** A draft nobody typed in, scoped, attached to, or seeded from a tracker. */
+const UNTOUCHED =
+  "btrim(text) = '' and scope_id is null and attachments = '[]'::jsonb and skip_stages = '[]'::jsonb and tracker is null and depth is null and test_strategy is null";
+
 const columns = "id, space_id, text, scope_id, depth, test_strategy, skip_stages, attachments, status, run_id, created_by, updated_at, tracker";
 
 /** Draft intents (ADR 0002): what members compose before a run starts. */
@@ -71,6 +75,12 @@ export class PostgresDrafts implements DraftStore {
   }
 
   async list(spaceId: string): Promise<Draft[]> {
+    // Clicking New intent and leaving made a draft nobody typed in; the board does not keep those (slice 37).
+    await this.pool.query(
+      `update intent_drafts set status = 'DISCARDED', updated_at = now()
+        where space_id = $1 and status = 'DRAFT' and ${UNTOUCHED} and updated_at < now() - interval '1 hour'`,
+      [spaceId],
+    );
     const result = await this.pool.query<Row>(
       `select ${columns} from intent_drafts where space_id = $1 and status = 'DRAFT' order by updated_at desc`,
       [spaceId],
@@ -101,6 +111,17 @@ export class PostgresDrafts implements DraftStore {
       [id, runId],
     );
     if (result.rowCount !== 1) throw new Error("This draft has already started or was discarded");
+  }
+
+  async emptyDraftOf(spaceId: string, createdBy: string): Promise<Draft | undefined> {
+    const result = await this.pool.query<Row>(
+      `select ${columns} from intent_drafts
+        where space_id = $1 and created_by = $2 and status = 'DRAFT' and ${UNTOUCHED}
+        order by updated_at desc limit 1`,
+      [spaceId, createdBy],
+    );
+    const row = result.rows[0];
+    return row ? toDraft(row) : undefined;
   }
 
   async discard(id: string): Promise<void> {

@@ -25,7 +25,9 @@ export async function createDraftAction(): Promise<void> {
   const { space } = await shellContext()
   if (!space) redirect("/")
   const { person } = await authorize(space.id, "start-intent")
-  const draft = await (await drafts()).create(space.id, person.id)
+  const store = await drafts()
+  // An empty draft of yours is reused, so clicking New intent and leaving does not pile drafts up (slice 37).
+  const draft = (await store.emptyDraftOf?.(space.id, person.id)) ?? (await store.create(space.id, person.id))
   redirect(`/intents/new/${draft.id}`)
 }
 

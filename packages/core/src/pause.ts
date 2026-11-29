@@ -58,7 +58,12 @@ function basePauseSpec(kind: PauseKind, stageId?: string, round = 1): PauseSpec 
     return { gateId: "delivery-failed", eventName: "delivery-failed-answered", kind };
   }
   // Lane gates belong to the run's lanes, not a stage: the batch is its wave, the halt its count.
-  if (kind === "lane-skeleton") return { gateId: "lanes:skeleton", eventName: "lanes-answered:skeleton", kind };
+  // A skeleton sent back for changes (slice 37) is shown again under the next number: lanes:skeleton@2.
+  if (kind === "lane-skeleton") {
+    return round > 1
+      ? { gateId: `lanes:skeleton@${round}`, eventName: `lanes-answered:skeleton@${round}`, kind }
+      : { gateId: "lanes:skeleton", eventName: "lanes-answered:skeleton", kind };
+  }
   if (kind === "lane-batch") return { gateId: `lanes:batch@${round}`, eventName: `lanes-answered:batch@${round}`, kind };
   if (kind === "lane-halt") return { gateId: `lanes:halt@${round}`, eventName: `lanes-answered:halt@${round}`, kind };
   const id = requireStage(stageId, kind);
@@ -95,8 +100,11 @@ export function resumeTarget(revisionedGateId: string): PauseSpec {
     throw new Error(`Gate ${revisionedGateId} is not a pause`);
   }
   if (gateId === "lanes:skeleton") return pauseSpec("lane-skeleton");
-  const laneGate = /^lanes:(batch|halt)@([1-9][0-9]*)$/.exec(gateId);
-  if (laneGate?.[1] && laneGate[2]) return pauseSpec(laneGate[1] === "batch" ? "lane-batch" : "lane-halt", undefined, 0, Number(laneGate[2]));
+  const laneGate = /^lanes:(skeleton|batch|halt)@([1-9][0-9]*)$/.exec(gateId);
+  if (laneGate?.[1] && laneGate[2]) {
+    const kind = laneGate[1] === "skeleton" ? "lane-skeleton" : laneGate[1] === "batch" ? "lane-batch" : "lane-halt";
+    return pauseSpec(kind, undefined, 0, Number(laneGate[2]));
+  }
   if (gateId === "plan-approval") return pauseSpec("plan-approval");
   if (gateId === "human-gate") return pauseSpec("human-gate");
   if (gateId.startsWith("summary:")) return pauseSpec("summary-confirmation", gateId.slice("summary:".length));

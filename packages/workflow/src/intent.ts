@@ -914,6 +914,23 @@ function intentHandler(
             let laneMode: "autonomous" | "gated" | null = null;
             let gatedThrough = 0;
             let halts = 0;
+            // Request changes at the skeleton or batch gate (slice 37): the lanes just integrated run again, alone,
+            // with the person's feedback; the skeleton gate then opens again under its next number.
+            let skeletonRound = 1;
+            let laneRevisions = 0;
+            let revising: string[] = [];
+            const laneFeedback = new Map<string, string>();
+            const sendBack = async (gateId: string, wave: number, feedback: string) =>
+              step.run(`lanes:revise@${gateId}`, async () => {
+                const records = await execution.lanes(runId);
+                const back = records
+                  .filter((record) => (record.status === "MERGED" || record.status === "COMPLETE") && (record.wave ?? 0) === wave)
+                  .map((record) => record.laneId);
+                for (const id of back) await execution.setLane(runId, id, { status: "READY" });
+                // Who asked is on the gate's pause-answered record.
+                await execution.appendEvent(runId, "lanes-revised", { gateId, lanes: back, feedback });
+                return { lanes: back };
+              });
             const gateAt = `${runId}:${laneStageIds[0] ?? stageId}`;
             const abortLanes = async (gateId: string, by: string) =>
               step.run(`lanes:abort@${gateId}`, async () => {
@@ -953,22 +970,35 @@ function intentHandler(
                 });
                 continue;
               }
-              if (laneMode === null && state.integrated > 0 && state.running === 0 && state.pending > 0) {
-                const decision = await awaitPause(pauseSpec("lane-skeleton"), gateAt, {
-                  open: "lanes:open-skeleton",
-                  wait: "lanes:skeleton",
-                  resume: "lanes:resume-skeleton",
+              // While lanes sent back are waiting to start, no gate opens: the revision runs first.
+              if (revising.length === 0 && laneMode === null && state.integrated > 0 && state.running === 0 && state.pending > 0) {
+                const skeleton = pauseSpec("lane-skeleton", undefined, 0, skeletonRound);
+                const suffix = skeletonRound > 1 ? `@${skeletonRound}` : "";
+                const decision = await awaitPause(skeleton, gateAt, {
+                  open: `lanes:open-skeleton${suffix}`,
+                  wait: `lanes:skeleton${suffix}`,
+                  resume: `lanes:resume-skeleton${suffix}`,
                 });
                 if (!decision) break;
                 if (decision.decision === "abort") {
-                  await abortLanes("lanes:skeleton", "person");
+                  await abortLanes(skeleton.gateId, "person");
                   break;
                 }
-                laneMode = decision.decision === "gated" ? "gated" : "autonomous";
+                if (decision.decision === "request-changes" && laneRevisions < MAX_REVISIONS) {
+                  const sent = await sendBack(skeleton.gateId, state.lastWave, decision.feedback ?? "");
+                  if (!sent) break;
+                  for (const id of sent.lanes) laneFeedback.set(id, decision.feedback ?? "");
+                  revising = sent.lanes;
+                  laneRevisions += 1;
+                  skeletonRound += 1;
+                  continue;
+                }
+                // Past the revision cap, a request for changes keeps a gate on every batch.
+                laneMode = decision.decision === "autonomous" ? "autonomous" : "gated";
                 gatedThrough = state.lastWave;
                 continue;
               }
-              if (laneMode === "gated" && state.running === 0 && state.pending > 0 && state.lastWave > gatedThrough) {
+              if (revising.length === 0 && laneMode === "gated" && state.running === 0 && state.pending > 0 && state.lastWave > gatedThrough) {
                 const wave = state.lastWave;
                 const decision = await awaitPause(pauseSpec("lane-batch", undefined, 0, wave), gateAt, {
                   open: `lanes:open-batch@${wave}`,
@@ -980,13 +1010,23 @@ function intentHandler(
                   await abortLanes(`lanes:batch@${wave}`, "person");
                   break;
                 }
+                if (decision.decision === "request-changes" && laneRevisions < MAX_REVISIONS) {
+                  const sent = await sendBack(`lanes:batch@${wave}`, wave, decision.feedback ?? "");
+                  if (!sent) break;
+                  for (const id of sent.lanes) laneFeedback.set(id, decision.feedback ?? "");
+                  revising = sent.lanes;
+                  laneRevisions += 1;
+                  // The revised lanes form the next wave, so its batch gate opens once they settle.
+                  continue;
+                }
                 gatedThrough = wave;
                 continue;
               }
               const batch = laneMode !== "autonomous";
+              const only = revising;
               const started = await step.run(`lanes:start#${round}`, async () => {
                 const records = await execution.lanes(runId);
-                const next = scheduleLanes(records, lanePlan.parallelism, { batch });
+                const next = scheduleLanes(records, lanePlan.parallelism, { batch, only });
                 for (const id of next.unblock) await execution.setLane(runId, id, { status: "READY" });
                 if (next.start.length === 0) return { started: [] as string[], done: next.done };
                 const wave = Math.max(0, ...records.map((record) => record.wave ?? 0)) + 1;
@@ -1007,6 +1047,7 @@ function intentHandler(
                       title: unit?.title ?? laneId,
                       wave,
                       attempt,
+                      feedback: laneFeedback.get(laneId) ?? null,
                       branch: branch && name && from ? { repository: branch.repository, url: branch.url, base: from, name, host: branch.host ?? "local" } : null,
                       stages: laneStages,
                       pinned: pinned as Record<string, unknown>,
@@ -1020,6 +1061,10 @@ function intentHandler(
                 return { started: next.start, done: false };
               });
               if (!started || started.done) break;
+              if (revising.length > 0 && started.started.some((id) => revising.includes(id))) {
+                for (const id of started.started) laneFeedback.delete(id);
+                revising = [];
+              }
               const waited = await step.poll(
                 `lanes:wait#${round}`,
                 async () => {
@@ -1240,7 +1285,12 @@ function intentHandler(
                   summaryConfirmation: ceremony.summaryConfirmation,
                   stageApproval: ceremony.stageApproval,
                 },
-                revision: feedback ? { number: revision, of: MAX_REVISIONS, feedback } : null,
+                // A lane sent back at the skeleton or batch gate (slice 37) revises its integrated work like a stage revision.
+                revision: feedback
+                  ? { number: revision, of: MAX_REVISIONS, feedback }
+                  : lane?.feedback
+                    ? { number: Math.max(1, lane.attempt - 1), of: MAX_REVISIONS, feedback: lane.feedback }
+                    : null,
                 planNotes,
                 courseCorrection: input.restart ? { fromStage: input.restart.fromStage, guidance: input.restart.guidance } : null,
                 environments: spaces.environments ? await spaces.environments(input.spaceId) : [],

@@ -98,7 +98,8 @@ export async function buildWorkspaceExport(runId: string, harness: Harness): Pro
   const sessionId = intent.rows[0]?.intent_id
   if (!sessionId) throw new Error("This run has no intent record.")
   const stagePhase = new Map(stages.map((stage) => [stage.stageId, stage.phaseId]))
-  const finished = new Set(stages.filter((stage) => stage.status === "SUCCEEDED").map((stage) => stage.stageId))
+  // By instance key, so a lane stage (`code-generation--u1-api`) counts only once that lane finished.
+  const finished = new Set(stages.filter((stage) => stage.status === "SUCCEEDED").map((stage) => stage.key))
   const skippedReason = new Map<string, string>()
   for (const event of events.rows) {
     if (event.type === "stage-skipped" && typeof event.payload.stageId === "string") {
@@ -144,8 +145,9 @@ export async function buildWorkspaceExport(runId: string, harness: Harness): Pro
   for (const artifact of artifacts.rows) {
     const producer = artifact.stage_instance_id?.split(":").pop()?.split("~")[0] ?? artifact.stage
     // A running run hands over only what finished; a stage still working is left out.
-    if (running && !finished.has(producer) && stagePhase.has(producer)) continue
-    const phase = stagePhase.get(producer) ?? "unplaced"
+    if (running && !finished.has(producer) && stagePhase.has(producer.split("--")[0] ?? producer)) continue
+    // A lane's producer is `<stage>--<lane>` (slice 32): it files under its stage's phase.
+    const phase = stagePhase.get(producer) ?? stagePhase.get(producer.split("--")[0] ?? producer) ?? "unplaced"
     let path = `${phase}/${slug(producer)}/${slug(artifact.stage)}.md`
     if (written.has(path)) path = `${phase}/${slug(producer)}/${slug(artifact.stage)}-v${artifact.version}.md`
     written.add(path)

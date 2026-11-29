@@ -67,7 +67,10 @@ export interface DraftStore {
     seed?: { text: string; tracker: IntentTracker | null; attachments?: readonly Attachment[] },
   ): Promise<Draft>;
   get(id: string): Promise<Draft | undefined>;
+  /** Open drafts. Untouched empty drafts (never typed in) older than an hour are retired first (slice 37). */
   list(spaceId: string): Promise<Draft[]>;
+  /** The person's newest untouched empty draft in the space, which New intent opens instead of another (slice 37). */
+  emptyDraftOf?(spaceId: string, createdBy: string): Promise<Draft | undefined>;
   update(id: string, change: DraftUpdate): Promise<Draft>;
   markStarted(id: string, runId: string): Promise<void>;
   discard(id: string): Promise<void>;

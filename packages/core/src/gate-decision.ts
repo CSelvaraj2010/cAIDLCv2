@@ -66,8 +66,9 @@ export function gateOptions(input: {
     // Cancel is the run's own action (Cancel run), not a gate decision.
     return input.revision < MAX_REVISIONS ? ["retry", "skip"] : ["skip"];
   }
-  if (input.kind === "lane-skeleton") return ["autonomous", "gated", "abort"];
-  if (input.kind === "lane-batch") return ["approve", "abort"];
+  // Request changes (slice 37, as the sample): the lanes just integrated run again with the feedback.
+  if (input.kind === "lane-skeleton") return ["autonomous", "gated", "request-changes", "abort"];
+  if (input.kind === "lane-batch") return ["approve", "request-changes", "abort"];
   // A failed lane halts new starts (ADR 0005): retry the failed lanes, skip them (and what depends on them), or abort.
   if (input.kind === "lane-halt") return ["retry", "skip", "abort"];
   if (input.kind === "question") {
