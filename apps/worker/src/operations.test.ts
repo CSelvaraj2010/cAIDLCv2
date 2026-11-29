@@ -550,7 +550,7 @@ test("lane gates: a halt lists why each lane failed, offers retry, skip, abort, 
     data: { text: "Skip the failed stage.", decision: { decision: "skip" }, by: { id: "user_1", name: "Ada" } },
   });
   const skeleton = fakeDeps({ gates: [gate("lanes:skeleton")] });
-  assert.deepEqual((await describePause(skeleton.deps, RUN, await skeleton.deps.execution.gates(RUN)))?.options, ["autonomous", "gated", "abort"]);
+  assert.deepEqual((await describePause(skeleton.deps, RUN, await skeleton.deps.execution.gates(RUN)))?.options, ["autonomous", "gated", "request-changes", "abort"]);
 });
 
 test("Repair execution marks a lane whose run is lost as failed and wakes a parent parked on its lane poll", async () => {

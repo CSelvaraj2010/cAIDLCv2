@@ -1,5 +1,6 @@
+import { DEFAULT_TENANT_SLUG } from "@caidlc/core"
 import { Button } from "@workspace/ui/components/button"
-import { createTenantAction, setOperatorAction } from "@/app/(shell)/tenant/settings/actions"
+import { createTenantAction, deleteTenantAction, setOperatorAction } from "@/app/(shell)/tenant/settings/actions"
 import { ActionButton } from "@/components/tenant/action-button"
 import { ActionForm } from "@/components/settings/action-form"
 import { membership } from "@/lib/auth"
@@ -30,6 +31,9 @@ export default async function TenantsPage() {
             <th className="py-2 font-medium">WorkOS organization</th>
             <th className="py-2 font-medium">Spaces</th>
             <th className="py-2 font-medium">Admins</th>
+            <th className="py-2 font-medium">
+              <span className="sr-only">Delete</span>
+            </th>
           </tr>
         </thead>
         <tbody className="divide-y">
@@ -40,6 +44,23 @@ export default async function TenantsPage() {
               <td className="py-2 font-mono text-xs">{tenant.workosOrgId ?? <span className="text-muted-foreground">None</span>}</td>
               <td className="py-2">{tenant.spaces}</td>
               <td className="py-2">{tenant.admins}</td>
+              <td className="py-2">
+                {tenant.slug === DEFAULT_TENANT_SLUG ? null : (
+                  // Deleting removes its spaces, admins, settings, keys and workflow versions; a tenant with runs is refused.
+                  <ActionForm action={deleteTenantAction.bind(null, tenant.id)} className="flex items-center justify-end gap-2">
+                    <input
+                      name="confirm"
+                      required
+                      placeholder={`type ${tenant.slug}`}
+                      aria-label={`Type ${tenant.slug} to delete ${tenant.name}`}
+                      className="h-8 w-28 rounded-md border bg-background px-2 font-mono text-xs"
+                    />
+                    <Button type="submit" size="sm" variant="destructive">
+                      Delete
+                    </Button>
+                  </ActionForm>
+                )}
+              </td>
             </tr>
           ))}
         </tbody>

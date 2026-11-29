@@ -197,3 +197,22 @@ export async function createTenantAction(_previous: TenantState, form: FormData)
     return failed(error, "The tenant was not created.")
   }
 }
+
+/**
+ * Deletes a tenant and everything it owns (slice 37), operators only. The operator types the tenant's slug to
+ * confirm. The store refuses the default tenant and a tenant whose spaces have runs.
+ */
+export async function deleteTenantAction(tenantId: string, _previous: TenantState, form: FormData): Promise<TenantState> {
+  try {
+    await operator()
+    const store = await tenantStore()
+    const tenant = await store.get(tenantId)
+    if (!tenant) return { error: "This tenant does not exist." }
+    if (String(form.get("confirm") ?? "").trim() !== tenant.slug) return { error: `Type ${tenant.slug} to confirm.` }
+    if (!store.remove) return { error: "Tenants cannot be deleted here." }
+    await store.remove(tenantId)
+    return done("/platform/tenants")
+  } catch (error) {
+    return failed(error, "The tenant was not deleted.")
+  }
+}

@@ -143,6 +143,67 @@ export class PostgresTenants implements TenantStore {
     }
   }
 
+  /**
+   * Deletes a tenant with its spaces, admins, settings, keys and workflow versions (slice 37). The default tenant
+   * stays, and a tenant whose spaces have runs is refused: runs are the record, and nothing here deletes them.
+   * Everything goes in one transaction, child rows first; a table this install has not created is passed over.
+   */
+  async remove(tenantId: string): Promise<{ spaces: number }> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("begin");
+      await client.query("select pg_advisory_xact_lock(81421004, hashtext($1))", [tenantId]);
+      const tenant = await client.query<{ slug: string }>("select slug from tenants where id = $1", [tenantId]);
+      const slug = tenant.rows[0]?.slug;
+      if (!slug) throw new Error("This tenant does not exist");
+      if (slug === DEFAULT_TENANT_SLUG) throw new Error("The default tenant cannot be deleted");
+      const spaces = (await client.query<{ id: string }>("select id from spaces where tenant_id = $1", [tenantId])).rows.map((row) => row.id);
+      const present = async (table: string) =>
+        (await client.query<{ found: string | null }>("select to_regclass($1)::text as found", [table])).rows[0]?.found !== null;
+      if (spaces.length > 0 && (await present("executions"))) {
+        const runs = await client.query<{ n: number }>("select count(*)::int as n from executions where space_id = any($1)", [spaces]);
+        const count = runs.rows[0]?.n ?? 0;
+        if (count > 0) throw new Error(`This tenant's spaces have ${count} run${count === 1 ? "" : "s"}; a tenant with runs cannot be deleted`);
+      }
+      const bySpace = [
+        "notifications",
+        "intent_drafts",
+        "space_trackers",
+        "space_repositories",
+        "space_members",
+        "space_memory",
+        "memory_templates",
+        "domain_knowledge",
+        "codekb_documents",
+        "codekb_stores",
+      ];
+      for (const table of bySpace) {
+        if (spaces.length > 0 && (await present(table))) await client.query(`delete from ${table} where space_id = any($1)`, [spaces]);
+      }
+      if (await present("credentials")) {
+        await client.query("delete from credentials where (level = 'space' and owner_id = any($1)) or (level = 'tenant' and owner_id = $2)", [
+          spaces,
+          tenantId,
+        ]);
+      }
+      // The tenant's forks and saved workflow versions (ADR 0010): references first, then versions, then blocks.
+      for (const table of ["workflow_placements", "workflow_scope_refs", "workflow_rule_refs", "workflow_phases", "workflows", "blocks"]) {
+        if (await present(table)) await client.query(`delete from ${table} where owner = $1`, [tenantId]);
+      }
+      await client.query("delete from spaces where tenant_id = $1", [tenantId]);
+      if (await present("tenant_settings")) await client.query("delete from tenant_settings where tenant_id = $1", [tenantId]);
+      await client.query("delete from tenant_admins where tenant_id = $1", [tenantId]);
+      await client.query("delete from tenants where id = $1", [tenantId]);
+      await client.query("commit");
+      return { spaces: spaces.length };
+    } catch (error) {
+      await client.query("rollback").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   async administeredBy(email: string): Promise<string[]> {
     const result = await this.pool.query<{ tenant_id: string }>("select tenant_id from tenant_admins where email = $1", [email.trim().toLowerCase()]);
     return result.rows.map((row) => row.tenant_id);

@@ -53,7 +53,7 @@ export function laneSettled(status: LaneStatus): boolean {
 export function scheduleLanes(
   lanes: readonly Pick<ConstructionLane, "laneId" | "status" | "dependsOn">[],
   parallelism: number,
-  options: { batch?: boolean } = {},
+  options: { batch?: boolean; only?: readonly string[] } = {},
 ): { start: string[]; unblock: string[]; halted: boolean; done: boolean } {
   const integrated = new Set(lanes.filter((lane) => lane.status === "MERGED" || lane.status === "COMPLETE").map((lane) => lane.laneId));
   const unblock = lanes
@@ -62,16 +62,23 @@ export function scheduleLanes(
   const halted = lanes.some((lane) => lane.status === "FAILED");
   const running = lanes.filter((lane) => lane.status === "RUNNING").length;
   const ready = lanes.filter((lane) => lane.status === "READY" || unblock.includes(lane.laneId)).map((lane) => lane.laneId);
+  // A revision (slice 37) runs only the lanes sent back, as their own batch, before anything new starts.
+  const eligible = options.only && options.only.length > 0 ? ready.filter((id) => options.only?.includes(id)) : ready;
   const skeletonPending = integrated.size === 0;
+  const revising = !!options.only && options.only.length > 0;
   // Gate every batch (ADR 0005): a batch starts together, and the next waits for it to settle.
-  const room = skeletonPending
+  const room = revising
+    ? running === 0
+      ? Math.max(1, Math.min(32, parallelism))
+      : 0
+    : skeletonPending
     ? running === 0
       ? 1
       : 0
     : options.batch && running > 0
       ? 0
       : Math.max(0, Math.min(32, parallelism) - running);
-  const start = halted ? [] : ready.slice(0, room);
+  const start = halted ? [] : eligible.slice(0, room);
   const done = running === 0 && start.length === 0;
   return { start, unblock, halted, done };
 }

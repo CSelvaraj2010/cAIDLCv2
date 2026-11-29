@@ -40,7 +40,7 @@ pnpm --filter @caidlc/sandbox-docker test
 pnpm --filter web build
 ```
 
-Expected: all pass. At slice 36: core 180, worker 51, catalog 2, membership 4, mcp 17, plan 4, graph 8, sandbox-docker 4.
+Expected: all pass. At slice 37: core 182, worker 51, catalog 2, membership 5, mcp 17, plan 4, graph 8, sandbox-docker 4.
 
 ### 2. Scenario checks
 
@@ -155,7 +155,15 @@ Findings, and what slice 36 did about them:
 | 5 | A run the engine failed (worker died, job expired) stayed RUNNING and notified no one; no run ever got a "failed" notification. | A worker pass every minute (`CAIDLC_RUN_WATCH_SECONDS`) records `run-failed`, marks the run FAILED and sends a "Run failed" notification to its starter. | Unit test; live, it closed one stale RUNNING run. |
 | 6 | Stale labels: "Platform admins edit versions"; keys fall back to "the platform's". | Tenant admins; personal, space, tenant, then the install. | Live. |
 
-Not fixed yet: Redact's confirm button is also labelled "Redact"; a lane run's Graph shows no relations; tenants cannot be deleted from the UI; the batch gate has no "request changes"; empty "Untitled draft" cards stay on the board.
+The five smaller items left open were fixed in slice 37:
+
+| Item | Fix in slice 37 | Checked |
+| --- | --- | --- |
+| Redact's confirm button was also labelled "Redact". | It reads "Yes, redact", beside "Keep". | Live. |
+| A lane run's Graph showed no relations. | That run's agents wrote no links; another lane run shows 7. The real fault was that lane products sat in the wrong phase column (their producer is `<stage>--<lane>`); they now file under their stage's phase, in the Graph and in the export, and a running run's export leaves out lanes still working. | Live. |
+| Tenants could not be deleted from the UI. | Operator > Tenants deletes a tenant after its slug is typed: its spaces, admins, settings, keys and workflow versions, in one transaction. The default tenant and a tenant with runs are refused. | Database test; live create and delete, a wrong slug refused, no rows left. |
+| The skeleton and batch gates had no "request changes" (the sample has it). | Request changes, up to 3 times, runs the lanes just integrated again, alone, from the intent branch with the feedback as a revision; the skeleton gate then opens again as `lanes:skeleton@2`, and a revised batch's gate opens once it settles. | Live on Haiku: the skeleton was sent back, re-ran as attempt 2 and added the asked-for JSDoc, `lanes:skeleton@2` opened, the other lane ran, and the run succeeded. |
+| Empty "Untitled draft" cards stayed on the board. | New intent reopens your own untouched empty draft instead of making another; untouched empty drafts older than an hour are retired when the board loads. | Live: the four old cards are gone; two New intent clicks opened one draft. |
 
 ### 4. Outstanding account-gated checks
 
@@ -249,7 +257,7 @@ Marks: **Aligned** (same behavior and labels), **Partial** (present, narrower or
 | Audit page | Audit tab | Aligned |
 | Prices from the AWS Price List; unpriced shown as unavailable | CLI-reported cost; unpriced calls marked | Deviation (no Bedrock) |
 | Space-level usage and cost | Check the Overview page | Open |
-| Gates: questions, stage reviews, engine lane gates | Same; the batch gate offers Approve or Abort, not request changes | Partial |
+| Gates: questions, stage reviews, engine lane gates | Same; skeleton and batch gates offer request changes with feedback (slice 37) | Aligned |
 | Course-correct note on any gate answer; Revise answer; Restart from this stage; Retry; Cancel run | Revise answer, Restart with guidance, Retry stage, Cancel; check the note on every gate answer | Partial |
 
 ### Managing Workflows (`workflows/`)
@@ -356,4 +364,4 @@ Ordered by how often a person meets them:
 11. PR per unit promotion and Address feedback; branch cleanup.
 12. Platform: deployment strip, default PR strategy, Graph Enrichment, default models read live.
 
-Open items marked **Open** above should be checked in the code before they are scheduled. The 2026-11-27 run settled the block library tabs (Aligned), the export flow (Partial) and the batch gate (Partial).
+Open items marked **Open** above should be checked in the code before they are scheduled. The 2026-11-27 run settled the block library tabs (Aligned), the export flow (Partial) and the batch gate (Partial; Aligned after slice 37).

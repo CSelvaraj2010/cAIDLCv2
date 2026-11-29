@@ -55,4 +55,6 @@ export interface TenantStore {
   removeAdmin(tenantId: string, email: string): Promise<void>;
   /** The tenants a person administers, by their sign-in email. */
   administeredBy(email: string): Promise<string[]>;
+  /** Deletes a tenant that has no runs, and everything it owns (slice 37). The default tenant stays. */
+  remove?(tenantId: string): Promise<{ spaces: number }>;
 }

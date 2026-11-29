@@ -288,7 +288,8 @@ export async function artifactsOf(runId: string, stagePhase: Map<string, string>
       title: row.title ?? (row.artifact_type ? row.stage : `${row.stage} summary`),
       type: row.artifact_type,
       producer,
-      phaseId: producer ? (stagePhase.get(producer) ?? null) : null,
+      // A lane's producer is `<stage>--<lane>` (slice 32): its phase is its stage's.
+      phaseId: producer ? (stagePhase.get(producer) ?? stagePhase.get(producer.split("--")[0] ?? producer) ?? null) : null,
       version: row.version,
       superseded: row.superseded_at !== null,
       body: row.body,

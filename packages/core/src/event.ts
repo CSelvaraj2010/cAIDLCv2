@@ -62,6 +62,8 @@ export const laneInputSchema = z.object({
   pinned: z.record(z.string(), z.unknown()),
   ceremony: z.record(z.string(), z.unknown()),
   ruleRefs: z.array(z.object({ layer: z.string(), ruleId: z.string() })).default([]),
+  /** What a person asked to change at the skeleton or batch gate (slice 37): the lane revises its integrated work. */
+  feedback: z.string().max(4000).nullable().default(null),
 });
 
 export type LaneInput = z.infer<typeof laneInputSchema>;

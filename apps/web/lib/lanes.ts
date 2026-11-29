@@ -51,7 +51,7 @@ export async function laneBoardOf(runId: string): Promise<LaneBoard> {
     if (event.type === "lanes-planned" && typeof payload.parallelism === "number") parallelism = payload.parallelism
     if (event.type === "lane-failed" && typeof payload.laneId === "string") failures.set(payload.laneId, String(payload.reason ?? "The lane failed."))
     if (event.type === "lanes-retried" && Array.isArray(payload.lanes)) for (const lane of payload.lanes) failures.delete(String(lane))
-    if (event.type === "pause-answered" && payload.gateId === "lanes:skeleton" && (payload.decision === "autonomous" || payload.decision === "gated")) {
+    if (event.type === "pause-answered" && typeof payload.gateId === "string" && /^lanes:skeleton(@\d+)?$/.test(payload.gateId) && (payload.decision === "autonomous" || payload.decision === "gated")) {
       const by = payload.by as { name?: unknown } | undefined
       mode = { choice: payload.decision, by: typeof by?.name === "string" ? by.name : null }
     }

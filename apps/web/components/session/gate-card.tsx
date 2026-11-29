@@ -31,11 +31,11 @@ const kindLabel: Record<string, { title: string; ask: string }> = {
   },
   "lane-skeleton": {
     title: "Walking skeleton integrated",
-    ask: "The first unit is built and integrated. Continue the other lanes autonomously, or open a gate after every batch so you can look at each one. Abort stops the run here.",
+    ask: "The first unit is built and integrated. Continue the other lanes autonomously, or open a gate after every batch so you can look at each one. Request changes runs it again with your feedback, up to 3 times. Abort stops the run here.",
   },
   "lane-batch": {
     title: "Batch integrated",
-    ask: "This batch of lanes is integrated into the intent branch. Approve to start the next batch, or abort the run.",
+    ask: "This batch of lanes is integrated into the intent branch. Approve to start the next batch, request changes to run these lanes again with your feedback (up to 3 times), or abort the run.",
   },
   "lane-halt": {
     title: "A lane failed",

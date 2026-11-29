@@ -129,3 +129,16 @@ test("lane gates: batches wait for the batch to settle; skipping a failed lane s
   assert.deepEqual(lanesToSkip(tree, ["api"]), ["api", "ui", "web"]);
   assert.deepEqual(laneState([...tree, lane("x", "RUNNING", [], 3)]), { running: 1, failed: ["api"], pending: 3, integrated: 1, lastWave: 3 });
 });
+
+test("a lane revision (slice 37) runs only the lanes sent back, together, before anything new starts", async () => {
+  const { scheduleLanes } = await import("./lane.js");
+  const lane = (laneId: string, status: string, dependsOn: string[] = []) => ({ laneId, status, dependsOn }) as never;
+  // The skeleton sent back: nothing is integrated, other ready lanes wait, and dependents stay blocked.
+  const skeleton = scheduleLanes([lane("ui", "READY"), lane("api", "READY"), lane("web", "BLOCKED", ["api"])], 4, { batch: true, only: ["api"] });
+  assert.deepEqual(skeleton.start, ["api"]);
+  assert.deepEqual(skeleton.unblock, []);
+  // A batch sent back: its lanes run together even under gate every batch, and the next batch waits.
+  const batch = scheduleLanes([lane("api", "MERGED"), lane("ui", "READY"), lane("db", "READY"), lane("ops", "READY")], 4, { batch: true, only: ["ui", "db"] });
+  assert.deepEqual(batch.start, ["ui", "db"]);
+  assert.deepEqual(scheduleLanes([lane("api", "MERGED"), lane("ui", "RUNNING"), lane("db", "READY")], 4, { only: ["db"] }).start, []);
+});

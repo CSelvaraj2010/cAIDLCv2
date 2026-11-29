@@ -303,7 +303,7 @@ export function RedactButton(props: {
         }
         className="font-medium text-destructive"
       >
-        Redact
+        {pending ? "Redacting…" : "Yes, redact"}
       </button>
       <button
         type="button"

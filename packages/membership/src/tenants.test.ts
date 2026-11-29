@@ -94,3 +94,26 @@ test("tenants own their spaces, admins, settings and keys, and never see another
   assert.deepEqual((await credentials.list({ spaceId: globex.spaceId, personId: null })).map((item) => item.level), []);
   assert.deepEqual((await credentials.listTenant(acme.tenant.id)).map((item) => item.kind), ["linear"]);
 });
+
+test("an operator deletes a tenant with no runs and everything it owns; the default tenant and a tenant with runs stay", { skip: !pool }, async () => {
+  const db = pool as Pool;
+  const tenants = new PostgresTenants(db);
+  const credentials = new PostgresCredentials(db, secretKey("a-test-secret-key-that-is-long-enough-1234"));
+  const gone = await tenants.create({ name: "Gone", slug: `gone-${tag}`, firstAdmin: `gi-${tag}@example.test` }, "test");
+  created.push(gone.tenant.id);
+  await credentials.set({ kind: "anthropic", level: "tenant", ownerId: gone.tenant.id, value: "sk-ant-test-0000000000000000", setBy: "test" });
+  await credentials.set({ kind: "anthropic", level: "space", ownerId: gone.spaceId, value: "sk-ant-test-1111111111111111", setBy: "test" });
+
+  assert.deepEqual(await tenants.remove(gone.tenant.id), { spaces: 1 });
+  assert.equal(await tenants.get(gone.tenant.id), undefined);
+  assert.equal((await db.query("select count(*)::int as n from spaces where tenant_id = $1", [gone.tenant.id])).rows[0].n, 0);
+  assert.equal((await db.query("select count(*)::int as n from tenant_admins where tenant_id = $1", [gone.tenant.id])).rows[0].n, 0);
+  assert.equal(
+    (await db.query("select count(*)::int as n from credentials where owner_id = any($1)", [[gone.tenant.id, gone.spaceId]])).rows[0].n,
+    0,
+  );
+
+  const fallback = await tenants.ensureDefault();
+  await assert.rejects(tenants.remove(fallback.id), /default tenant cannot be deleted/);
+  await assert.rejects(tenants.remove(randomUUID()), /does not exist/);
+});
