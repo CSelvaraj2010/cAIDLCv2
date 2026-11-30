@@ -1,4 +1,4 @@
-import { agentPolicyProblem } from "@caidlc/core"
+import { agentPolicyProblem, builtinModels, type CliId } from "@caidlc/core"
 import { Button } from "@workspace/ui/components/button"
 import { saveAgentPolicyAction } from "@/app/(shell)/tenant/settings/actions"
 import { TenantCredentials } from "@/components/tenant/tenant-credentials"
@@ -49,6 +49,26 @@ export default async function TenantAgentsPage() {
               className="w-full max-w-lg rounded-md border bg-background p-2 font-mono text-xs"
             />
           </label>
+          <fieldset className="space-y-2">
+            <legend className="text-xs font-medium">Default models</legend>
+            <p className="text-xs text-muted-foreground">
+              The model each CLI runs in this tenant's spaces unless a space overrides it (Space settings &gt; Agent). Empty uses the
+              built-in default.
+            </p>
+            <div className="grid max-w-2xl gap-3 sm:grid-cols-3">
+              {clis.map((cli) => (
+                <label key={cli.id} className="space-y-1">
+                  <span className="text-xs">{cli.label}</span>
+                  <input
+                    name={`default:${cli.id}`}
+                    defaultValue={settings.agents.defaultModels?.[cli.id as CliId] ?? ""}
+                    placeholder={`Built-in (${builtinModels[cli.id as CliId]})`}
+                    className="h-9 w-full rounded-md border bg-background px-2 font-mono text-xs"
+                  />
+                </label>
+              ))}
+            </div>
+          </fieldset>
           <Button type="submit">Save</Button>
         </ActionForm>
       </section>

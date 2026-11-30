@@ -252,7 +252,8 @@ function intentHandler(
           workflow: pin,
           scopeId: input.scopeId,
           spaceId: space.id,
-          settings: space.settings,
+          // The CLI chosen for this intent in Compose (slice 39) replaces the space's recommended one on the snapshot.
+          settings: input.agent ? { ...space.settings, cli: input.agent.cli, model: input.agent.model } : space.settings,
         });
         const event = await session.emitEvent(input.sessionId, "plan", pin);
         await execution.appendEvent(runId, "workflow-pinned", {

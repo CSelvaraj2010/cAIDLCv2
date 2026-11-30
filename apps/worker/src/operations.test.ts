@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { test } from "node:test";
-import { defaultTenantSettings, defaultRuntimeSettings, ENGINE_VERSION, RESUMABLE_ENGINE_VERSION, type ExecutionHeader, type GateState, type SpaceWorkflow } from "@caidlc/core";
+import { defaultTenantSettings, defaultRuntimeSettings, ENGINE_VERSION, RESUMABLE_ENGINE_VERSION, type CliId, type ExecutionHeader, type GateState, type SpaceWorkflow } from "@caidlc/core";
 import type { WorkflowRun } from "pg-workflows";
 import {
   answerLearning,
@@ -638,4 +638,25 @@ test("delete intent (slice 38) refuses a run in progress, cancels a waiting one 
   assert.deepEqual(await deleteSpace(finished.deps, other), { intents: 1, runs: 2 });
   assert.match(await refusal(deleteSpace(running.deps, other), 409), /in progress/);
   assert.match(await refusal(deleteIntent(fakeDeps().deps, RUN), 503), /cannot delete/);
+});
+
+test("a CLI chosen in Compose (slice 39) runs with the space's model for it, else the tenant's default, else the built-in one", async () => {
+  const { deps, calls } = fakeDeps();
+  let platform = { ...defaultTenantSettings, agents: { clis: ["claude", "codex", "opencode"] as CliId[], models: [] as string[], defaultModels: { codex: "gpt-5.5-mini" } } };
+  deps.tenantSettings = { forSpace: async () => platform };
+  deps.space.get = async () => ({ settings: { cli: "claude" as const, model: "claude-opus-5-5", models: { opencode: "claude-sonnet-5-5" } } });
+  const agentOf = (index: number) => (calls.started[index] as { agent?: unknown }).agent;
+
+  await startIntent(deps, { text: "fix it" });
+  assert.equal(agentOf(0), undefined, "no choice: the space's recommended CLI, as before");
+  await startIntent(deps, { text: "fix it", cli: "opencode" });
+  assert.deepEqual(agentOf(1), { cli: "opencode", model: "claude-sonnet-5-5" }, "the space's override for the CLI");
+  await startIntent(deps, { text: "fix it", cli: "codex" });
+  assert.deepEqual(agentOf(2), { cli: "codex", model: "gpt-5.5-mini" }, "the tenant's default for the CLI");
+  await startIntent(deps, { text: "fix it", cli: "claude" });
+  assert.deepEqual(agentOf(3), { cli: "claude", model: "claude-opus-5-5" }, "no override and no tenant default: the built-in model");
+
+  await refusal(startIntent(deps, { text: "fix it", cli: "vim" }), 400);
+  platform = { ...platform, agents: { ...platform.agents, clis: ["claude"] } };
+  assert.match(await refusal(startIntent(deps, { text: "fix it", cli: "codex" }), 409), /does not offer the codex CLI.*another CLI for this intent/);
 });

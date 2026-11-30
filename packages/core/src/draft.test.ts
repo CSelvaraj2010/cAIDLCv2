@@ -15,10 +15,10 @@ test("depth defaults come from the pinned scopes", () => {
 });
 
 test("a draft starts only with text, a scope, and at least one stage on", () => {
-  assert.deepEqual(draftProblems({ text: "Fix slugify", scopeId: "bugfix", status: "DRAFT" }, 9, 2), []);
-  assert.deepEqual(draftProblems({ text: " ", scopeId: null, status: "DRAFT" }, 0, 0), ["Describe the intent.", "Pick a scope."]);
-  assert.deepEqual(draftProblems({ text: "x", scopeId: "bugfix", status: "DRAFT" }, 3, 3), ["Leave at least one stage on."]);
-  assert.match(draftProblems({ text: "x", scopeId: "bugfix", status: "STARTED" }, 3, 0)[0] ?? "", /already started/);
+  assert.deepEqual(draftProblems({ text: "Fix slugify", scopeId: "bugfix", status: "DRAFT", cli: "claude" }, 9, 2), []);
+  assert.deepEqual(draftProblems({ text: " ", scopeId: null, status: "DRAFT", cli: null }, 0, 0), ["Describe the intent.", "Pick a scope.", "Choose an agent CLI."]);
+  assert.deepEqual(draftProblems({ text: "x", scopeId: "bugfix", status: "DRAFT", cli: "codex" }, 3, 3), ["Leave at least one stage on."]);
+  assert.match(draftProblems({ text: "x", scopeId: "bugfix", status: "STARTED", cli: "claude" }, 3, 0)[0] ?? "", /already started/);
 });
 
 test("attachment names stay inside the attachments folder", () => {

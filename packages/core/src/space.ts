@@ -56,8 +56,12 @@ export function parseBoardAutomation(value: unknown): BoardAutomation {
 
 /** The runtime choices a space holds for runs that open after a change. */
 export const runtimeSettingsSchema = z.object({
+  /** The space's recommended CLI (slice 39): Compose marks it, Auto-start and CLI starts use it. */
   cli: cliIdSchema,
+  /** The model for the recommended CLI. On a run's snapshot: the model the run uses. */
   model: z.string().min(1),
+  /** Model override per CLI for this space (slice 39, as the sample); a CLI without one uses the tenant default. */
+  models: z.partialRecord(cliIdSchema, z.string().min(1).max(128)).optional(),
   parkReleaseSeconds: z.number().int().min(0).max(2_147_483_647),
   parallelism: z.number().int().min(1).max(32),
   prStrategy: prStrategySchema,
@@ -211,4 +215,23 @@ export function environmentLines(environments: readonly DeploymentEnvironment[])
         `  - ${item.name}${item.url ? ` (${item.url})` : ""}${item.protected ? ": protected, a person approves before anything deploys here" : ""}${item.notes ? `. ${item.notes}` : ""}`,
     ),
   ];
+}
+
+/** The model each CLI runs when neither the space nor its tenant names one (slice 39). */
+export const builtinModels: Record<CliId, string> = {
+  claude: "claude-opus-5-5",
+  // OpenCode is given the Anthropic provider and prefixes the id itself (stage-cli).
+  opencode: "claude-opus-5-5",
+  codex: "gpt-5.5",
+  kiro: "auto",
+};
+
+/**
+ * The model a run on this CLI uses in this space (slice 39): the space's override for the CLI, then the tenant's
+ * default for the CLI, then the built-in one. A space from before slice 39 has one legacy model, for its CLI.
+ */
+export function modelFor(settings: Pick<RuntimeSettings, "cli" | "model" | "models">, cli: CliId, tenantDefaults: Partial<Record<CliId, string>> = {}): string {
+  // A space saved since slice 39 keeps its overrides in models; one from before still has only its legacy model.
+  if (settings.models) return settings.models[cli] ?? tenantDefaults[cli] ?? builtinModels[cli];
+  return (cli === settings.cli ? settings.model : undefined) ?? tenantDefaults[cli] ?? builtinModels[cli];
 }

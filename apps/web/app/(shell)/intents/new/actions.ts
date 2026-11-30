@@ -108,6 +108,8 @@ export async function startDraftAction(draftId: string): Promise<DraftActionStat
       attachments: draft.attachments,
       draftId: draft.id,
       startedBy: personId,
+      // The CLI chosen in Compose (slice 39); the worker resolves its model for this space.
+      ...(draft.cli ? { cli: draft.cli } : {}),
       ...(draft.tracker ? { tracker: draft.tracker } : {}),
       // The run walks the version whose stages this draft was composed against.
       ...(workflow ? { workflow: workflow.pin } : {}),

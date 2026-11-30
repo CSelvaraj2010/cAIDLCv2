@@ -35,13 +35,14 @@ type Row = {
   created_by: string | null;
   updated_at: Date;
   tracker: unknown;
+  cli: string | null;
 };
 
 /** A draft nobody typed in, scoped, attached to, or seeded from a tracker. */
 const UNTOUCHED =
-  "btrim(text) = '' and scope_id is null and attachments = '[]'::jsonb and skip_stages = '[]'::jsonb and tracker is null and depth is null and test_strategy is null";
+  "btrim(text) = '' and scope_id is null and attachments = '[]'::jsonb and skip_stages = '[]'::jsonb and tracker is null and depth is null and test_strategy is null and cli is null";
 
-const columns = "id, space_id, text, scope_id, depth, test_strategy, skip_stages, attachments, status, run_id, created_by, updated_at, tracker";
+const columns = "id, space_id, text, scope_id, depth, test_strategy, skip_stages, attachments, status, run_id, created_by, updated_at, tracker, cli";
 
 /** Draft intents (ADR 0002): what members compose before a run starts. */
 export class PostgresDrafts implements DraftStore {
@@ -51,6 +52,8 @@ export class PostgresDrafts implements DraftStore {
     await this.pool.query(draftSql);
     // Slice 27: the tracker issue a draft was accepted from.
     await this.pool.query("alter table intent_drafts add column if not exists tracker jsonb");
+    // Slice 39: the agent CLI chosen in Compose.
+    await this.pool.query("alter table intent_drafts add column if not exists cli text");
   }
 
   async create(
@@ -96,9 +99,9 @@ export class PostgresDrafts implements DraftStore {
     const next = draftSchema.parse({ ...current, ...parsed });
     await this.pool.query(
       `update intent_drafts set text = $2, scope_id = $3, depth = $4, test_strategy = $5, skip_stages = $6::jsonb,
-         attachments = $7::jsonb, updated_at = now()
+         attachments = $7::jsonb, cli = $8, updated_at = now()
        where id = $1 and status = 'DRAFT'`,
-      [id, next.text, next.scopeId, next.depth, next.testStrategy, JSON.stringify(next.skipStages), JSON.stringify(next.attachments)],
+      [id, next.text, next.scopeId, next.depth, next.testStrategy, JSON.stringify(next.skipStages), JSON.stringify(next.attachments), next.cli],
     );
     const saved = await this.get(id);
     if (!saved) throw new Error(`Draft ${id} does not exist`);
@@ -143,6 +146,7 @@ function toDraft(row: Row): Draft {
     runId: row.run_id,
     createdBy: row.created_by,
     updatedAt: row.updated_at.toISOString(),
+    cli: row.cli,
     tracker: row.tracker ?? null,
   });
 }

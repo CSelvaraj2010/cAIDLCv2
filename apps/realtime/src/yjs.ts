@@ -22,6 +22,8 @@ export type DraftFields = {
   depth: string | null;
   testStrategy: string | null;
   skipStages: string[];
+  /** The agent CLI chosen in Compose (slice 39). */
+  cli?: string | null;
 };
 
 export type DocStore = {
@@ -49,6 +51,7 @@ export function fieldsOf(doc: Y.Doc): DraftFields {
     depth: str("depth"),
     testStrategy: str("testStrategy"),
     skipStages: Array.isArray(skip) ? skip.filter((item): item is string => typeof item === "string") : [],
+    cli: str("cli"),
   };
 }
 
@@ -60,6 +63,7 @@ function seedDoc(doc: Y.Doc, fields: DraftFields): void {
     map.set("depth", fields.depth ?? "");
     map.set("testStrategy", fields.testStrategy ?? "");
     map.set("skipStages", fields.skipStages);
+    map.set("cli", fields.cli ?? "");
     map.set("attachmentsVersion", 0);
   }, "seed");
 }

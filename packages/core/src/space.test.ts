@@ -139,3 +139,16 @@ test("Work board automation is off by default and survives snapshots that predat
   assert.deepEqual(parseBoardAutomation(on), on);
   assert.deepEqual(runtimeSettingsSchema.parse({ ...defaultRuntimeSettings, automation: on }).automation, on);
 });
+
+test("modelFor (slice 39): the space's override, then the tenant default, then the built-in model; a space from before keeps its one model", async () => {
+  const { modelFor, builtinModels } = await import("./space.js");
+  const migrated = { cli: "claude" as const, model: "claude-haiku-5-5", models: { claude: "claude-haiku-5-5" } };
+  assert.equal(modelFor(migrated, "claude"), "claude-haiku-5-5");
+  assert.equal(modelFor(migrated, "codex", { codex: "gpt-5.5-mini" }), "gpt-5.5-mini");
+  assert.equal(modelFor(migrated, "opencode"), builtinModels.opencode);
+  // Cleared overrides follow the tenant even for the recommended CLI.
+  assert.equal(modelFor({ cli: "claude", model: "claude-haiku-5-5", models: {} }, "claude", { claude: "claude-sonnet-5-5" }), "claude-sonnet-5-5");
+  // Not migrated yet: the legacy model is the recommended CLI's.
+  assert.equal(modelFor({ cli: "claude", model: "claude-haiku-5-5" }, "claude", { claude: "claude-sonnet-5-5" }), "claude-haiku-5-5");
+  assert.equal(modelFor({ cli: "claude", model: "claude-haiku-5-5" }, "codex"), builtinModels.codex);
+});

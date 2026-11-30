@@ -1,3 +1,4 @@
+import { cliIdSchema } from "@caidlc/core";
 import { PostgresDrafts } from "@caidlc/space";
 import type { DocStore } from "./yjs.js";
 import { Client, type Pool } from "pg";
@@ -132,7 +133,7 @@ export async function postgresDocStore(pool: Pool): Promise<DocStore> {
     async seed(draftId) {
       const draft = await drafts.get(draftId).catch(() => undefined);
       if (!draft || draft.status !== "DRAFT") return undefined;
-      return { text: draft.text, scopeId: draft.scopeId, depth: draft.depth, testStrategy: draft.testStrategy, skipStages: draft.skipStages };
+      return { text: draft.text, scopeId: draft.scopeId, depth: draft.depth, testStrategy: draft.testStrategy, skipStages: draft.skipStages, cli: draft.cli };
     },
     async writeBack(draftId, fields) {
       const level = (value: string | null) =>
@@ -143,6 +144,8 @@ export async function postgresDocStore(pool: Pool): Promise<DocStore> {
         depth: level(fields.depth),
         testStrategy: level(fields.testStrategy),
         skipStages: fields.skipStages,
+        // Only a CLI this platform knows; anything else leaves the choice open (slice 39).
+        cli: cliIdSchema.safeParse(fields.cli).success ? cliIdSchema.parse(fields.cli) : null,
       });
     },
   };

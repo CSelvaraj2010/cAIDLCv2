@@ -77,9 +77,18 @@ export async function saveAgentPolicyAction(tenantId: string, _previous: TenantS
       .filter(Boolean)
     const bad = models.find((model) => !modelIdPattern.test(model))
     if (bad) return { error: `${bad} is not a model id.` }
+    // Default model per CLI (slice 39): it must be an offered model when the tenant limits models.
+    const defaultModels: Partial<Record<CliId, string>> = {}
+    for (const cli of cliIds) {
+      const value = String(form.get(`default:${cli}`) ?? "").trim()
+      if (!value) continue
+      if (!modelIdPattern.test(value)) return { error: `${value} is not a model id.` }
+      if (models.length > 0 && !models.includes(value)) return { error: `The default for ${cli}, ${value}, is not in the offered models.` }
+      defaultModels[cli] = value
+    }
     const store = await tenantSettingsStore()
     const current = await store.get(tenantId)
-    await store.save(tenantId, { ...current, agents: agentPolicySchema.parse({ clis, models: [...new Set(models)] }) }, person.id)
+    await store.save(tenantId, { ...current, agents: agentPolicySchema.parse({ clis, models: [...new Set(models)], defaultModels }) }, person.id)
     return done("/tenant/settings/agents")
   } catch (error) {
     return failed(error, "The agent policy was not saved.")

@@ -11,6 +11,10 @@ import {
   boardToggles,
   SYSTEM_WORKFLOW_ID,
   agentPolicyProblem,
+  cliIdSchema,
+  cliIds,
+  modelFor,
+  type CliId,
   toolchainsOf,
   workflowLabel,
   type BoardToggleId,
@@ -112,10 +116,23 @@ export async function saveAgentAction(
     const store = await spaceStore()
     const current = await store.get(spaceId)
     if (!current) return { error: "This space does not exist." }
+    // Model override per CLI (slice 39): an empty field follows the tenant default.
+    const policy = (await (await tenantSettingsStore()).forSpace(spaceId)).agents
+    const models: Partial<Record<CliId, string>> = {}
+    for (const cli of cliIds) {
+      const value = String(form.get(`model:${cli}`) ?? "").trim()
+      if (!value) continue
+      const problem = agentPolicyProblem(policy, { cli, model: value })
+      if (problem) return { error: problem }
+      models[cli] = value
+    }
+    const cli = cliIdSchema.parse(String(form.get("cli") ?? current.settings.cli))
     const settings = runtimeSettingsSchema.parse({
       ...current.settings,
-      cli: String(form.get("cli") ?? current.settings.cli),
-      model: String(form.get("model") ?? current.settings.model).trim(),
+      cli,
+      models,
+      // The recommended CLI's model, kept on the space for runs that do not choose a CLI.
+      model: modelFor({ cli, model: current.settings.model, models }, cli, policy.defaultModels),
       parkReleaseSeconds: Number(
         form.get("parkReleaseSeconds") ?? current.settings.parkReleaseSeconds
       ),
@@ -125,7 +142,7 @@ export async function saveAgentAction(
       prStrategy: String(form.get("prStrategy") ?? current.settings.prStrategy),
     })
     // The space's tenant decides which CLIs and models it may choose (slice 31, ADR 0010).
-    const problem = agentPolicyProblem((await (await tenantSettingsStore()).forSpace(spaceId)).agents, settings)
+    const problem = agentPolicyProblem(policy, settings)
     if (problem) return { error: problem }
     await store.saveSettings(spaceId, settings)
     return saved("/settings/agent")

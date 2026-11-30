@@ -189,7 +189,7 @@ export {
   stageHarness,
   cliIdSchema,
   cliIds,
-  defaultRuntimeSettings,
+  builtinModels, defaultRuntimeSettings, modelFor,
   modelIdPattern,
   prStrategies,
   prStrategySchema,

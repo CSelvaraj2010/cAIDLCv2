@@ -34,6 +34,8 @@ export const agentPolicySchema = z
   .object({
     clis: z.array(cliIdSchema).min(1, "Offer at least one CLI"),
     models: z.array(z.string().regex(modelIdPattern)).max(50).default([]),
+    /** The model each CLI runs by default in this tenant's spaces (slice 39); a space may override it per CLI. */
+    defaultModels: z.partialRecord(cliIdSchema, z.string().regex(modelIdPattern)).optional(),
   })
   .superRefine((policy, context) => {
     if (new Set(policy.clis).size !== policy.clis.length) context.addIssue({ code: "custom", path: ["clis"], message: "A CLI appears twice" });
@@ -63,7 +65,7 @@ export type TenantSettings = z.infer<typeof tenantSettingsSchema>;
 
 /** Kiro stays out (docs/features.md), so the CLIs a fresh platform offers are the three a stage can run. */
 export const defaultTenantSettings: TenantSettings = {
-  agents: { clis: cliIds.filter((cli) => cli !== "kiro"), models: [] },
+  agents: { clis: cliIds.filter((cli) => cli !== "kiro"), models: [], defaultModels: {} },
   toolchains: [],
   defaultToolchain: STANDARD_TOOLCHAIN_ID,
 };
