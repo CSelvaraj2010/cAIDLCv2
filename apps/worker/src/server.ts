@@ -1,5 +1,6 @@
 import { bindTrackerTeams, trackerIssueIntent, trackerIssues, trackerTeams, type TrackerDeps } from "./trackers.js";
 import { checkDelivery, resyncTracker, type WatchDeps } from "./delivery-watch.js";
+import { deleteIntent, deleteSpace, type DeletionDeps } from "./deletion.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
@@ -34,6 +35,8 @@ const RUN_ID = /^[A-Za-z0-9_-]{1,128}$/;
  * POST /intents/:runId/cancel                               -> 200
  * PUT  /repository                  { url, baseBranch?, name? } -> 200 binding
  * POST /repository/verify           { spaceId } -> 200 { binding, verifiedAt }: checks the current binding again (slice 35)
+ * DELETE /intents/:runId                                   -> 200 { intentId, runs }: the intent and all its runs (slice 38)
+ * DELETE /spaces/:spaceId                                  -> 200 { intents, runs }: the space and everything in it (slice 38)
  */
 export function createControlServer(options: { deps: OperationDeps; token: string }): Server {
   if (options.token.length < 32) {
@@ -68,6 +71,18 @@ async function handle(
   }
   const parts = url.pathname.split("/").filter((part) => part.length > 0);
   try {
+    if (parts.length === 2 && parts[0] === "intents" && method === "DELETE") {
+      const runId = parts[1] ?? "";
+      if (!RUN_ID.test(runId)) throw new OperationError(400, "Not a run id");
+      send(response, 200, await deleteIntent(deps as DeletionDeps, runId));
+      return;
+    }
+    if (parts.length === 2 && parts[0] === "spaces" && method === "DELETE") {
+      const spaceId = parts[1] ?? "";
+      if (!/^[0-9a-f-]{36}$/i.test(spaceId)) throw new OperationError(400, "Not a space id");
+      send(response, 200, await deleteSpace(deps as DeletionDeps, spaceId));
+      return;
+    }
     if (parts.length === 2 && parts[0] === "repository" && parts[1] === "verify" && method === "POST") {
       const body = await readJson(request);
       if (typeof body.spaceId !== "string" || !body.spaceId) throw new OperationError(400, "verify needs the spaceId");

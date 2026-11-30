@@ -547,3 +547,12 @@ export async function untilRecorded(runId: string): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 250))
   }
 }
+
+/** How many runs the run's intent has (a restart chain shares one intent): Delete intent removes them all (slice 38). */
+export async function intentRunCount(runId: string): Promise<number> {
+  const result = await pool().query<{ n: number }>(
+    "select count(*)::int as n from executions where intent_id = (select intent_id from executions where id = $1)",
+    [runId],
+  )
+  return result.rows[0]?.n ?? 1
+}

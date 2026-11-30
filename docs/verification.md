@@ -40,7 +40,7 @@ pnpm --filter @caidlc/sandbox-docker test
 pnpm --filter web build
 ```
 
-Expected: all pass. At slice 37: core 182, worker 51, catalog 2, membership 5, mcp 17, plan 4, graph 8, sandbox-docker 4.
+Expected: all pass. At slice 38: core 183, worker 52, catalog 2, membership 5, mcp 17, plan 4, graph 8, sandbox-docker 4.
 
 ### 2. Scenario checks
 
@@ -200,7 +200,7 @@ Marks: **Aligned** (same behavior and labels), **Partial** (present, narrower or
 | Rebind and verify | Rebind and verify, Verify, Last verified | Aligned |
 | Trackers: GitHub Issues, GitLab Issues, several Jira projects | One binding: Linear or one Jira project | Partial (Linear is an extension) |
 | Settings snapshot on each intent | Same (visible on Audit) | Aligned |
-| Delete an intent (not running); deep delete a space | Not built | Gap |
+| Delete an intent (not running); deep delete a space | Slice 38: Owners and Admins delete an intent from the run header (every run of it, its artifacts, graph, discussions, notifications and engine runs; a waiting run is cancelled first, a run in progress refused); an Owner deletes a space from General after typing its name (its intents, drafts, members, bindings, keys, memory and knowledge). Branches already pushed stay; the default space stays | Aligned |
 
 ### Creating Intents (`creating-intents/`)
 
@@ -353,7 +353,7 @@ Ordered by how often a person meets them:
 
 1. Agent CLI chosen per intent in Compose, with a space Recommended CLI and model override per CLI.
 2. Owner and Member roles with several Owners (fold Admin into Owner), and business roles.
-3. Delete an intent and a space.
+3. ~~Delete an intent and a space.~~ Done in slice 38.
 4. Several repositories per space, base branch per repository at intent creation, sparse checkout.
 5. Import from tracker inside New Intent, with Retry import; several tracker bindings.
 6. Attachments at the sample's limits and formats.

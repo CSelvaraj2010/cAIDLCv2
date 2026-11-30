@@ -589,3 +589,53 @@ test("Verify checks the current binding again without changing it, and records w
   assert.match(await refusal(verifyRepository(deps, SPACE), 400), /token was refused/);
   assert.equal(marked, 1, "only a passing check is recorded");
 });
+
+test("delete intent (slice 38) refuses a run in progress, cancels a waiting one first, then purges the whole intent", async () => {
+  const { deleteIntent, deleteSpace } = await import("./deletion.js");
+  const purged: string[] = [];
+  const withDeletion = (status: ExecutionHeader["status"]) => {
+    const fake = fakeDeps({ execution: status, run: status === "WAITING" ? "paused" : "completed" });
+    const runs = [
+      { id: RUN, status },
+      { id: "run-earlier", status: "CANCELLED" as const },
+    ];
+    return {
+      ...fake,
+      deps: {
+        ...fake.deps,
+        deletion: {
+          runsOfIntent: async () => runs,
+          runsOfSpace: async () => runs,
+          purgeIntent: async (intentId: string) => {
+            purged.push(intentId);
+            return { runs: runs.length };
+          },
+          purgeSpace: async (spaceId: string) => {
+            purged.push(spaceId);
+            return { intents: 1, runs: runs.length };
+          },
+        },
+      },
+    };
+  };
+
+  const running = withDeletion("RUNNING");
+  assert.match(await refusal(deleteIntent(running.deps, RUN), 409), /in progress/);
+  assert.deepEqual(purged, []);
+
+  const waiting = withDeletion("WAITING");
+  assert.deepEqual(await deleteIntent(waiting.deps, RUN), { intentId: SESSION, runs: 2 });
+  assert.deepEqual(waiting.calls.cancelled, [RUN], "the waiting run is cancelled before its rows go");
+  assert.deepEqual(purged, [SESSION]);
+
+  const finished = withDeletion("SUCCEEDED");
+  await deleteIntent(finished.deps, RUN);
+  assert.deepEqual(finished.calls.cancelled, []);
+
+  // The fakes' default space is SPACE: it stays. Another space is purged.
+  assert.match(await refusal(deleteSpace(finished.deps, SPACE), 409), /default space/);
+  const other = "0d8f5a2e-3b1c-4d7e-9f6a-1c2b3d4e5f60";
+  assert.deepEqual(await deleteSpace(finished.deps, other), { intents: 1, runs: 2 });
+  assert.match(await refusal(deleteSpace(running.deps, other), 409), /in progress/);
+  assert.match(await refusal(deleteIntent(fakeDeps().deps, RUN), 503), /cannot delete/);
+});

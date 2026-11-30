@@ -1,6 +1,7 @@
 "use server"
 
 import { revalidatePath } from "next/cache"
+import { redirect } from "next/navigation"
 import {
   credentialInfo,
   credentialKindSchema,
@@ -20,7 +21,7 @@ import { STANDARD_IMAGE, tenantSettingsStore } from "@/lib/tenant"
 import { AccessDenied, authorize } from "@/lib/auth"
 import { composeCatalog } from "@/lib/drafts"
 import { credentialStore, spaceStore } from "@/lib/settings"
-import { bindRepository, bindTracker, verifyRepository, WorkerUnavailable } from "@/lib/worker"
+import { bindRepository, bindTracker, deleteSpace, verifyRepository, WorkerUnavailable } from "@/lib/worker"
 
 export type SettingsState = { error?: string; saved?: string }
 
@@ -392,4 +393,28 @@ export async function bindTrackerAction(
   } catch (error) {
     return failed(error, "The teams were not saved.")
   }
+}
+
+/**
+ * Delete space (slice 38, as the sample): an Owner deletes the space and everything in it, after typing its name.
+ * The worker refuses the default space and a space with a run in progress, and cancels waiting runs first.
+ */
+export async function deleteSpaceAction(spaceId: string, _previous: SettingsState, form: FormData): Promise<SettingsState> {
+  let deleted = false
+  try {
+    await authorize(spaceId, "delete-space")
+    const space = await (await spaceStore()).get(spaceId)
+    if (!space) return { error: "This space does not exist." }
+    if (String(form.get("confirm") ?? "").trim() !== space.name) return { error: `Type ${space.name} to confirm.` }
+    await deleteSpace(spaceId)
+    deleted = true
+  } catch (error) {
+    if (error instanceof AccessDenied) return { error: "Only an Owner of this space can delete it." }
+    return failed(error, "The space was not deleted.")
+  }
+  if (deleted) {
+    revalidatePath("/", "layout")
+    redirect("/")
+  }
+  return {}
 }

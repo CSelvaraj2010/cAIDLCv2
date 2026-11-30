@@ -16,13 +16,17 @@ export const spaceActions = [
   "invite",
   "edit-settings",
   "redact",
+  // Slice 38, as the sample: a space's Owners and Admins delete an intent that is not running; only an Owner
+  // deletes the space itself, with everything in it.
+  "delete-intent",
+  "delete-space",
 ] as const;
 
 export type SpaceAction = (typeof spaceActions)[number];
 
 const allowed: Record<Role, readonly SpaceAction[]> = {
   Owner: spaceActions,
-  Admin: spaceActions,
+  Admin: spaceActions.filter((action) => action !== "delete-space"),
   // Members edit and post but do not redact, invite, or change settings.
   Member: ["read", "post", "answer", "start-intent"],
 };

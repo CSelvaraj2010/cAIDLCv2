@@ -6,7 +6,7 @@ import { AccessDenied, authorize } from "@/lib/auth"
 import { sessionHeader, untilRecorded } from "@/lib/session"
 import { isHarness, parseQuestionsFile } from "@caidlc/core"
 import { signedExportPath } from "@/lib/export"
-import { answerGate, answerQuestions, cancelRun, openGate, repairRun, restartRun, WorkerUnavailable, type GateAnswer, type QuestionsAnswer } from "@/lib/worker"
+import { answerGate, answerQuestions, cancelRun, deleteIntent, openGate, repairRun, restartRun, WorkerUnavailable, type GateAnswer, type QuestionsAnswer } from "@/lib/worker"
 
 export type GateFormState = { error?: string; answered?: string }
 
@@ -138,6 +138,32 @@ export async function cancelRunAction(runId: string, _previous: GateFormState, _
   revalidatePath(`/intents/${runId}`)
   revalidatePath("/")
   return { answered: "cancelled" }
+}
+
+/**
+ * Delete intent (slice 38, as the sample): a space's Owner or Admin deletes the intent this run belongs to, with
+ * all its runs, artifacts, graph, discussions and notifications. A waiting run is cancelled first; a run in
+ * progress is refused. Branches already pushed stay in the repository.
+ */
+export async function deleteIntentAction(runId: string, _previous: GateFormState, _form: FormData): Promise<GateFormState> {
+  const header = await sessionHeader(runId)
+  if (!header) return { error: "This run no longer exists." }
+  try {
+    await authorize(header.spaceId, "delete-intent")
+  } catch (error) {
+    if (error instanceof AccessDenied) return { error: "Only a space's Owners and Admins can delete intents." }
+    throw error
+  }
+  try {
+    await deleteIntent(runId)
+  } catch (error) {
+    if (error instanceof WorkerUnavailable) return { error: error.message }
+    return { error: error instanceof Error ? error.message : "The intent was not deleted." }
+  }
+  revalidatePath("/work")
+  revalidatePath("/review")
+  revalidatePath("/")
+  redirect("/work")
 }
 
 /**

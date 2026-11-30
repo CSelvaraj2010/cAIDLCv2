@@ -1,7 +1,7 @@
 import { syncTracker } from "./trackers.js";
 import Anthropic from "@anthropic-ai/sdk";
 import { azureDevOpsGitAuth, azureDevOpsProvider, githubGitAuth, githubProvider, jiraTracker, linearTracker, platformCredential, type TrackerKind, type DeliveryRecord, type IntentTracker, type Tracker, secretKey, type GitAuth, type PullRequestProvider, type RepositoryBinding } from "@caidlc/core";
-import { PostgresCredentials, PostgresNotifications } from "@caidlc/space";
+import { PostgresCredentials, PostgresNotifications, purgeIntents, purgeSpace } from "@caidlc/space";
 import { ComposeError, suggestCompose, type ScopeChoice } from "./compose-ai.js";
 import { randomBytes } from "node:crypto";
 import { cliEgress, sandboxPolicySchema, type ExecutionHeader, type NotificationInput } from "@caidlc/core";
@@ -18,7 +18,7 @@ import { compileBaseline, loadPlan, vendoredPlanRoot } from "@caidlc/plan";
 import { DockerSandbox, stageImage } from "@caidlc/sandbox-docker";
 import { PostgresSession } from "@caidlc/session";
 import { createIntentWorkflow, createLaneWorkflow, INTENT_WORKFLOW_ID, LANE_WORKFLOW_ID, type StageStep } from "@caidlc/workflow";
-import { Pool } from "pg";
+import { Pool, type PoolClient } from "pg";
 import { PgBoss } from "pg-boss";
 import { WorkflowEngine } from "pg-workflows";
 
@@ -269,6 +269,15 @@ export async function compose(databaseUrl: string) {
       tenantSettings,
       workflowId: INTENT_WORKFLOW_ID,
       notify: (notice: NotificationInput) => notifications.notify(notice),
+      // Delete intent and delete space (slice 38): each purge is one transaction.
+      deletion: {
+        runsOfIntent: async (intentId: string) =>
+          (await pool.query<{ id: string; status: ExecutionHeader["status"] }>("select id, status from executions where intent_id::text = $1", [intentId])).rows,
+        runsOfSpace: async (spaceId: string) =>
+          (await pool.query<{ id: string; status: ExecutionHeader["status"] }>("select id, status from executions where space_id = $1", [spaceId])).rows,
+        purgeIntent: (intentId: string) => inTransaction(pool, (client) => purgeIntents(client, [intentId])),
+        purgeSpace: (spaceId: string) => inTransaction(pool, (client) => purgeSpace(client, spaceId)),
+      },
       // Runs the engine may have failed without a step of theirs running (verification S3): see run-watch.ts.
       failureCandidates: async (limit: number) =>
         (
@@ -302,3 +311,18 @@ export async function compose(databaseUrl: string) {
 }
 
 export type Worker = Awaited<ReturnType<typeof compose>>;
+
+async function inTransaction<T>(pool: Pool, work: (client: PoolClient) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query("begin");
+    const result = await work(client);
+    await client.query("commit");
+    return result;
+  } catch (error) {
+    await client.query("rollback").catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+}
