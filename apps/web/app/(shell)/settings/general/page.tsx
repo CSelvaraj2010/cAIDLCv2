@@ -1,6 +1,6 @@
-import { workflowLabel } from "@caidlc/core"
+import { roleAllows, workflowLabel } from "@caidlc/core"
 import { Button } from "@workspace/ui/components/button"
-import { saveDefaultScopeAction, saveGeneralAction, saveRunSettingsAction, saveWorkflowChoiceAction } from "@/app/(shell)/settings/actions"
+import { deleteSpaceAction, saveDefaultScopeAction, saveGeneralAction, saveRunSettingsAction, saveWorkflowChoiceAction } from "@/app/(shell)/settings/actions"
 import { WorkflowChoice } from "@/components/settings/workflow-choice"
 import { catalog } from "@/lib/catalog"
 import { BoardToggles } from "@/components/work/board-toggles"
@@ -30,6 +30,8 @@ export default async function GeneralSettingsPage() {
     label: `${workflowLabel(version)}${version.latest ? " (latest)" : ""}${"note" in version && version.note ? `: ${version.note}` : ""}`,
   }))
   const choice = await store.workflow(context.space.id)
+  // The default space stays: the worker's own commands use it (slice 38).
+  const isDefault = (await store.ensureDefault()).id === context.space.id
   return (
     <SettingsFrame
       tab="general"
@@ -198,6 +200,32 @@ export default async function GeneralSettingsPage() {
             autoApprovePlans={automation.autoApprovePlans}
             layout="stacked"
           />
+        </section>
+      ) : null}
+      {roleAllows(context.role, "delete-space") && !isDefault ? (
+        <section aria-labelledby="delete-space-heading" className="mt-8 space-y-3 rounded-md border border-destructive/40 p-4">
+          <div className="space-y-1">
+            <h2 id="delete-space-heading" className="text-sm font-semibold text-destructive">
+              Delete space
+            </h2>
+            <p className="text-xs text-muted-foreground">
+              Deletes {context.space.name} and everything in it: every intent and run with its artifacts, graph and discussions, its
+              drafts, members, repository and tracker bindings, keys, memory and knowledge. Branches already pushed stay in the
+              repository. A space with a run in progress cannot be deleted; waiting runs are cancelled. This cannot be undone.
+            </p>
+          </div>
+          <ActionForm action={deleteSpaceAction.bind(null, context.space.id)} className="flex flex-wrap items-center gap-2">
+            <input
+              name="confirm"
+              required
+              placeholder={`type ${context.space.name}`}
+              aria-label={`Type ${context.space.name} to delete this space`}
+              className="h-9 w-56 rounded-md border bg-background px-2 text-sm"
+            />
+            <Button type="submit" variant="destructive" size="sm">
+              Delete space
+            </Button>
+          </ActionForm>
         </section>
       ) : null}
     </SettingsFrame>

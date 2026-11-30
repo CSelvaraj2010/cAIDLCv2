@@ -9,6 +9,7 @@ import {
   answeredQuestionsOf,
   artifactsOf,
   restartLinks,
+  intentRunCount,
   changesOf,
   sessionHeader,
   phaseChecksOf,
@@ -26,6 +27,7 @@ import { PhaseCheckCard } from "@/components/session/phase-check-card"
 import { Prose } from "@/components/session/prose"
 import { QuestionCard } from "@/components/session/question-card"
 import { CancelRun } from "@/components/session/cancel-run"
+import { DeleteIntent } from "@/components/session/delete-intent"
 import { RestartForm } from "@/components/session/restart-form"
 import { ExportMenu } from "@/components/session/export-menu"
 import { DiscussionPanel } from "@/components/session/discussion-panel"
@@ -245,6 +247,7 @@ export default async function SessionPage({
   const ran = stages.filter((stage) => stage.status !== "SKIPPED")
   const followed = followedStage(ran, selectedStage)
   const links = await restartLinks(runId)
+  const intentRuns = await intentRunCount(runId)
   const answeredHere = followed ? await answeredQuestionsOf(runId, followed.stageInstanceId) : []
   // Restart from a stage (ADR 0008): the run must have reached it, not be mid-stage, and not be restarted already.
   const canRestart =
@@ -367,6 +370,7 @@ export default async function SessionPage({
               <CancelRun runId={runId} />
             ) : null}
             <ExportMenu runId={runId} running={header.rawStatus === "RUNNING"} />
+            {header.rawStatus !== "RUNNING" && roleAllows(role, "delete-intent") ? <DeleteIntent runId={runId} runs={intentRuns} /> : null}
             <Live runId={runId} realtimeUrl={realtimeUrl} />
           </span>
         </div>

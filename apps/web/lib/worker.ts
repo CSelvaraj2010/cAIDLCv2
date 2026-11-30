@@ -50,7 +50,7 @@ function settings(): { url: string; token: string } {
   return { url: url.replace(/\/+$/, ""), token }
 }
 
-async function call<T>(method: "GET" | "POST" | "PUT", route: string, body?: unknown, timeoutMs = 10_000): Promise<T> {
+async function call<T>(method: "GET" | "POST" | "PUT" | "DELETE", route: string, body?: unknown, timeoutMs = 10_000): Promise<T> {
   const { url, token } = settings()
   let response: Response
   try {
@@ -206,6 +206,16 @@ export async function suggestCompose(request: {
 }
 
 /** Binds a space to a repository; the worker checks the base branch exists on the remote. */
+/** Deletes the intent a run belongs to, with every run of it (slice 38). A run in progress is refused. */
+export async function deleteIntent(runId: string): Promise<{ intentId: string; runs: number }> {
+  return call("DELETE", `intents/${encodeURIComponent(runId)}`, undefined, 60_000)
+}
+
+/** Deletes a space and everything in it (slice 38). The default space, and a space with a run in progress, are refused. */
+export async function deleteSpace(spaceId: string): Promise<{ intents: number; runs: number }> {
+  return call("DELETE", `spaces/${encodeURIComponent(spaceId)}`, undefined, 120_000)
+}
+
 /** Verify (slice 35): checks the space's current binding again without changing it. */
 export async function verifyRepository(spaceId: string): Promise<{ verifiedAt: string | null }> {
   return call("POST", "repository/verify", { spaceId }, 30_000)
