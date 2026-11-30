@@ -40,7 +40,7 @@ pnpm --filter @caidlc/sandbox-docker test
 pnpm --filter web build
 ```
 
-Expected: all pass. At slice 38: core 183, worker 52, catalog 2, membership 5, mcp 17, plan 4, graph 8, sandbox-docker 4.
+Expected: all pass. At slice 39: core 183, worker 53, realtime 12, catalog 2, membership 5, mcp 17, plan 4, graph 8, sandbox-docker 4.
 
 ### 2. Scenario checks
 
@@ -193,8 +193,8 @@ Marks: **Aligned** (same behavior and labels), **Partial** (present, narrower or
 | Max parallel units, 0 = unbounded | 1 to 32 | Partial: no unbounded value |
 | PR strategy: Platform default, Intent PR, PR per unit | Intent PR or PR per unit; no inherited default | Partial |
 | Agent: space credentials; personal over space over platform | Personal, space, tenant, environment | Aligned (tenant level added) |
-| Recommended CLI; user picks the CLI per intent in Compose | The space sets the one CLI its runs use | Gap |
-| Model override per CLI | One model per space | Partial |
+| Recommended CLI; user picks the CLI per intent in Compose | Slice 39: Space settings > Agent sets the Recommended CLI; Compose marks it and the person chooses; Auto-start and CLI starts use it | Aligned |
+| Model override per CLI | Slice 39: one override per CLI, else the tenant default for the CLI, else the built-in one; a space's old single model became its CLI's override | Aligned |
 | Environment: published toolchain with revision, digest, tools; compatibility warnings; Assign Environment | Pick a published toolchain; deployment environments listed for stages | Partial: no revision or digest panel, no compatibility warnings |
 | Source Control: several repositories, base branch per repository at intent creation | One repository per space | Gap |
 | Rebind and verify | Rebind and verify, Verify, Last verified | Aligned |
@@ -214,7 +214,7 @@ Marks: **Aligned** (same behavior and labels), **Partial** (present, narrower or
 | Base branch per repository; repository directories (sparse checkout) | Space-level base branch only; no sparse checkout | Gap |
 | Compose is collaborative, shows others editing | Yjs draft with presence labels | Aligned |
 | Attach files: 50 files, 5 MB each, 25 MB total; PDF, DOCX, XLSX extracted | 5 files of 256 KB, text only | Partial |
-| Agent CLI chosen per intent, with reasons for unavailable CLIs | Not offered in Compose | Gap |
+| Agent CLI chosen per intent, with reasons for unavailable CLIs | Slice 39: Compose lists each CLI with the model it would run; unavailable ones say why (turned off in Tenant settings, or no key for its provider); Start needs a choice; a restart keeps the run's CLI | Aligned |
 | Scope: Predefined and Compose with AI; stage grid with reset to scope | Same | Aligned |
 | Lifecycle DRAFT, RUNNING, WAITING, SUCCEEDED, FAILED, CANCELLED | Same | Aligned |
 | Export beside Discuss in the header | Export in the run header | Aligned |
@@ -284,7 +284,7 @@ Marks: **Aligned** (same behavior and labels), **Partial** (present, narrower or
 | Users: grant or revoke admin; self-demotion blocked | Keep at least one tenant admin | Aligned |
 | Platform credentials | Tenant keys | Aligned |
 | Agent CLIs toggled platform-wide; at least one stays on | Offered CLIs per tenant; check the at-least-one rule | Aligned |
-| Default Models per CLI, read live from the provider | Allowed models listed by hand | Partial |
+| Default Models per CLI, read live from the provider | Slice 39: Tenant settings > Agents sets a default model per CLI, typed by hand (not read live from the provider) | Partial |
 | Graph Enrichment switch | Not built | Gap |
 | Sandboxing policy editor | Fixed Docker sandbox and per-CLI egress | Deviation |
 | Environments: compose, build, scan, publish toolchains | Publish an image id | Partial |
@@ -351,7 +351,7 @@ Work board with automation toggles, Review board, Intake page, Notifications pag
 
 Ordered by how often a person meets them:
 
-1. Agent CLI chosen per intent in Compose, with a space Recommended CLI and model override per CLI.
+1. ~~Agent CLI chosen per intent in Compose, with a space Recommended CLI and model override per CLI.~~ Done in slice 39.
 2. Owner and Member roles with several Owners (fold Admin into Owner), and business roles.
 3. ~~Delete an intent and a space.~~ Done in slice 38.
 4. Several repositories per space, base branch per repository at intent creation, sparse checkout.

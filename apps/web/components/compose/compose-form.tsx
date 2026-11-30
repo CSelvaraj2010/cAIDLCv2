@@ -28,7 +28,11 @@ export type ComposeDraft = {
   testStrategy: Level | null
   skipStages: string[]
   attachments: { name: string; body: string }[]
+  cli: string | null
 }
+
+/** One CLI as Compose offers it (slice 39). */
+export type ComposeAgent = { id: string; label: string; model: string; recommended: boolean; unavailable: string | null }
 
 export type ComposeScope = { id: string; name: string; description: string; depth: Level; keywords: string[] }
 
@@ -57,6 +61,7 @@ export function ComposeForm(props: {
   draft: ComposeDraft
   scopes: ComposeScope[]
   stages: Record<string, { phaseId: string; stageIds: string[] }[]>
+  agents: ComposeAgent[]
   canEdit: boolean
   realtimeUrl: string | null
 }) {
@@ -71,6 +76,7 @@ export function ComposeForm(props: {
   const [testStrategy, setTestStrategy] = useState<Level | null>(props.draft.testStrategy)
   const [skipStages, setSkipStages] = useState<string[]>(props.draft.skipStages)
   const [attachments, setAttachments] = useState(props.draft.attachments)
+  const [cli, setCli] = useState<string | null>(props.draft.cli)
   const [status, setStatus] = useState<DraftActionState>({})
   const [suggestion, setSuggestion] = useState<DraftActionState["suggestion"]>()
   const [confirmDiscard, setConfirmDiscard] = useState(false)
@@ -85,6 +91,7 @@ export function ComposeForm(props: {
   const problems = [
     ...(text.trim().length === 0 ? ["Describe the intent."] : []),
     ...(!scopeId ? ["Pick a scope."] : running <= 0 ? ["Leave at least one stage on."] : []),
+    ...(!cli ? ["Choose an agent CLI."] : props.agents.find((agent) => agent.id === cli)?.unavailable ? ["The chosen CLI cannot run here; choose another."] : []),
   ]
 
   const save = (change: Parameters<typeof saveDraftAction>[1]) =>
@@ -111,6 +118,7 @@ export function ComposeForm(props: {
     setDepth(fields.depth as Level | null)
     setTestStrategy(fields.testStrategy as Level | null)
     setSkipStages(fields.skipStages)
+    setCli(fields.cli)
     // Another member changed the attachments: load them from the draft.
     if (seenVersion.current !== null && fields.attachmentsVersion !== seenVersion.current) router.refresh()
     seenVersion.current = fields.attachmentsVersion
@@ -141,6 +149,13 @@ export function ComposeForm(props: {
       shared.setField("scopeId", id)
       shared.setField("skipStages", [])
     } else save({ scopeId: id, skipStages: [] })
+  }
+
+  // As the sample: the person chooses each intent's CLI; the space's recommendation is marked, not chosen.
+  const pickCli = (id: string) => {
+    setCli(id)
+    if (shared.live) shared.setField("cli", id)
+    else save({ cli: id as never })
   }
 
   const toggleStage = (stageId: string) => {
@@ -284,6 +299,38 @@ export function ComposeForm(props: {
               </div>
             </div>
           ) : null}
+        </section>
+
+        <section aria-labelledby="agent-heading" className="space-y-2">
+          <div className="flex items-center gap-2">
+            <h2 id="agent-heading" className="text-sm font-semibold">
+              Agent CLI
+            </h2>
+            <Here peers={shared.peers} me={shared.me} field="agent" />
+          </div>
+          <div className="grid gap-2 sm:grid-cols-3" role="radiogroup" aria-label="Agent CLI" onFocus={() => shared.setFocus("agent")}>
+            {props.agents.map((agent) => (
+              <button
+                key={agent.id}
+                type="button"
+                role="radio"
+                aria-checked={agent.id === cli}
+                disabled={disabled || agent.unavailable !== null}
+                onClick={() => pickCli(agent.id)}
+                className={cn(
+                  "rounded-md border p-3 text-left text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-60",
+                  agent.id === cli ? "border-brand bg-brand/5 ring-1 ring-brand" : "hover:bg-muted/50",
+                )}
+              >
+                <div className="flex items-center gap-2">
+                  <span className="font-medium">{agent.label}</span>
+                  {agent.recommended ? <span className="ml-auto rounded bg-brand/15 px-1.5 text-[10px] font-medium text-brand">recommended</span> : null}
+                </div>
+                <p className="mt-1 font-mono text-[11px] text-muted-foreground">{agent.model}</p>
+                {agent.unavailable ? <p className="mt-1 text-xs text-destructive">{agent.unavailable}</p> : null}
+              </button>
+            ))}
+          </div>
         </section>
 
         <section aria-labelledby="scope-heading" className="space-y-2">

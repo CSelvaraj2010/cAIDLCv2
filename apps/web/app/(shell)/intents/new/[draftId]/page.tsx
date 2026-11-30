@@ -4,6 +4,7 @@ import { roleAllows } from "@caidlc/core"
 import { ComposeForm } from "@/components/compose/compose-form"
 import { requireViewer, roleOn } from "@/lib/auth"
 import { composeCatalog, drafts } from "@/lib/drafts"
+import { agentChoices } from "@/lib/settings"
 
 export const dynamic = "force-dynamic"
 
@@ -59,9 +60,11 @@ export default async function ComposePage({ params }: { params: Promise<{ draftI
             testStrategy: draft.testStrategy,
             skipStages: draft.skipStages,
             attachments: draft.attachments,
+            cli: draft.cli,
           }}
           scopes={scopes}
           stages={stages}
+          agents={await agentChoices(draft.spaceId, person.id)}
           canEdit={roleAllows(role, "start-intent")}
           realtimeUrl={process.env.NEXT_PUBLIC_CAIDLC_REALTIME_URL ?? null}
         />

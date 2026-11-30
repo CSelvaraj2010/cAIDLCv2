@@ -5,6 +5,7 @@ import { questionAnswerSchema } from "./question.js";
 import { gateDecisionSchema } from "./gate-decision.js";
 import { workflowPinSchema } from "./catalog.js";
 import { imageRefSchema } from "./tenant-settings.js";
+import { cliIdSchema, modelIdPattern } from "./space.js";
 
 export const eventTypes = ["user", "assistant", "tool_call", "tool_result", "artifact", "plan"] as const;
 
@@ -95,6 +96,8 @@ export const intentInputSchema = z.object({
   lane: laneInputSchema.optional(),
   /** The published toolchain image the space picked (slice 31). Absent, stages run in the standard image. */
   toolchain: z.object({ id: z.string().min(1).max(40), image: imageRefSchema }).optional(),
+  /** The CLI and model chosen for this intent in Compose (slice 39); absent, the run uses the space's recommended CLI. */
+  agent: z.object({ cli: cliIdSchema, model: z.string().regex(modelIdPattern) }).optional(),
 });
 
 export type IntentInput = z.infer<typeof intentInputSchema>;

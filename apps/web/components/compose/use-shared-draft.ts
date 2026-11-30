@@ -10,6 +10,8 @@ export type SharedFields = {
   testStrategy: string | null
   skipStages: string[]
   attachmentsVersion: number
+  /** The agent CLI chosen for this intent (slice 39). */
+  cli: string | null
 }
 
 export type Peer = {
@@ -45,6 +47,7 @@ function readFields(map: Y.Map<unknown>): SharedFields {
       ? skip.filter((item): item is string => typeof item === "string")
       : [],
     attachmentsVersion: typeof version === "number" ? version : 0,
+    cli: str("cli"),
   }
 }
 

@@ -34,6 +34,8 @@ import {
   type CliId,
   STANDARD_TOOLCHAIN_ID,
   agentPolicyProblem,
+  cliIdSchema,
+  modelFor,
   chooseToolchain,
   chooseWorkflow,
   describeWorkflowChoice,
@@ -98,7 +100,7 @@ export type OperationDeps = {
     /** The workflow version the space's new intents walk. Absent in stores from before slice 30. */
     workflow?(spaceId: string): Promise<SpaceWorkflow>;
     /** The space's settings and its toolchain pick, checked against its tenant's (slice 31, ADR 0010). */
-    get?(spaceId: string): Promise<{ settings: { cli: CliId; model: string } } | undefined>;
+    get?(spaceId: string): Promise<{ settings: { cli: CliId; model: string; models?: Partial<Record<CliId, string>> } } | undefined>;
     toolchain?(spaceId: string): Promise<string | null>;
     /** Records a successful Verify of the binding (slice 35). */
     markRepositoryVerified?(spaceId: string): Promise<string | null>;
@@ -165,6 +167,8 @@ export async function startIntent(
     autoStarted?: unknown;
     tracker?: unknown;
     workflow?: unknown;
+    /** The agent CLI chosen in Compose (slice 39). Absent: the space's recommended CLI and its model. */
+    cli?: unknown;
   },
 ): Promise<{ sessionId: string; runId: string }> {
   if (typeof request.text !== "string" || request.text.trim().length === 0) {
@@ -203,11 +207,18 @@ export async function startIntent(
   }
   // The space's tenant decides which CLIs, models, and toolchains it may use (slice 31, ADR 0010).
   let chosenToolchain: { id: string; image: string } | undefined;
+  const pickedCli = request.cli === undefined || request.cli === null ? undefined : cliIdSchema.safeParse(request.cli);
+  if (pickedCli && !pickedCli.success) throw new OperationError(400, "cli must be claude, codex, opencode or kiro");
+  let agent: { cli: CliId; model: string } | undefined;
   if (deps.tenantSettings) {
     const platform = await deps.tenantSettings.forSpace(spaceId);
     const space = deps.space.get ? await deps.space.get(spaceId) : undefined;
-    const problem = space ? agentPolicyProblem(platform.agents, space.settings) : null;
-    if (problem) throw new OperationError(409, `${problem} Choose another in Space settings > Agent.`);
+    // A CLI chosen in Compose runs with the space's model for it, else the tenant's default, else the built-in one.
+    if (pickedCli?.success && space) {
+      agent = { cli: pickedCli.data, model: modelFor(space.settings, pickedCli.data, platform.agents.defaultModels) };
+    }
+    const problem = space ? agentPolicyProblem(platform.agents, agent ?? space.settings) : null;
+    if (problem) throw new OperationError(409, `${problem} ${agent ? "Choose another CLI for this intent." : "Choose another in Space settings > Agent."}`);
     const picked = deps.space.toolchain ? await deps.space.toolchain(spaceId) : null;
     // Only the tenant's published list names an image: a request cannot.
     const toolchain = chooseToolchain(platform, "standard", picked);
@@ -232,6 +243,7 @@ export async function startIntent(
     ...(request.scopeId ? { scopeId: request.scopeId } : {}),
     ...composed.data,
     ...(chosenToolchain ? { toolchain: chosenToolchain } : {}),
+    ...(agent ? { agent } : {}),
   });
   if (!parsed.success) {
     throw new OperationError(400, parsed.error.issues.map((issue) => issue.message).join("; "));
@@ -542,6 +554,8 @@ export async function restartRun(
     // A restart walks the same workflow version, in the same toolchain, as the run it restarts.
     ...(earlier.data.workflow ? { workflow: earlier.data.workflow } : {}),
     ...(earlier.data.toolchain ? { toolchain: earlier.data.toolchain } : {}),
+    // ...and on the CLI and model the intent was started with (slice 39).
+    ...(earlier.data.agent ? { agent: earlier.data.agent } : {}),
     ...(typeof request.startedBy === "string" && request.startedBy
       ? { startedBy: request.startedBy }
       : earlier.data.startedBy

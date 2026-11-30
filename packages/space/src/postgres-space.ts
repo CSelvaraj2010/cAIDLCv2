@@ -17,7 +17,7 @@ import {
 } from "@caidlc/core";
 import { spaceSchemaSql } from "./schema.js";
 import { deploymentEnvironmentsSchema, type DeploymentEnvironment } from "@caidlc/core";
-import { DEFAULT_TENANT_SLUG, parseSpaceWorkflow, spaceWorkflowSchema, type SpaceWorkflow } from "@caidlc/core";
+import { DEFAULT_TENANT_SLUG, parseSpaceWorkflow, spaceWorkflowSchema, type CliId, type SpaceWorkflow } from "@caidlc/core";
 
 const DEFAULT_SPACE_NAME = "default";
 
@@ -30,9 +30,10 @@ type SpaceRow = {
   parallelism: number | string;
   pr_strategy: string;
   automation: unknown;
+  models: unknown;
 };
 
-const SPACE_COLUMNS = `id, name, cli, model, park_release_seconds, parallelism, pr_strategy, automation`;
+const SPACE_COLUMNS = `id, name, cli, model, park_release_seconds, parallelism, pr_strategy, automation, models`;
 
 export class PostgresSpace implements SpaceStore {
   constructor(private readonly pool: Pool) {}
@@ -46,6 +47,10 @@ export class PostgresSpace implements SpaceStore {
     `);
     // Slice 20b: the Work board toggles and the default scope (ADR 0007).
     await this.pool.query(`alter table spaces add column if not exists automation jsonb`);
+    // Slice 39: model override per CLI.
+    await this.pool.query(`alter table spaces add column if not exists models jsonb`);
+    // A space from before slice 39 chose one model, for its CLI: that becomes its override for that CLI.
+    await this.pool.query(`update spaces set models = jsonb_build_object(cli, model) where models is null`);
     // Slice 24: the host a repository lives on (ADR 0003). Bindings made before it are local.
     await this.pool.query(`alter table space_repositories add column if not exists host text not null default 'local'`);
     // ADR 0010: every space belongs to a tenant; names are unique within one. The default tenant takes the rest.
@@ -162,10 +167,11 @@ export class PostgresSpace implements SpaceStore {
            parallelism = $5,
            pr_strategy = $6,
            automation = $7::jsonb,
+           models = coalesce($8::jsonb, models),
            updated_at = now()
        where id = $1
        returning ${SPACE_COLUMNS}`,
-      [parsedId, parsed.cli, parsed.model, parsed.parkReleaseSeconds, parsed.parallelism, parsed.prStrategy, JSON.stringify(parsed.automation)],
+      [parsedId, parsed.cli, parsed.model, parsed.parkReleaseSeconds, parsed.parallelism, parsed.prStrategy, JSON.stringify(parsed.automation), parsed.models ? JSON.stringify(parsed.models) : null],
     );
     const row = updated.rows[0];
     if (!row) {
@@ -354,10 +360,18 @@ function toSpace(row: SpaceRow): Space {
       parallelism: Number(row.parallelism),
       prStrategy: row.pr_strategy,
       automation: parseBoardAutomation(row.automation),
+      ...(modelsOf(row.models) ? { models: modelsOf(row.models) } : {}),
     },
   });
 }
 
 function isUniqueViolation(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error && error.code === "23505";
+}
+
+/** A stored per-CLI model map (slice 39); none for a space not migrated yet, and anything unreadable is no override. */
+function modelsOf(value: unknown): Partial<Record<CliId, string>> | undefined {
+  if (value === null || value === undefined) return undefined;
+  const parsed = runtimeSettingsSchema.shape.models.safeParse(value);
+  return parsed.success ? (parsed.data ?? {}) : {};
 }

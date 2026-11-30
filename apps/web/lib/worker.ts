@@ -143,6 +143,8 @@ export type StartRequest = {
   tracker?: IntentTracker
   /** The workflow version Compose showed (slice 30). Absent, the worker uses the space's choice. */
   workflow?: { owner: string; workflowId: string; version: number }
+  /** The agent CLI chosen in Compose (slice 39). Absent, the run uses the space's recommended CLI. */
+  cli?: string
 }
 
 export type TrackerTeamView = { id: string; key: string; name: string }

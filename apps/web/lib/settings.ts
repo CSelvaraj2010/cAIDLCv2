@@ -1,10 +1,13 @@
 import "server-only"
 
 import {
+  cliProvider,
   credentialKinds,
+  modelFor,
   platformCredential,
   roleAllows,
   secretKey,
+  type CliId,
   type CredentialKind,
   type CredentialListing,
   type Role,
@@ -112,6 +115,40 @@ export async function credentialViews(
           : platform
             ? "platform"
             : null,
+    }
+  })
+}
+
+/** One CLI as Compose offers it (slice 39): its model here, whether the space recommends it, and why it cannot run. */
+export type AgentChoice = { id: CliId; label: string; model: string; recommended: boolean; unavailable: string | null }
+
+const cliLabels: Record<Exclude<CliId, "kiro">, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" }
+
+/**
+ * The CLIs a person may choose for an intent in this space, as the sample lists them: each with the model it would
+ * run, the space's recommendation marked but not chosen, and the reason a CLI is unavailable (turned off by the
+ * tenant, or no key at any level for its provider). Kiro is not runnable here, so it is not listed.
+ */
+export async function agentChoices(spaceId: string, personId: string): Promise<AgentChoice[]> {
+  const space = await (await spaceStore()).get(spaceId)
+  // lib/tenant reads this module, so it is loaded here rather than at the top.
+  const { tenantSettingsStore } = await import("@/lib/tenant")
+  const policy = (await (await tenantSettingsStore()).forSpace(spaceId)).agents
+  const keys = await credentialViews(spaceId, personId, ["anthropic", "openai"])
+  return (Object.keys(cliLabels) as Exclude<CliId, "kiro">[]).map((id) => {
+    const provider = cliProvider[id]
+    const key = keys?.find((view) => view.kind === provider)
+    const unavailable = !policy.clis.includes(id)
+      ? "Turned off in Tenant settings"
+      : keys && !key?.uses
+        ? `No ${provider === "openai" ? "OpenAI" : "Anthropic"} key for you, this space or the tenant`
+        : null
+    return {
+      id,
+      label: cliLabels[id],
+      model: space ? modelFor(space.settings, id, policy.defaultModels) : "",
+      recommended: space?.settings.cli === id,
+      unavailable,
     }
   })
 }

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { cliIdSchema } from "./space.js";
 import { intentTrackerSchema, type IntentTracker } from "./tracker.js";
 
 /**
@@ -48,12 +49,14 @@ export const draftSchema = z.object({
   updatedAt: z.string().datetime(),
   /** The tracker issue this draft was accepted from in Intake (slice 27). */
   tracker: intentTrackerSchema.nullable().default(null),
+  /** The agent CLI this intent runs (slice 39): chosen in Compose, never filled in for the person. */
+  cli: cliIdSchema.nullable().default(null),
 });
 
 export type Draft = z.infer<typeof draftSchema>;
 
 export const draftUpdateSchema = draftSchema
-  .pick({ text: true, scopeId: true, depth: true, testStrategy: true, skipStages: true, attachments: true })
+  .pick({ text: true, scopeId: true, depth: true, testStrategy: true, skipStages: true, attachments: true, cli: true })
   .partial();
 
 export type DraftUpdate = z.infer<typeof draftUpdateSchema>;
@@ -84,12 +87,18 @@ export function scopeDepth(scopeBody: string): Depth {
 }
 
 /** What a draft must hold before it can start. */
-export function draftProblems(draft: Pick<Draft, "text" | "scopeId" | "status">, scopeStageCount: number, skipped: number): string[] {
+export function draftProblems(
+  draft: Pick<Draft, "text" | "scopeId" | "status" | "cli">,
+  scopeStageCount: number,
+  skipped: number,
+): string[] {
   const problems: string[] = [];
   if (draft.status !== "DRAFT") problems.push("This draft has already started or was discarded.");
   if (draft.text.trim().length === 0) problems.push("Describe the intent.");
   if (!draft.scopeId) problems.push("Pick a scope.");
   else if (scopeStageCount - skipped <= 0) problems.push("Leave at least one stage on.");
+  // As the sample: the person chooses the CLI for each intent; the space's recommendation is not chosen for them.
+  if (!draft.cli) problems.push("Choose an agent CLI.");
   return problems;
 }
 
