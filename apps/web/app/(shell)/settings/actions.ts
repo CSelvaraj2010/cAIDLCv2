@@ -27,7 +27,7 @@ import { STANDARD_IMAGE, tenantSettingsStore } from "@/lib/tenant"
 import { AccessDenied, authorize, membership } from "@/lib/auth"
 import { composeCatalog } from "@/lib/drafts"
 import { credentialStore, spaceStore } from "@/lib/settings"
-import { bindRepository, bindTracker, deleteSpace, verifyRepository, WorkerUnavailable } from "@/lib/worker"
+import { bindRepository, bindTracker, deleteSpace, removeRepository, verifyRepository, WorkerUnavailable } from "@/lib/worker"
 
 export type SettingsState = { error?: string; saved?: string }
 
@@ -98,13 +98,24 @@ export async function saveRunSettingsAction(spaceId: string, _previous: Settings
 }
 
 /** Verify (slice 35): the current binding, checked again with the space's token. */
-export async function verifyRepositoryAction(spaceId: string, _previous: SettingsState, _form: FormData): Promise<SettingsState> {
+export async function verifyRepositoryAction(spaceId: string, name: string, _previous: SettingsState, _form: FormData): Promise<SettingsState> {
   try {
     await authorize(spaceId, "edit-settings")
-    await verifyRepository(spaceId)
+    await verifyRepository(spaceId, name)
     return saved("/settings/source-control")
   } catch (error) {
     return failed(error, "The repository could not be verified.")
+  }
+}
+
+/** Removes one of the space's repositories (slice 42). Intents already started keep their branches there. */
+export async function removeRepositoryAction(spaceId: string, name: string, _previous: SettingsState, _form: FormData): Promise<SettingsState> {
+  try {
+    await authorize(spaceId, "edit-settings")
+    await removeRepository(spaceId, name)
+    return saved("/settings/source-control")
+  } catch (error) {
+    return failed(error, "The repository was not removed.")
   }
 }
 

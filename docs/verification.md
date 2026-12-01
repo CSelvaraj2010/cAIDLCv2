@@ -40,7 +40,7 @@ pnpm --filter @caidlc/sandbox-docker test
 pnpm --filter web build
 ```
 
-Expected: all pass. At slice 41: core 184, worker 54, realtime 12, catalog 2, membership 5, mcp 17, plan 4, graph 8, sandbox-docker 4.
+Expected: all pass. At slice 42: core 184, worker 56, realtime 12, catalog 2, membership 5, mcp 17, plan 4, graph 8, sandbox-docker 4.
 
 ### 2. Scenario checks
 
@@ -196,7 +196,7 @@ Marks: **Aligned** (same behavior and labels), **Partial** (present, narrower or
 | Recommended CLI; user picks the CLI per intent in Compose | Slice 39: Space settings > Agent sets the Recommended CLI; Compose marks it and the person chooses; Auto-start and CLI starts use it | Aligned |
 | Model override per CLI | Slice 39: one override per CLI, else the tenant default for the CLI, else the built-in one; a space's old single model became its CLI's override | Aligned |
 | Environment: published toolchain with revision, digest, tools; compatibility warnings; Assign Environment | Pick a published toolchain; deployment environments listed for stages | Partial: no revision or digest panel, no compatibility warnings |
-| Source Control: several repositories, base branch per repository at intent creation | One repository per space | Gap |
+| Source Control: several repositories, base branch per repository at intent creation | Slice 42: Source Control lists every repository with Verify and Remove, and adds or rebinds one by name; each intent opens a branch in every repository, commits each, and delivers a pull request per repository that changed; the merge watch checks each on its own base | Aligned |
 | Rebind and verify | Rebind and verify, Verify, Last verified | Aligned |
 | Trackers: GitHub Issues, GitLab Issues, several Jira projects | One binding: Linear or one Jira project | Partial (Linear is an extension) |
 | Settings snapshot on each intent | Same (visible on Audit) | Aligned |
@@ -211,7 +211,7 @@ Marks: **Aligned** (same behavior and labels), **Partial** (present, narrower or
 | Import from tracker panel inside New Intent; Files from the source issue; Retry import | Intake page lists issues and Accept creates the draft; small text attachments copied | Partial |
 | Jira finder: type groups, state filter, parent, Children, Linked items | Search by text; check type and children support | Open |
 | AI-DLC version picker; Autonomous construction checkbox | Version chosen per space; autonomy chosen at the walking-skeleton gate | Partial |
-| Base branch per repository; repository directories (sparse checkout) | Slice 41: Compose chooses the base branch from the repository's branches, and repository directories (one per line; no globs, absolute paths or ./); the checkout holds only them and only changes inside them are committed; lanes and restarts keep both. Set in Compose rather than New intent; one repository per space until slice 42 | Partial |
+| Base branch per repository; repository directories (sparse checkout) | Slice 41: Compose chooses the base branch from the repository's branches, and repository directories (one per line; no globs, absolute paths or ./); the checkout holds only them and only changes inside them are committed; lanes and restarts keep both. Set in Compose (per repository since slice 42) rather than New intent | Partial |
 | Compose is collaborative, shows others editing | Yjs draft with presence labels | Aligned |
 | Attach files: 50 files, 5 MB each, 25 MB total; PDF, DOCX, XLSX extracted | 5 files of 256 KB, text only | Partial |
 | Agent CLI chosen per intent, with reasons for unavailable CLIs | Slice 39: Compose lists each CLI with the model it would run; unavailable ones say why (turned off in Tenant settings, or no key for its provider); Start needs a choice; a restart keeps the run's CLI | Aligned |
@@ -354,7 +354,7 @@ Ordered by how often a person meets them:
 1. ~~Agent CLI chosen per intent in Compose, with a space Recommended CLI and model override per CLI.~~ Done in slice 39.
 2. ~~Owner and Member roles with several Owners (fold Admin into Owner), and business roles.~~ Done in slice 40, except roles inherited from enterprise SSO.
 3. ~~Delete an intent and a space.~~ Done in slice 38.
-4. Several repositories per space (slice 42); base branch per repository at intent creation and sparse checkout done in slice 41.
+4. ~~Several repositories per space, base branch per repository at intent creation, sparse checkout.~~ Done in slices 41 and 42. Construction lanes across several repositories are built but not yet proved live.
 5. Import from tracker inside New Intent, with Retry import; several tracker bindings.
 6. Attachments at the sample's limits and formats.
 7. HTML artifacts (Rendered / Source).

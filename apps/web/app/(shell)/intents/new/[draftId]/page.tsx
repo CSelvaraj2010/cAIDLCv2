@@ -31,14 +31,11 @@ export default async function ComposePage({ params }: { params: Promise<{ draftI
     )
   }
   const { scopes, stages, workflow } = await composeCatalog(draft.spaceId)
-  // The bound repository's branches (slice 41); without the worker, the section offers only the default branch.
+  // Every bound repository and its branches (slices 41, 42); without the worker, each offers only its default branch.
   const listed = await repositoryBranches(draft.spaceId).catch(() => null)
-  const binding = listed ? null : await (await spaceStore()).repository(draft.spaceId)
-  const repository = listed
-    ? { name: listed.repository, baseBranch: listed.baseBranch, branches: listed.branches }
-    : binding
-      ? { name: binding.name, baseBranch: binding.baseBranch, branches: [] }
-      : null
+  const repositories = listed
+    ? listed.repositories.map((repo) => ({ name: repo.repository, baseBranch: repo.baseBranch, branches: repo.branches, ...(repo.error ? { error: repo.error } : {}) }))
+    : (await (await spaceStore()).repositories(draft.spaceId)).map((repo) => ({ name: repo.name, baseBranch: repo.baseBranch, branches: [] }))
   return (
     <main className="space-y-4 p-6">
       <header className="flex flex-wrap items-center gap-2 text-sm">
@@ -75,7 +72,7 @@ export default async function ComposePage({ params }: { params: Promise<{ draftI
           scopes={scopes}
           stages={stages}
           agents={await agentChoices(draft.spaceId, person.id)}
-          repository={repository}
+          repositories={repositories}
           canEdit={roleAllows(role, "start-intent")}
           realtimeUrl={process.env.NEXT_PUBLIC_CAIDLC_REALTIME_URL ?? null}
         />

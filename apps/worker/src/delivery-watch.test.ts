@@ -210,3 +210,29 @@ test("a failed tracker sync retries the delivery comment, or the close once merg
   await assert.rejects(resyncTracker(again.value, RUN), /Linear answered 500/);
   assert.equal(again.calls.events.at(-1)?.type, "tracker-sync-failed");
 });
+
+test("several repositories (slice 42): each pull request is checked on its own repository's branch, and the run finishes when all merge", async () => {
+  const { deps: value, waits } = deps({ host: "local" });
+  waits.push({ executionId: RUN, waitId: "pr:web:1", kind: "PR", status: "OPEN", nextCheckAt: null });
+  const record = await value.execution.delivery(RUN);
+  record.pullRequests.push({ id: "web:1", unitIds: ["slug"], head: "aidlc/fix-slug-abc123", host: "local", repository: "web" });
+  record.branches = [{ repository: "web", name: "aidlc/fix-slug-abc123", base: "develop", head: null, files: ["src/app.ts"] }];
+  value.space.repositories = async () => [
+    { name: "app", url: "C:\repos\app", baseBranch: "main", host: "local" as const },
+    { name: "web", url: "C:\repos\web", baseBranch: "develop", host: "local" as const },
+  ];
+  const checked: string[] = [];
+  let webMerged = false;
+  value.merged = async (input) => {
+    checked.push(`${input.remote}:${input.base}`);
+    return input.remote.endsWith("web") ? webMerged : true;
+  };
+  const first = await checkDelivery(value, RUN, NOW);
+  assert.deepEqual(checked, ["C:\repos\app:main", "C:\repos\web:develop"], "each repository against its own base");
+  assert.deepEqual(first.waits.map((wait) => [wait.waitId, wait.status]), [["pr:7", "MERGED"], ["pr:web:1", "OPEN"]]);
+  assert.equal(first.finished, false);
+  webMerged = true;
+  const second = await checkDelivery(value, RUN, NOW);
+  assert.equal(second.waits.find((wait) => wait.waitId === "pr:web:1")?.status, "MERGED");
+  assert.equal(second.finished, true);
+});

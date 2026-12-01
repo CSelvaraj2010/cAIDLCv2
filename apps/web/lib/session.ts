@@ -400,37 +400,67 @@ export type Changes = {
   compareUrl: string | null
 }
 
-/** Pull requests the delivery recorded with a link. */
-async function pullRequestLinks(runId: string): Promise<PullRequestLink[]> {
-  const result = await pool().query<{ body: { pullRequests?: { id: string; url?: string; number?: number; head: string }[] } }>(
-    "select body from execution_delivery where execution_id = $1",
-    [runId],
-  )
+/** Pull requests the delivery recorded with a link, with the repository each was opened on (slice 42). */
+async function pullRequestLinks(runId: string): Promise<(PullRequestLink & { repository: string | null })[]> {
+  const result = await pool().query<{
+    body: { pullRequests?: { id: string; url?: string; number?: number; head: string; repository?: string }[] }
+  }>("select body from execution_delivery where execution_id = $1", [runId])
   return (result.rows[0]?.body.pullRequests ?? [])
     .filter((request) => typeof request.url === "string")
-    .map((request) => ({ id: request.id, url: request.url as string, number: request.number ?? null, head: request.head }))
+    .map((request) => ({
+      id: request.id,
+      url: request.url as string,
+      number: request.number ?? null,
+      head: request.head,
+      repository: request.repository ?? null,
+    }))
 }
 
-export async function changesOf(runId: string): Promise<Changes | null> {
-  const opened = await pool().query<{ payload: { branch: string; base: string } }>(
-    "select payload from execution_events where execution_id = $1 and type = 'branch-opened' order by seq limit 1",
+/**
+ * The run's changes in each repository it opened a branch in (slice 42), the first one first; null with none.
+ * A hosted repository links to the host's compare view, since the web app keeps no clone.
+ */
+export async function changesOf(runId: string): Promise<(Changes & { repository: string | null })[] | null> {
+  const opened = await pool().query<{ payload: { branch: string; base: string; repository?: string } }>(
+    "select payload from execution_events where execution_id = $1 and type = 'branch-opened' order by seq",
     [runId],
   )
-  const branch = opened.rows[0]?.payload
-  if (!branch) return null
-  const run = await pool().query<{ url: string; host: string }>(
-    "select r.url, r.host from executions x join space_repositories r on r.space_id = x.space_id where x.id = $1",
+  if (opened.rows.length === 0) return null
+  const bound = await pool().query<{ name: string; url: string; host: string }>(
+    `select r.name, r.url, r.host from executions x join space_repositories r on r.space_id = x.space_id
+      where x.id = $1 order by r.position, r.name`,
     [runId],
   )
-  const url = run.rows[0]?.url
-  const pullRequests = await pullRequestLinks(runId)
+  const links = await pullRequestLinks(runId)
+  const lead = opened.rows[0]?.payload.repository ?? null
+  const seen = new Set<string>()
+  const all: (Changes & { repository: string | null })[] = []
+  for (const row of opened.rows) {
+    const branch = row.payload
+    const key = branch.repository ?? ""
+    if (seen.has(key)) continue
+    seen.add(key)
+    // A branch opened before slice 42 names no repository on its pull requests: they are the first one's.
+    const pullRequests = links.filter((request) => (request.repository ?? lead) === (branch.repository ?? lead))
+    const binding = bound.rows.find((item) => item.name === branch.repository) ?? (opened.rows.length === 1 ? bound.rows[0] : undefined)
+    all.push({ repository: branch.repository ?? null, ...(await branchChanges(branch, binding, pullRequests)) })
+  }
+  return all
+}
+
+async function branchChanges(
+  branch: { branch: string; base: string },
+  binding: { url: string; host: string } | undefined,
+  pullRequests: PullRequestLink[],
+): Promise<Changes> {
   const empty = { branch: branch.branch, base: branch.base, files: [], diff: "", pullRequests, compareUrl: null }
+  const url = binding?.url
   if (!url) return empty
-  if (run.rows[0]?.host === "github") {
+  if (binding.host === "github") {
     const repository = url.replace(/\.git$/, "").replace(/\/+$/, "")
     return { ...empty, compareUrl: `${repository}/compare/${encodeURI(branch.base)}...${encodeURI(branch.branch)}` }
   }
-  if (run.rows[0]?.host === "azure-devops") {
+  if (binding.host === "azure-devops") {
     const repository = url.replace(/\/+$/, "")
     const query = new URLSearchParams({ baseVersion: `GB${branch.base}`, targetVersion: `GB${branch.branch}` })
     return { ...empty, compareUrl: `${repository}/branchCompare?${query.toString()}` }

@@ -678,3 +678,48 @@ test("an intent's repository choices (slice 41): a base branch the repository ho
   await refusal(startIntent(deps, { text: "x", repositories: [{ name: "slugs", directories: ["../etc"] }] }, hasBranch), 400);
   assert.equal(calls.started.length, 2);
 });
+
+test("several repositories (slice 42): choices name any bound repository; verify and remove take a name; branches are listed per repository", async () => {
+  const { verifyRepository, removeRepository, repositoryBranches } = await import("./operations.js");
+  const { deps, calls } = fakeDeps();
+  const bound = [
+    { name: "api", url: "C:/repos/api.git", baseBranch: "main", host: "local" as const },
+    { name: "web", url: "C:/repos/web.git", baseBranch: "develop", host: "local" as const },
+  ];
+  deps.space.repository = async () => bound[0];
+  deps.space.repositories = async () => [...bound];
+  deps.space.removeRepository = async (_spaceId, name) => {
+    const at = bound.findIndex((item) => item.name === name);
+    if (at < 0) return false;
+    bound.splice(at, 1);
+    return true;
+  };
+  const verifiedNames: (string | undefined)[] = [];
+  deps.space.markRepositoryVerified = async (_spaceId, name) => {
+    verifiedNames.push(name);
+    return "2026-12-01T00:00:00.000Z";
+  };
+  const hasBranch = async (url: string, branch: string) => (url.includes("web") ? ["develop", "release"] : ["main"]).includes(branch);
+
+  await startIntent(deps, { text: "both", repositories: [{ name: "web", baseBranch: "release", directories: ["app"] }] }, hasBranch);
+  assert.deepEqual((calls.started[0] as { repositories?: unknown }).repositories, [{ name: "web", baseBranch: "release", directories: ["app"] }]);
+  assert.match(await refusal(startIntent(deps, { text: "x", repositories: [{ name: "api", baseBranch: "release" }] }, hasBranch), 400), /has no branch release/);
+
+  assert.equal((await verifyRepository(deps, SPACE, hasBranch, "web")).binding.name, "web");
+  assert.equal((await verifyRepository(deps, SPACE, hasBranch)).binding.name, "api", "no name: the first");
+  assert.deepEqual(verifiedNames, ["web", "api"]);
+  await refusal(verifyRepository(deps, SPACE, hasBranch, "nope"), 404);
+
+  const listed = await repositoryBranches(deps, SPACE, async (url) => {
+    if (url.includes("web")) throw new Error("unreachable");
+    return ["main", "feature/x"];
+  });
+  assert.deepEqual(listed.repositories, [
+    { repository: "api", baseBranch: "main", branches: ["main", "feature/x"] },
+    { repository: "web", baseBranch: "develop", branches: [], error: "unreachable" },
+  ]);
+
+  assert.deepEqual(await removeRepository(deps, SPACE, "web"), { removed: "web" });
+  await refusal(removeRepository(deps, SPACE, "web"), 404);
+  assert.deepEqual(bound.map((item) => item.name), ["api"]);
+});

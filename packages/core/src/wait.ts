@@ -1,11 +1,12 @@
 import { z } from "zod";
 
 const trackerKeySchema = z.string().regex(/^[A-Z][A-Z0-9]+-[1-9][0-9]*$/);
-const pullRequestIdSchema = z.string().regex(/^[1-9][0-9]*$/);
+/** A pull request's id: its number, prefixed with its repository for a space's second and later ones (slice 42). */
+const pullRequestIdSchema = z.string().regex(/^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,99}:)?[1-9][0-9]*$/);
 
 export const integrationWaitSchema = z.object({
   executionId: z.string().min(1),
-  waitId: z.string().regex(/^pr:[1-9][0-9]*$|^tracker:[A-Z][A-Z0-9]+-[1-9][0-9]*$/),
+  waitId: z.string().regex(/^pr:(?:[A-Za-z0-9][A-Za-z0-9._-]{0,99}:)?[1-9][0-9]*$|^tracker:[A-Z][A-Z0-9]+-[1-9][0-9]*$/),
   kind: z.enum(["PR", "TRACKER"]),
   /** OPEN until the host reports the pull request merged or closed without merging (slice 26). */
   status: z.enum(["OPEN", "MERGED", "CLOSED"]),

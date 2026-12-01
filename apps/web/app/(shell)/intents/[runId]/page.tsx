@@ -1053,72 +1053,79 @@ async function Workspace({
     )
   }
   if (tab === "changes") {
-    const changes = await changesOf(runId)
-    if (!changes)
+    const all = await changesOf(runId)
+    if (!all)
       return (
         <p className="text-muted-foreground">
           This run has no bound repository, so there is no branch to show.
         </p>
       )
-    // Files changed on the branch, then the diff: one panel instead of two.
+    // Each repository's branch (slice 42): files changed, then the diff, one panel per repository.
     return (
-      <div className="space-y-3">
-        <div className="space-y-2">
-          <p className="text-xs text-muted-foreground">
-            <code>{changes.branch}</code> against <code>{changes.base}</code>
-          </p>
-          {changes.pullRequests.length > 0 ? (
-            <ul className="space-y-1 text-xs">
-              {changes.pullRequests.map((request) => (
-                <li key={request.id}>
-                  <a href={request.url} target="_blank" rel="noreferrer" className="font-medium text-brand hover:underline">
-                    Pull request{request.number ? ` #${request.number}` : ""}
-                  </a>{" "}
-                  <span className="text-muted-foreground">from <code>{request.head}</code></span>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          {changes.compareUrl ? (
-            <p className="text-xs">
-              The branch lives on the repository host.{" "}
-              <a href={changes.compareUrl} target="_blank" rel="noreferrer" className="font-medium text-brand hover:underline">
-                See its changes there
-              </a>
-              .
-            </p>
-          ) : null}
-          {changes.files.length === 0 && !changes.compareUrl ? (
-            <p className="text-muted-foreground">No files changed yet.</p>
-          ) : null}
-          <ul className="space-y-0.5 font-mono text-xs">
-            {changes.files.map((line) => (
-              <li key={line}>{line.replace("\t", "  ")}</li>
-            ))}
-          </ul>
-        </div>
-        {changes.diff ? (
-          <pre className="overflow-x-auto font-mono text-xs leading-relaxed">
-            {changes.diff.split("\n").map((line, index) => (
-              <div
-                key={index}
-                className={cn(
-                  line.startsWith("+") &&
-                    !line.startsWith("+++") &&
-                    "bg-emerald-50 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200",
-                  line.startsWith("-") &&
-                    !line.startsWith("---") &&
-                    "bg-red-50 text-red-900 dark:bg-red-950 dark:text-red-200",
-                  line.startsWith("@@") && "text-sky-700"
-                )}
-              >
-                {line || " "}
+      <div className="space-y-8">
+        {all.map((changes) => (
+          <section key={changes.repository ?? "repository"} className="space-y-2">
+            {all.length > 1 ? <h3 className="text-sm font-semibold">{changes.repository}</h3> : null}
+            <div key={changes.repository ?? "repository"} className="space-y-3">
+              <div className="space-y-2">
+                <p className="text-xs text-muted-foreground">
+                  <code>{changes.branch}</code> against <code>{changes.base}</code>
+                </p>
+                {changes.pullRequests.length > 0 ? (
+                  <ul className="space-y-1 text-xs">
+                    {changes.pullRequests.map((request) => (
+                      <li key={request.id}>
+                        <a href={request.url} target="_blank" rel="noreferrer" className="font-medium text-brand hover:underline">
+                          Pull request{request.number ? ` #${request.number}` : ""}
+                        </a>{" "}
+                        <span className="text-muted-foreground">from <code>{request.head}</code></span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+                {changes.compareUrl ? (
+                  <p className="text-xs">
+                    The branch lives on the repository host.{" "}
+                    <a href={changes.compareUrl} target="_blank" rel="noreferrer" className="font-medium text-brand hover:underline">
+                      See its changes there
+                    </a>
+                    .
+                  </p>
+                ) : null}
+                {changes.files.length === 0 && !changes.compareUrl ? (
+                  <p className="text-muted-foreground">No files changed yet.</p>
+                ) : null}
+                <ul className="space-y-0.5 font-mono text-xs">
+                  {changes.files.map((line) => (
+                    <li key={line}>{line.replace("\t", "  ")}</li>
+                  ))}
+                </ul>
               </div>
-            ))}
-          </pre>
-        ) : (
-          <p className="text-muted-foreground">No changes yet.</p>
-        )}
+              {changes.diff ? (
+                <pre className="overflow-x-auto font-mono text-xs leading-relaxed">
+                  {changes.diff.split("\n").map((line, index) => (
+                    <div
+                      key={index}
+                      className={cn(
+                        line.startsWith("+") &&
+                          !line.startsWith("+++") &&
+                          "bg-emerald-50 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200",
+                        line.startsWith("-") &&
+                          !line.startsWith("---") &&
+                          "bg-red-50 text-red-900 dark:bg-red-950 dark:text-red-200",
+                        line.startsWith("@@") && "text-sky-700"
+                      )}
+                    >
+                      {line || " "}
+                    </div>
+                  ))}
+                </pre>
+              ) : (
+                <p className="text-muted-foreground">No changes yet.</p>
+              )}
+            </div>
+          </section>
+        ))}
       </div>
     )
   }

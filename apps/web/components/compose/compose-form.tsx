@@ -34,7 +34,7 @@ export type ComposeDraft = {
 }
 
 /** The space's repository and its branches, for the Repository section (slice 41). */
-export type ComposeRepository = { name: string; baseBranch: string; branches: string[] }
+export type ComposeRepository = { name: string; baseBranch: string; branches: string[]; error?: string }
 
 /** One CLI as Compose offers it (slice 39). */
 export type ComposeAgent = { id: string; label: string; model: string; recommended: boolean; unavailable: string | null }
@@ -67,7 +67,7 @@ export function ComposeForm(props: {
   scopes: ComposeScope[]
   stages: Record<string, { phaseId: string; stageIds: string[] }[]>
   agents: ComposeAgent[]
-  repository: ComposeRepository | null
+  repositories: ComposeRepository[]
   canEdit: boolean
   realtimeUrl: string | null
 }) {
@@ -83,9 +83,15 @@ export function ComposeForm(props: {
   const [skipStages, setSkipStages] = useState<string[]>(props.draft.skipStages)
   const [attachments, setAttachments] = useState(props.draft.attachments)
   const [cli, setCli] = useState<string | null>(props.draft.cli)
-  const chosenRepo = props.repository ? props.draft.repositories.find((item) => item.name === props.repository?.name) : undefined
-  const [baseBranch, setBaseBranch] = useState(chosenRepo?.baseBranch ?? "")
-  const [directories, setDirectories] = useState((chosenRepo?.directories ?? []).join("\n"))
+  // Each repository's base branch and directories (slices 41, 42), as text while they are edited.
+  const [repoChoices, setRepoChoices] = useState<Record<string, { base: string; dirs: string }>>(() =>
+    Object.fromEntries(
+      props.repositories.map((repo) => {
+        const chosen = props.draft.repositories.find((item) => item.name === repo.name)
+        return [repo.name, { base: chosen?.baseBranch ?? "", dirs: (chosen?.directories ?? []).join("\n") }]
+      }),
+    ),
+  )
   const [status, setStatus] = useState<DraftActionState>({})
   const [suggestion, setSuggestion] = useState<DraftActionState["suggestion"]>()
   const [confirmDiscard, setConfirmDiscard] = useState(false)
@@ -168,15 +174,18 @@ export function ComposeForm(props: {
   }
 
   // Repository choices (slice 41) save with the draft, not the shared document; they apply when the intent starts.
-  const saveRepository = (nextBase: string, nextDirs: string) => {
-    if (!props.repository) return
-    const dirs = nextDirs.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
-    save({
-      repositories:
-        nextBase || dirs.length > 0
-          ? [{ name: props.repository.name, ...(nextBase ? { baseBranch: nextBase } : {}), directories: dirs }]
-          : [],
+  const saveRepositories = (next: Record<string, { base: string; dirs: string }>) => {
+    const chosen = props.repositories.flatMap((repo) => {
+      const choice = next[repo.name] ?? { base: "", dirs: "" }
+      const dirs = choice.dirs.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+      return choice.base || dirs.length > 0 ? [{ name: repo.name, ...(choice.base ? { baseBranch: choice.base } : {}), directories: dirs }] : []
     })
+    save({ repositories: chosen })
+  }
+  const setRepoChoice = (name: string, change: Partial<{ base: string; dirs: string }>, persist: boolean) => {
+    const next = { ...repoChoices, [name]: { ...(repoChoices[name] ?? { base: "", dirs: "" }), ...change } }
+    setRepoChoices(next)
+    if (persist) saveRepositories(next)
   }
 
   const toggleStage = (stageId: string) => {
@@ -482,48 +491,59 @@ export function ComposeForm(props: {
           </label>
         </section>
 
-        {props.repository ? (
-          <details className="rounded-md border p-3" open={baseBranch !== "" || directories.trim() !== ""}>
-            <summary className="cursor-pointer text-sm font-semibold">Repository: base branch and directories</summary>
-            <div className="mt-3 grid gap-3 sm:grid-cols-2">
-              <label className="space-y-1 text-sm">
-                <span className="font-medium">Base branch for {props.repository.name}</span>
-                <select
-                  value={baseBranch}
-                  disabled={disabled}
-                  onChange={(event) => {
-                    setBaseBranch(event.target.value)
-                    saveRepository(event.target.value, directories)
-                  }}
-                  className="h-9 w-full rounded-md border bg-background px-2 font-mono text-xs"
-                >
-                  <option value="">Default ({props.repository.baseBranch})</option>
-                  {props.repository.branches
-                    .filter((name) => name !== props.repository?.baseBranch && !name.startsWith("aidlc/"))
-                    .map((name) => (
-                      <option key={name} value={name}>
-                        {name}
-                      </option>
-                    ))}
-                </select>
-                <span className="block text-xs text-muted-foreground">The intent branch starts from it, and its pull request targets it.</span>
-              </label>
-              <label className="space-y-1 text-sm">
-                <span className="font-medium">Repository directories</span>
-                <textarea
-                  value={directories}
-                  disabled={disabled}
-                  rows={3}
-                  placeholder={"services/api\nlibs/core"}
-                  onChange={(event) => setDirectories(event.target.value)}
-                  onBlur={() => saveRepository(baseBranch, directories)}
-                  className="w-full rounded-md border bg-background p-2 font-mono text-xs"
-                />
-                <span className="block text-xs text-muted-foreground">
-                  One repo-relative directory per line. Only these are checked out, and agents cannot change files outside them.
-                  Empty checks out everything. Fixed when the intent starts.
-                </span>
-              </label>
+        {props.repositories.length > 0 ? (
+          <details
+            className="rounded-md border p-3"
+            open={Object.values(repoChoices).some((choice) => choice.base !== "" || choice.dirs.trim() !== "")}
+          >
+            <summary className="cursor-pointer text-sm font-semibold">
+              {props.repositories.length > 1 ? "Repositories" : "Repository"}: base branch and directories
+            </summary>
+            <div className="mt-3 space-y-4">
+              {props.repositories.map((repo) => {
+                const choice = repoChoices[repo.name] ?? { base: "", dirs: "" }
+                return (
+                  <div key={repo.name} className="grid gap-3 sm:grid-cols-2">
+                    <label className="space-y-1 text-sm">
+                      <span className="font-medium">Base branch for {repo.name}</span>
+                      <select
+                        value={choice.base}
+                        disabled={disabled}
+                        onChange={(event) => setRepoChoice(repo.name, { base: event.target.value }, true)}
+                        className="h-9 w-full rounded-md border bg-background px-2 font-mono text-xs"
+                      >
+                        <option value="">Default ({repo.baseBranch})</option>
+                        {repo.branches
+                          .filter((name) => name !== repo.baseBranch && !name.startsWith("aidlc/"))
+                          .map((name) => (
+                            <option key={name} value={name}>
+                              {name}
+                            </option>
+                          ))}
+                      </select>
+                      <span className="block text-xs text-muted-foreground">
+                        {repo.error ? `Branches could not be read: ${repo.error}` : "The intent branch starts from it, and its pull request targets it."}
+                      </span>
+                    </label>
+                    <label className="space-y-1 text-sm">
+                      <span className="font-medium">Directories in {repo.name}</span>
+                      <textarea
+                        value={choice.dirs}
+                        disabled={disabled}
+                        rows={3}
+                        placeholder={"services/api\nlibs/core"}
+                        onChange={(event) => setRepoChoice(repo.name, { dirs: event.target.value }, false)}
+                        onBlur={() => saveRepositories(repoChoices)}
+                        className="w-full rounded-md border bg-background p-2 font-mono text-xs"
+                      />
+                      <span className="block text-xs text-muted-foreground">
+                        One repo-relative directory per line. Only these are checked out, and agents cannot change files outside them.
+                        Empty checks out everything. Fixed when the intent starts.
+                      </span>
+                    </label>
+                  </div>
+                )
+              })}
             </div>
           </details>
         ) : null}
