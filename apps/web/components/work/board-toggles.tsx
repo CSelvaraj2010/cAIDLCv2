@@ -22,7 +22,7 @@ function setByLine(toggle: BoardToggle): string | null {
 }
 
 /**
- * The Work board's two automation toggles (ADR 0007). An Owner or Admin flips them; everyone else sees
+ * The Work board's two automation toggles (ADR 0007). An Owner flips them; everyone else sees
  * their state. Runs already open keep the value they copied when they started.
  */
 export function BoardToggles(props: {
@@ -54,7 +54,7 @@ export function BoardToggles(props: {
               role="switch"
               aria-checked={toggle.on}
               aria-label={labels[id].label}
-              title={props.canEdit ? labels[id].hint : `${labels[id].hint} Only an Owner or Admin can change it.`}
+              title={props.canEdit ? labels[id].hint : `${labels[id].hint} Only an Owner can change it.`}
               disabled={!props.canEdit || pending}
               onClick={() => flip(id, !toggle.on)}
               className={cn(

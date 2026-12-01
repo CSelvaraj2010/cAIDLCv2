@@ -128,7 +128,7 @@ export async function setThreadStatusAction(
   }
 }
 
-/** Owner and Admin only: removes a message's words from the record. */
+/** Owners only: removes a message's words from the record. */
 export async function redactMessageAction(
   runId: string,
   threadId: string,

@@ -5,7 +5,7 @@ import { Button } from "@workspace/ui/components/button"
 import { deleteIntentAction, type GateFormState } from "@/app/(shell)/intents/[runId]/actions"
 
 /**
- * Delete intent (slice 38, as the sample): for a space's Owners and Admins, when the run is not mid-stage.
+ * Delete intent (slice 38, as the sample): for a space's Owners, when the run is not mid-stage.
  * Asks once inline (no browser dialog) and says what goes and what stays.
  */
 export function DeleteIntent({ runId, runs }: { runId: string; runs: number }) {

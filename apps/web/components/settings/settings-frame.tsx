@@ -51,7 +51,7 @@ export function SettingsFrame(props: {
         </nav>
         {!props.canEdit && props.tab !== "members" ? (
           <p className="rounded-md bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
-            Owners and Admins change these settings. You can see them, and set
+            Owners change these settings. You can see them, and set
             your own personal keys.
           </p>
         ) : null}
@@ -66,7 +66,7 @@ export function NotMember() {
     <main className="w-full p-6 text-sm">
       <h1 className="text-xl font-semibold">Space settings</h1>
       <p className="mt-2 text-muted-foreground">
-        You are not a member of a space yet. Ask an Owner or Admin to invite
+        You are not a member of a space yet. Ask an Owner to invite
         you.
       </p>
     </main>

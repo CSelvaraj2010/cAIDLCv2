@@ -141,7 +141,7 @@ export async function cancelRunAction(runId: string, _previous: GateFormState, _
 }
 
 /**
- * Delete intent (slice 38, as the sample): a space's Owner or Admin deletes the intent this run belongs to, with
+ * Delete intent (slice 38, as the sample): a space's Owner deletes the intent this run belongs to, with
  * all its runs, artifacts, graph, discussions and notifications. A waiting run is cancelled first; a run in
  * progress is refused. Branches already pushed stay in the repository.
  */
@@ -151,7 +151,7 @@ export async function deleteIntentAction(runId: string, _previous: GateFormState
   try {
     await authorize(header.spaceId, "delete-intent")
   } catch (error) {
-    if (error instanceof AccessDenied) return { error: "Only a space's Owners and Admins can delete intents." }
+    if (error instanceof AccessDenied) return { error: "Only a space's Owners can delete intents." }
     throw error
   }
   try {

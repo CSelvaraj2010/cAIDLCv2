@@ -11,6 +11,8 @@ import {
   boardToggles,
   SYSTEM_WORKFLOW_ID,
   agentPolicyProblem,
+  businessRoleSchema,
+  roleSchema,
   cliIdSchema,
   cliIds,
   modelFor,
@@ -22,7 +24,7 @@ import {
 } from "@caidlc/core"
 import { catalog } from "@/lib/catalog"
 import { STANDARD_IMAGE, tenantSettingsStore } from "@/lib/tenant"
-import { AccessDenied, authorize } from "@/lib/auth"
+import { AccessDenied, authorize, membership } from "@/lib/auth"
 import { composeCatalog } from "@/lib/drafts"
 import { credentialStore, spaceStore } from "@/lib/settings"
 import { bindRepository, bindTracker, deleteSpace, verifyRepository, WorkerUnavailable } from "@/lib/worker"
@@ -285,7 +287,7 @@ export async function bindRepositoryAction(
 
 /**
  * Chooses the workflow version the space's new intents walk (slice 30): the SYSTEM baseline, its tenant's latest
- * saved version, or one version (SYSTEM's or its tenant's, ADR 0010). Owner or Admin only. Open runs keep theirs.
+ * saved version, or one version (SYSTEM's or its tenant's, ADR 0010). Owners only. Open runs keep theirs.
  */
 export async function saveWorkflowChoiceAction(spaceId: string, _previous: SettingsState, form: FormData): Promise<SettingsState> {
   try {
@@ -333,7 +335,7 @@ function personName(person: { name: string | null; email: string }): string {
 }
 
 /**
- * Turns one Work board toggle on or off (ADR 0007). Owner or Admin only. The toggle records who set it,
+ * Turns one Work board toggle on or off (ADR 0007). Owners only. The toggle records who set it,
  * and runs that open afterwards copy it; runs already open keep what they copied.
  */
 export async function setBoardToggleAction(
@@ -434,4 +436,43 @@ export async function deleteSpaceAction(spaceId: string, _previous: SettingsStat
     redirect("/")
   }
   return {}
+}
+
+/** Members (slice 40, as the sample): an Owner changes a member's access. The last active Owner stays. */
+export async function setMemberRoleAction(spaceId: string, email: string, _previous: SettingsState, form: FormData): Promise<SettingsState> {
+  try {
+    await authorize(spaceId, "invite")
+    const role = roleSchema.parse(String(form.get("role") ?? ""))
+    const store = await membership()
+    if (!store.setRole) return { error: "Roles cannot be changed here." }
+    await store.setRole(spaceId, email, role)
+    return saved("/settings/members")
+  } catch (error) {
+    return failed(error, "The role was not changed.")
+  }
+}
+
+/** An Owner removes a member, which clears their business roles. The last active Owner stays. */
+export async function removeMemberAction(spaceId: string, email: string, _previous: SettingsState, _form: FormData): Promise<SettingsState> {
+  try {
+    await authorize(spaceId, "invite")
+    await (await membership()).remove(spaceId, email)
+    return saved("/settings/members")
+  } catch (error) {
+    return failed(error, "The member was not removed.")
+  }
+}
+
+/** An Owner sets a member's business roles (slice 40). They describe responsibilities and grant nothing. */
+export async function setBusinessRolesAction(spaceId: string, email: string, _previous: SettingsState, form: FormData): Promise<SettingsState> {
+  try {
+    await authorize(spaceId, "invite")
+    const roles = form.getAll("businessRoles").map((value) => businessRoleSchema.parse(String(value)))
+    const store = await membership()
+    if (!store.setBusinessRoles) return { error: "Business roles cannot be set here." }
+    await store.setBusinessRoles(spaceId, email, roles)
+    return saved("/settings/members")
+  } catch (error) {
+    return failed(error, "The business roles were not saved.")
+  }
 }
