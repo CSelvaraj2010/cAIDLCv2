@@ -78,7 +78,7 @@ test("binding takes teams the key can see, refuses others, and unbinds with none
 
 test("Intake lists only the bound teams' issues, and an issue outside them cannot be accepted", async () => {
   const unbound = fake();
-  assert.deepEqual(await trackerIssues(unbound.deps, SPACE), { binding: null, issues: [] });
+  assert.deepEqual(await trackerIssues(unbound.deps, SPACE), { binding: null, sources: [], source: null, issues: [] });
   const { deps, calls } = fake({ bound: { kind: "linear", teams: [{ id: "t1", key: "ENG", name: "Engineering" }] } });
   const listed = await trackerIssues(deps, SPACE, "slug");
   assert.equal(listed.issues[0]?.key, "ENG-12");
@@ -112,7 +112,7 @@ test("delivery comments on the issue; merge comments again and moves it to its c
   assert.deepEqual(calls.completed, ["uuid-1"]);
 });
 
-test("a Jira space binds one project, and accepting an issue copies its small text attachments (slice 27b)", async () => {
+test("a Jira space binds its projects, and accepting an issue copies its small text attachments (slice 27b)", async () => {
   const downloads: string[] = [];
   let binding: TrackerBinding | undefined;
   const jira: Tracker = {
@@ -153,7 +153,8 @@ test("a Jira space binds one project, and accepting an issue copies its small te
       },
     },
   };
-  assert.match(await refusal(bindTrackerTeams(deps, SPACE, ["SHOP", "OPS"], "jira"), 400), /exactly one project/);
+  // Several Jira projects bind together (slice 43).
+  assert.equal((await bindTrackerTeams(deps, SPACE, ["SHOP", "OPS"], "jira"))?.teams.length, 2);
   assert.deepEqual(await bindTrackerTeams(deps, SPACE, ["SHOP"], "jira"), { kind: "jira", teams: [{ id: "10000", key: "SHOP", name: "Shop" }] });
   const accepted = await trackerIssueIntent(deps, SPACE, "SHOP-12");
   assert.deepEqual(accepted.files, [{ name: "cases.json", body: '{"cases": ["a  b"]}' }]);
@@ -166,4 +167,67 @@ test("a Jira space binds one project, and accepting an issue copies its small te
   assert.match(accepted.text, /- \[screen shot\.png\]\(https:\/\/acme\.atlassian\.net\/a\/2\)/);
   assert.equal(accepted.tracker.kind, "jira");
   assert.deepEqual(kinds.at(-1), "jira");
+});
+
+test("several trackers (slice 43): Linear teams and Jira projects bound at once, one Intake tab each, and an issue accepted by its kind", async () => {
+  const bound: TrackerBinding[] = [];
+  const asked: { kind: string | undefined; teams: readonly string[] }[] = [];
+  const fake = (kind: "linear" | "jira") =>
+    ({
+      kind,
+      teams: async () =>
+        kind === "jira"
+          ? [{ id: "1", key: "SHOP", name: "Shop" }, { id: "2", key: "OPS", name: "Ops" }]
+          : [{ id: "l1", key: "ENG", name: "Engineering" }],
+      issues: async (input: { teams: readonly string[] }) => {
+        asked.push({ kind, teams: input.teams });
+        return [];
+      },
+      issue: async (key: string) => ({
+        id: `id-${key}`,
+        key,
+        team: key.split("-")[0] ?? "",
+        title: `Issue ${key}`,
+        description: "",
+        url: `https://example.test/${key}`,
+        state: "Todo",
+        labels: [],
+        comments: [],
+        attachments: [],
+        updatedAt: "2026-12-01T00:00:00.000Z",
+      }),
+      comment: async () => undefined,
+    }) as never;
+  const deps: TrackerDeps = {
+    trackerFor: async (_spaceId, kind) => fake(kind === "jira" ? "jira" : "linear"),
+    space: {
+      tracker: async (_spaceId, kind) => bound.find((binding) => !kind || binding.kind === kind),
+      trackers: async () => [...bound].sort((a, b) => (a.kind === "linear" ? -1 : b.kind === "linear" ? 1 : 0)),
+      bindTracker: async (_spaceId, next, kind) => {
+        const target = next?.kind ?? kind;
+        const at = bound.findIndex((binding) => binding.kind === target);
+        if (at >= 0) bound.splice(at, 1);
+        if (next) bound.push(next);
+      },
+    },
+  };
+  await bindTrackerTeams(deps, SPACE, ["SHOP", "OPS"], "jira");
+  await bindTrackerTeams(deps, SPACE, ["ENG"], "linear");
+  const listed = await trackerIssues(deps, SPACE);
+  assert.deepEqual(listed.sources.map((source) => [source.id, source.label]), [
+    ["linear", "Linear ENG"],
+    ["jira:SHOP", "Jira SHOP"],
+    ["jira:OPS", "Jira OPS"],
+  ]);
+  assert.equal(listed.source, "linear");
+  await trackerIssues(deps, SPACE, undefined, "jira:OPS");
+  assert.deepEqual(asked.at(-1), { kind: "jira", teams: ["OPS"] });
+
+  const accepted = await trackerIssueIntent(deps, SPACE, "OPS-3", "jira");
+  assert.equal(accepted.tracker.kind, "jira");
+  await refusal(trackerIssueIntent(deps, SPACE, "ENG-3", "jira"), 404);
+
+  // Unbinding one kind leaves the other.
+  await bindTrackerTeams(deps, SPACE, [], "linear");
+  assert.deepEqual((await trackerIssues(deps, SPACE)).sources.map((source) => source.id), ["jira:SHOP", "jira:OPS"]);
 });

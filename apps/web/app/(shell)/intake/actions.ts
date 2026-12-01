@@ -16,13 +16,14 @@ export type AcceptState = { error?: string }
  * its key the intent's tracker. With Auto-start on (ADR 0007) the run starts at once with the default
  * scope; otherwise a draft opens in Compose.
  */
-export async function acceptIssueAction(key: string, _previous: AcceptState): Promise<AcceptState> {
+export async function acceptIssueAction(key: string, kind: "linear" | "jira" | undefined, _previous: AcceptState): Promise<AcceptState> {
   let destination: string
   try {
     const { space } = await shellContext()
     if (!space) return { error: "You are not a member of any space yet." }
     const { person } = await authorize(space.id, "start-intent")
-    const issue = await trackerIssueIntent(space.id, key)
+    // The tab the issue was listed on names its tracker (slice 43: Linear and Jira can both be linked).
+    const issue = await trackerIssueIntent(space.id, key, kind)
     const automation = (await (await spaceStore()).get(space.id))?.settings.automation
     if (automation?.autoStart.on && automation.defaultScopeId) {
       const started = await startRun({

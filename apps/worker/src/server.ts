@@ -126,11 +126,11 @@ async function handle(
         return;
       }
       if (parts.length === 2 && parts[1] === "issues" && method === "GET") {
-        send(response, 200, await trackerIssues(tracker, spaceId, url.searchParams.get("q") ?? undefined));
+        send(response, 200, await trackerIssues(tracker, spaceId, url.searchParams.get("q") ?? undefined, url.searchParams.get("source") ?? undefined));
         return;
       }
       if (parts.length === 2 && parts[1] === "issue" && method === "GET") {
-        send(response, 200, await trackerIssueIntent(tracker, spaceId, url.searchParams.get("key") ?? ""));
+        send(response, 200, await trackerIssueIntent(tracker, spaceId, url.searchParams.get("key") ?? "", url.searchParams.get("kind") ?? undefined));
         return;
       }
     }

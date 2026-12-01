@@ -5,7 +5,7 @@ import { roleOn } from "@/lib/auth"
 import { shellContext } from "@/lib/current-space"
 import { pool } from "@/lib/db"
 import { spaceStore } from "@/lib/settings"
-import { trackerIssues, WorkerUnavailable, type TrackerBindingView, type TrackerIssueView } from "@/lib/worker"
+import { trackerIssues, WorkerUnavailable, type TrackerBindingView, type TrackerIssueView, type TrackerSourceView } from "@/lib/worker"
 
 export const dynamic = "force-dynamic"
 
@@ -60,6 +60,7 @@ async function acceptedIn(spaceId: string): Promise<Map<string, Accepted>> {
 export default async function IntakePage({ searchParams }: { searchParams: Promise<Search> }) {
   const params = await searchParams
   const q = (Array.isArray(params.q) ? params.q[0] : params.q) ?? ""
+  const asked = (Array.isArray(params.source) ? params.source[0] : params.source) ?? ""
   const { space, person } = await shellContext()
   if (!space) return <main className="p-6 text-sm text-muted-foreground">You are not a member of any space yet.</main>
   const role = await roleOn(person, space.id)
@@ -67,11 +68,15 @@ export default async function IntakePage({ searchParams }: { searchParams: Promi
   const automation = (await (await spaceStore()).get(space.id))?.settings.automation
   const autoStart = Boolean(automation?.autoStart.on && automation.defaultScopeId)
   let binding: TrackerBindingView | null = null
+  let sources: TrackerSourceView[] = []
+  let source: TrackerSourceView | null = null
   let issues: TrackerIssueView[] = []
   let problem: string | null = null
   try {
-    const listed = await trackerIssues(space.id, q || undefined)
+    const listed = await trackerIssues(space.id, q || undefined, asked || undefined)
     binding = listed.binding
+    sources = listed.sources ?? []
+    source = sources.find((item) => item.id === listed.source) ?? null
     issues = listed.issues
   } catch (error) {
     problem = error instanceof WorkerUnavailable ? error.message : error instanceof Error ? error.message : "The tracker could not be reached."
@@ -82,23 +87,36 @@ export default async function IntakePage({ searchParams }: { searchParams: Promi
       <header className="flex flex-wrap items-center gap-3">
         <h1 className="text-xl font-semibold">Intake</h1>
         {binding ? (
-          <span className="text-muted-foreground">
-            {binding.kind === "jira" ? "Jira" : "Linear"}: {binding.teams.map((team) => team.key).join(", ")}
-          </span>
-        ) : null}
-        {binding ? (
           <form action="/intake" className="ml-auto">
+            {source ? <input type="hidden" name="source" value={source.id} /> : null}
             <input name="q" defaultValue={q} placeholder="Search issues or ENG-123" aria-label="Search issues" className="h-8 w-64 rounded-md border bg-background px-2" />
           </form>
         ) : null}
       </header>
+      {sources.length > 0 ? (
+        // One tab per tracker binding (slice 43, as the sample): Linear's teams together, and each Jira project.
+        <nav aria-label="Tracker" className="inline-flex flex-wrap rounded-md border p-0.5 text-sm">
+          {sources.map((item) => (
+            <Link
+              key={item.id}
+              href={`/intake?source=${encodeURIComponent(item.id)}`}
+              aria-current={source?.id === item.id ? "page" : undefined}
+              className={
+                source?.id === item.id ? "rounded bg-muted px-3 py-1 font-medium" : "rounded px-3 py-1 text-muted-foreground hover:text-foreground"
+              }
+            >
+              {item.label}
+            </Link>
+          ))}
+        </nav>
+      ) : null}
       {problem ? (
         <p className="rounded-md border border-dashed p-6 text-muted-foreground">{problem}</p>
       ) : !binding ? (
         <p className="rounded-md border border-dashed p-6 text-muted-foreground">
           No tracker is linked to this space.{" "}
           <Link href="/settings/trackers" className="font-medium text-brand hover:underline">
-            Link Linear teams or a Jira project in Space settings
+            Link Linear teams or Jira projects in Space settings
           </Link>{" "}
           and their open issues appear here.
         </p>
@@ -142,7 +160,7 @@ export default async function IntakePage({ searchParams }: { searchParams: Promi
                     {done.label}
                   </Link>
                 ) : canStart ? (
-                  <AcceptButton issueKey={issue.key} autoStart={autoStart} />
+                  <AcceptButton issueKey={issue.key} kind={source?.kind} autoStart={autoStart} />
                 ) : null}
               </li>
             )

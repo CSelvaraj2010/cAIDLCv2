@@ -98,6 +98,15 @@ export class PostgresSpace implements SpaceStore {
         teams jsonb not null,
         updated_at timestamptz not null default now()
       )`);
+    // Slice 43, as the sample: several trackers per space, one binding of each kind.
+    const trackerKey = await this.pool.query<{ n: number }>(
+      `select count(*)::int as n from information_schema.key_column_usage
+        where table_name = 'space_trackers' and constraint_name = 'space_trackers_pkey'`,
+    );
+    if ((trackerKey.rows[0]?.n ?? 0) < 2) {
+      await this.pool.query(`alter table space_trackers drop constraint if exists space_trackers_pkey`);
+      await this.pool.query(`alter table space_trackers add constraint space_trackers_pkey primary key (space_id, kind)`);
+    }
   }
 
   /** Name and description, for Space settings > General. */
@@ -243,10 +252,18 @@ export class PostgresSpace implements SpaceStore {
     return result.rows[0]?.verified_at?.toISOString() ?? null;
   }
 
-  async tracker(spaceId: string): Promise<TrackerBinding | undefined> {
-    const result = await this.pool.query<{ kind: string; teams: unknown }>("select kind, teams from space_trackers where space_id = $1", [spaceId]);
-    const row = result.rows[0];
-    return row ? trackerBindingSchema.parse({ kind: row.kind, teams: row.teams }) : undefined;
+  /** The space's tracker of one kind, or its first (Linear, then Jira). */
+  async tracker(spaceId: string, kind?: TrackerBinding["kind"]): Promise<TrackerBinding | undefined> {
+    return (await this.trackers(spaceId)).find((binding) => !kind || binding.kind === kind);
+  }
+
+  /** Every tracker the space binds (slice 43): Linear teams, and Jira projects, each kind at most once. */
+  async trackers(spaceId: string): Promise<TrackerBinding[]> {
+    const result = await this.pool.query<{ kind: string; teams: unknown }>(
+      "select kind, teams from space_trackers where space_id = $1 order by case kind when 'linear' then 0 else 1 end",
+      [spaceId],
+    );
+    return result.rows.map((row) => trackerBindingSchema.parse({ kind: row.kind, teams: row.teams }));
   }
 
   /** The workflow version the space's new intents walk (slice 30). Unset is the baseline. */
@@ -314,7 +331,9 @@ export class PostgresSpace implements SpaceStore {
        left join lateral (
          select host, url, base_branch from space_repositories where space_id = s.id order by position, name limit 1
        ) r on true
-       left join space_trackers t on t.space_id = s.id
+       left join lateral (
+         select kind, teams from space_trackers where space_id = s.id order by case kind when 'linear' then 0 else 1 end limit 1
+       ) t on true
        where $1::uuid is null or s.tenant_id = $1::uuid
        order by s.name`,
       [tenantId ?? null],
@@ -330,16 +349,19 @@ export class PostgresSpace implements SpaceStore {
     }));
   }
 
-  /** Binds the space's tracker, or removes the binding with null. */
-  async bindTracker(spaceId: string, binding: TrackerBinding | null): Promise<void> {
+  /**
+   * Binds one kind of tracker (slice 43: a space may bind Linear and Jira at once), replacing that kind's binding.
+   * Null removes the binding of the kind named, or every binding with no kind.
+   */
+  async bindTracker(spaceId: string, binding: TrackerBinding | null, kind?: TrackerBinding["kind"]): Promise<void> {
     if (!binding) {
-      await this.pool.query("delete from space_trackers where space_id = $1", [spaceId]);
+      await this.pool.query("delete from space_trackers where space_id = $1 and ($2::text is null or kind = $2)", [spaceId, kind ?? null]);
       return;
     }
     const parsed = trackerBindingSchema.parse(binding);
     await this.pool.query(
       `insert into space_trackers (space_id, kind, teams) values ($1, $2, $3::jsonb)
-       on conflict (space_id) do update set kind = excluded.kind, teams = excluded.teams, updated_at = now()`,
+       on conflict (space_id, kind) do update set teams = excluded.teams, updated_at = now()`,
       [spaceId, parsed.kind, JSON.stringify(parsed.teams)],
     );
   }
