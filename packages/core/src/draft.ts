@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { cliIdSchema } from "./space.js";
+import { intentRepositorySchema } from "./repository.js";
 import { intentTrackerSchema, type IntentTracker } from "./tracker.js";
 
 /**
@@ -51,12 +52,14 @@ export const draftSchema = z.object({
   tracker: intentTrackerSchema.nullable().default(null),
   /** The agent CLI this intent runs (slice 39): chosen in Compose, never filled in for the person. */
   cli: cliIdSchema.nullable().default(null),
+  /** Per-repository choices (slice 41): another base branch, and repository directories for a sparse checkout. */
+  repositories: z.array(intentRepositorySchema).max(20).default([]),
 });
 
 export type Draft = z.infer<typeof draftSchema>;
 
 export const draftUpdateSchema = draftSchema
-  .pick({ text: true, scopeId: true, depth: true, testStrategy: true, skipStages: true, attachments: true, cli: true })
+  .pick({ text: true, scopeId: true, depth: true, testStrategy: true, skipStages: true, attachments: true, cli: true, repositories: true })
   .partial();
 
 export type DraftUpdate = z.infer<typeof draftUpdateSchema>;

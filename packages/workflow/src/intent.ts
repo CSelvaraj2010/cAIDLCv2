@@ -518,14 +518,25 @@ function intentHandler(
         const binding = await spaces.repository(input.spaceId);
         if (!binding) return null;
         const name = intentBranch(input.text, runId);
+        // The intent's own choices for this repository (slice 41): another base branch, and repository directories.
+        const chosen = (input.repositories ?? []).find((item) => item.name === binding.name);
+        const base = chosen?.baseBranch ?? binding.baseBranch;
+        const directories = chosen?.directories ?? [];
         await execution.appendEvent(runId, "branch-opened", {
           repository: binding.name,
-          base: binding.baseBranch,
+          base,
           branch: name,
+          ...(directories.length > 0 ? { directories } : {}),
           ...(restarted?.seed ? { from: restarted.seed } : {}),
         });
-        return { repository: binding.name, url: binding.url, base: binding.baseBranch, name, host: binding.host };
+        return { repository: binding.name, url: binding.url, base, name, host: binding.host, directories };
       });
+
+      /** The repository directories this run checks out (slice 41); runs opened before it check out everything. */
+      const dirsOf = (opened: unknown): string[] => {
+        const dirs = (opened as { directories?: unknown } | null)?.directories;
+        return Array.isArray(dirs) ? dirs.filter((dir): dir is string => typeof dir === "string") : [];
+      };
 
       /** The host's access for this run's repository. Branches opened before slice 24 are local. */
       const access = async (): Promise<{ auth: GitAuth | null; provider: PullRequestProvider | null }> => {
@@ -550,6 +561,7 @@ function intentHandler(
           branch: branch.name,
           message: checkpointMessage({ stageId, executionId: runId, outcome, ...(summary ? { summary } : {}) }),
           auth: (await access()).auth,
+          directories: dirsOf(branch),
         });
         await execution.appendEvent(runId, "stage-committed", {
           stageInstanceId,
@@ -613,7 +625,7 @@ function intentHandler(
           // The reviewer checks the artifact's claims against the same branch the stage worked on.
           if (branch) {
             const workspace = await stage.sandbox.hostWorkspace(sandbox.id);
-            await prepareCheckout({ remote: branch.url, base: branch.base, branch: branch.name, dir: path.join(workspace, REPO_DIR), auth: (await access()).auth });
+            await prepareCheckout({ remote: branch.url, base: branch.base, branch: branch.name, dir: path.join(workspace, REPO_DIR), auth: (await access()).auth, directories: dirsOf(branch) });
           }
           await stage.sandbox.writeFile(sandbox.id, PROMPT_FILE, prompt);
           mcp = await stage.openMcp({
@@ -1049,7 +1061,7 @@ function intentHandler(
                       wave,
                       attempt,
                       feedback: laneFeedback.get(laneId) ?? null,
-                      branch: branch && name && from ? { repository: branch.repository, url: branch.url, base: from, name, host: branch.host ?? "local" } : null,
+                      branch: branch && name && from ? { repository: branch.repository, url: branch.url, base: from, name, host: branch.host ?? "local", directories: dirsOf(branch) } : null,
                       stages: laneStages,
                       pinned: pinned as Record<string, unknown>,
                       ceremony: ceremony as Record<string, unknown>,
@@ -1224,6 +1236,7 @@ function intentHandler(
                 dir: path.join(workspace, REPO_DIR),
                 seed: restarted?.seed ?? null,
                 auth: (await access()).auth,
+                directories: dirsOf(branch),
               });
             } catch (error) {
               await failStage(stageInstanceId, stageId, provisioned.id, error);
@@ -1278,7 +1291,7 @@ function intentHandler(
                 leadAgent: lead ?? null,
                 supportAgents: support,
                 rules,
-                repository: branch ? { name: branch.repository, branch: branch.name } : null,
+                repository: branch ? { name: branch.repository, branch: branch.name, directories: dirsOf(branch) } : null,
                 gates: {
                   planApproval: ceremony.planApproval
                     ? { answer: (await execution.gates(runId)).find((gate) => gate.gateId === "plan-approval")?.answer ?? null }
@@ -1479,6 +1492,7 @@ function intentHandler(
                   branch: branch.name,
                   dir: path.join(workspace, REPO_DIR),
                   auth: (await access()).auth,
+                  directories: dirsOf(branch),
                 });
               } catch (error) {
                 await failStage(stageInstanceId, stageId, resumedBox.id, error);

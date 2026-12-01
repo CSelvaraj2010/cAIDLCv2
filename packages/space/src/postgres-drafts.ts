@@ -36,13 +36,14 @@ type Row = {
   updated_at: Date;
   tracker: unknown;
   cli: string | null;
+  repositories: unknown;
 };
 
 /** A draft nobody typed in, scoped, attached to, or seeded from a tracker. */
 const UNTOUCHED =
-  "btrim(text) = '' and scope_id is null and attachments = '[]'::jsonb and skip_stages = '[]'::jsonb and tracker is null and depth is null and test_strategy is null and cli is null";
+  "btrim(text) = '' and scope_id is null and attachments = '[]'::jsonb and skip_stages = '[]'::jsonb and tracker is null and depth is null and test_strategy is null and cli is null and repositories = '[]'::jsonb";
 
-const columns = "id, space_id, text, scope_id, depth, test_strategy, skip_stages, attachments, status, run_id, created_by, updated_at, tracker, cli";
+const columns = "id, space_id, text, scope_id, depth, test_strategy, skip_stages, attachments, status, run_id, created_by, updated_at, tracker, cli, repositories";
 
 /** Draft intents (ADR 0002): what members compose before a run starts. */
 export class PostgresDrafts implements DraftStore {
@@ -54,6 +55,8 @@ export class PostgresDrafts implements DraftStore {
     await this.pool.query("alter table intent_drafts add column if not exists tracker jsonb");
     // Slice 39: the agent CLI chosen in Compose.
     await this.pool.query("alter table intent_drafts add column if not exists cli text");
+    // Slice 41: per-repository base branch and directories.
+    await this.pool.query("alter table intent_drafts add column if not exists repositories jsonb not null default '[]'::jsonb");
   }
 
   async create(
@@ -99,9 +102,9 @@ export class PostgresDrafts implements DraftStore {
     const next = draftSchema.parse({ ...current, ...parsed });
     await this.pool.query(
       `update intent_drafts set text = $2, scope_id = $3, depth = $4, test_strategy = $5, skip_stages = $6::jsonb,
-         attachments = $7::jsonb, cli = $8, updated_at = now()
+         attachments = $7::jsonb, cli = $8, repositories = $9::jsonb, updated_at = now()
        where id = $1 and status = 'DRAFT'`,
-      [id, next.text, next.scopeId, next.depth, next.testStrategy, JSON.stringify(next.skipStages), JSON.stringify(next.attachments), next.cli],
+      [id, next.text, next.scopeId, next.depth, next.testStrategy, JSON.stringify(next.skipStages), JSON.stringify(next.attachments), next.cli, JSON.stringify(next.repositories)],
     );
     const saved = await this.get(id);
     if (!saved) throw new Error(`Draft ${id} does not exist`);
@@ -147,6 +150,7 @@ function toDraft(row: Row): Draft {
     createdBy: row.created_by,
     updatedAt: row.updated_at.toISOString(),
     cli: row.cli,
+    repositories: row.repositories ?? [],
     tracker: row.tracker ?? null,
   });
 }

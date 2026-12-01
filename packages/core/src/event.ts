@@ -6,6 +6,7 @@ import { gateDecisionSchema } from "./gate-decision.js";
 import { workflowPinSchema } from "./catalog.js";
 import { imageRefSchema } from "./tenant-settings.js";
 import { cliIdSchema, modelIdPattern } from "./space.js";
+import { intentRepositorySchema } from "./repository.js";
 
 export const eventTypes = ["user", "assistant", "tool_call", "tool_result", "artifact", "plan"] as const;
 
@@ -54,7 +55,15 @@ export const laneInputSchema = z.object({
   attempt: z.number().int().positive().default(1),
   /** The lane's branch, made from `base` (the intent branch once it exists). Null without a repository. */
   branch: z
-    .object({ repository: z.string(), url: z.string(), base: z.string(), name: z.string(), host: z.string() })
+    .object({
+      repository: z.string(),
+      url: z.string(),
+      base: z.string(),
+      name: z.string(),
+      host: z.string(),
+      /** The intent's repository directories (slice 41): the lane checks out only these. */
+      directories: z.array(z.string()).default([]),
+    })
     .nullable(),
   stages: z
     .array(z.object({ stageId: z.string().min(1), phaseId: z.string().min(1), blockOwner: z.string().min(1), blockVersion: z.number().int().positive() }))
@@ -96,6 +105,8 @@ export const intentInputSchema = z.object({
   lane: laneInputSchema.optional(),
   /** The published toolchain image the space picked (slice 31). Absent, stages run in the standard image. */
   toolchain: z.object({ id: z.string().min(1).max(40), image: imageRefSchema }).optional(),
+  /** Per-repository choices for this intent (slice 41): a base branch, and directories for a sparse checkout. */
+  repositories: z.array(intentRepositorySchema).max(20).optional(),
   /** The CLI and model chosen for this intent in Compose (slice 39); absent, the run uses the space's recommended CLI. */
   agent: z.object({ cli: cliIdSchema, model: z.string().regex(modelIdPattern) }).optional(),
 });

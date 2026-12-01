@@ -5,7 +5,9 @@ import { redirect } from "next/navigation"
 import {
   MAX_ATTACHMENTS,
   attachmentSchema,
+  cliIdSchema,
   depthSchema,
+  intentRepositorySchema,
   draftProblems,
   testStrategySchema,
   type Draft,
@@ -60,6 +62,13 @@ export async function saveDraftAction(draftId: string, change: DraftUpdate): Pro
       if (change.attachments.length > MAX_ATTACHMENTS) return { error: `Attach at most ${MAX_ATTACHMENTS} files.` }
       parsed.attachments = change.attachments.map((attachment) => attachmentSchema.parse(attachment))
     }
+    // The agent CLI (slice 39) and per-repository choices (slice 41) save here when the draft is not shared live.
+    if (change.cli !== undefined) parsed.cli = change.cli === null ? null : cliIdSchema.parse(change.cli)
+    if (change.repositories !== undefined) {
+      const chosen = intentRepositorySchema.array().max(20).safeParse(change.repositories)
+      if (!chosen.success) return { error: chosen.error.issues.map((issue) => issue.message).join(" ") }
+      parsed.repositories = chosen.data
+    }
     await (await drafts()).update(draftId, parsed)
     return { saved: new Date().toISOString() }
   } catch (error) {
@@ -110,6 +119,8 @@ export async function startDraftAction(draftId: string): Promise<DraftActionStat
       startedBy: personId,
       // The CLI chosen in Compose (slice 39); the worker resolves its model for this space.
       ...(draft.cli ? { cli: draft.cli } : {}),
+      // Another base branch, or repository directories, for this intent (slice 41).
+      ...(draft.repositories.length > 0 ? { repositories: draft.repositories } : {}),
       ...(draft.tracker ? { tracker: draft.tracker } : {}),
       // The run walks the version whose stages this draft was composed against.
       ...(workflow ? { workflow: workflow.pin } : {}),

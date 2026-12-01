@@ -72,7 +72,7 @@ export type StagePromptInput = {
   supportAgents: PromptBlock[];
   rules: (PromptBlock & { layer: string })[];
   /** The checkout the stage works in, or null when the space has no bound repository. */
-  repository?: { name: string; branch: string } | null;
+  repository?: { name: string; branch: string; directories?: readonly string[] } | null;
   /** How this run's gates are set. The engine runs them outside the stage. */
   gates?: {
     planApproval: "off" | { answer: string | null };
@@ -111,6 +111,11 @@ export function assembleStagePrompt(input: StagePromptInput): string {
       ...(input.repository
         ? [
             `- Your working directory is a checkout of the ${input.repository.name} repository on branch ${input.repository.branch}. Read and edit source files there directly.`,
+            ...(input.repository.directories && input.repository.directories.length > 0
+              ? [
+                  `- Only these directories are checked out: ${input.repository.directories.join(", ")}. Work inside them; changes anywhere else are not recorded.`,
+                ]
+              : []),
             "- Change source files only when this stage's definition calls for code changes; stages before code generation analyse and record, they do not fix.",
             "- Do not run git commands. The engine commits and pushes your changes after the stage.",
           ]
