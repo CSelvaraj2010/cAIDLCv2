@@ -461,20 +461,35 @@ function intentHandler(
               | undefined;
             const retired = await artifacts.retireExcept(input.sessionId, carried);
             await graph.retire?.(input.sessionId);
-            // The new branch starts at the last commit a carried stage made on the earlier branch.
-            const opened = [...earlier].reverse().find((event) => event.type === "branch-opened")?.payload as { branch?: string } | undefined;
-            const lastCommit = [...earlier]
-              .reverse()
-              .find((event) => {
-                const payload = event.payload as { stageId?: string; commit?: string | null };
-                return event.type === "stage-committed" && !!payload.commit && carried.includes(payload.stageId ?? "");
+            // The new branch starts at the last commit a carried stage made on the earlier branch, in each repository
+            // (slice 42): the first branch opened is the lead repository; a commit naming no repository is the lead's.
+            const openedAll = earlier
+              .filter((event) => event.type === "branch-opened")
+              .map((event) => event.payload as { branch?: string; repository?: string });
+            const opened = openedAll[0];
+            const leadRepository = opened?.repository;
+            const lastCommitIn = (repository: string | undefined) =>
+              [...earlier].reverse().find((event) => {
+                const payload = event.payload as { stageId?: string; commit?: string | null; repository?: string };
+                return (
+                  event.type === "stage-committed" &&
+                  !!payload.commit &&
+                  carried.includes(payload.stageId ?? "") &&
+                  (payload.repository ?? leadRepository) === repository
+                );
               })?.payload as { commit?: string } | undefined;
+            const lastCommit = lastCommitIn(leadRepository);
             const seed =
               lastCommit?.commit && opened?.branch
                 ? { branch: opened.branch, commit: lastCommit.commit }
                 : carried.length > 0 && prepared?.seed
                   ? prepared.seed
                   : null;
+            const seeds: Record<string, { branch: string; commit: string }> = {};
+            for (const other of openedAll.slice(1)) {
+              const commit = other.repository ? lastCommitIn(other.repository)?.commit : undefined;
+              if (other.repository && other.branch && commit) seeds[other.repository] = { branch: other.branch, commit };
+            }
             // Answers carried from the earlier run (and its own restart), then the revised answers in their place.
             const answers: { stageId: string; text: string; answer: string }[] = (prepared?.answers ?? []).filter((item) =>
               carried.includes(item.stageId),
@@ -506,30 +521,39 @@ function intentHandler(
               carried,
               retired,
               seed,
+              ...(Object.keys(seeds).length > 0 ? { seeds } : {}),
               answers,
               revised: restart.revisedAnswers,
             });
-            return { carried, seed, answers, notes };
+            return { carried, seed, seeds, answers, notes };
           })
         : null;
       const carriedStages = new Set(restarted?.carried ?? []);
 
       const branch = lane ? (lane.branch as never) : await step.run("open-branch", async () => {
-        const binding = await spaces.repository(input.spaceId);
-        if (!binding) return null;
+        // Every repository the space binds (slice 42), the first one leading; a store before it binds one.
+        const bindings = spaces.repositories ? await spaces.repositories(input.spaceId) : [];
+        const first = bindings[0] ?? (await spaces.repository(input.spaceId));
+        if (!first) return null;
         const name = intentBranch(input.text, runId);
-        // The intent's own choices for this repository (slice 41): another base branch, and repository directories.
-        const chosen = (input.repositories ?? []).find((item) => item.name === binding.name);
-        const base = chosen?.baseBranch ?? binding.baseBranch;
-        const directories = chosen?.directories ?? [];
-        await execution.appendEvent(runId, "branch-opened", {
-          repository: binding.name,
-          base,
-          branch: name,
-          ...(directories.length > 0 ? { directories } : {}),
-          ...(restarted?.seed ? { from: restarted.seed } : {}),
-        });
-        return { repository: binding.name, url: binding.url, base, name, host: binding.host, directories };
+        const open = async (binding: RepositoryBinding, seed: unknown) => {
+          // The intent's own choices for this repository (slice 41): another base branch, and repository directories.
+          const chosen = (input.repositories ?? []).find((item) => item.name === binding.name);
+          const base = chosen?.baseBranch ?? binding.baseBranch;
+          const directories = chosen?.directories ?? [];
+          await execution.appendEvent(runId, "branch-opened", {
+            repository: binding.name,
+            base,
+            branch: name,
+            ...(directories.length > 0 ? { directories } : {}),
+            ...(seed ? { from: seed } : {}),
+          });
+          return { repository: binding.name, url: binding.url, base, name, host: binding.host, directories };
+        };
+        const lead = await open(first, restarted?.seed);
+        const extras = [];
+        for (const binding of bindings.slice(1)) extras.push(await open(binding, restarted?.seeds?.[binding.name]));
+        return { ...lead, extras };
       });
 
       /** The repository directories this run checks out (slice 41); runs opened before it check out everything. */
@@ -538,15 +562,47 @@ function intentHandler(
         return Array.isArray(dirs) ? dirs.filter((dir): dir is string => typeof dir === "string") : [];
       };
 
-      /** The host's access for this run's repository. Branches opened before slice 24 are local. */
-      const access = async (): Promise<{ auth: GitAuth | null; provider: PullRequestProvider | null }> => {
-        if (!branch || !stage.repositoryAccess) return { auth: null, provider: null };
-        const host = (branch as { host?: RepositoryHost }).host ?? "local";
+      /** The repositories this run works on (slice 42): the lead one, then the space's further ones. */
+      type OpenedRepository = { repository: string; url: string; base: string; name: string; host?: string; directories?: string[] };
+      const reposOf = (opened: unknown): OpenedRepository[] => {
+        if (!opened) return [];
+        const extras = (opened as { extras?: unknown }).extras;
+        return [opened as OpenedRepository, ...(Array.isArray(extras) ? (extras as OpenedRepository[]) : [])];
+      };
+      const repos = reposOf(branch);
+      /** One repository's checkout: the workspace's repo folder, or with several, a folder per repository inside it. */
+      const checkoutOf = (workspace: string, repo: OpenedRepository) =>
+        repos.length > 1 ? path.join(workspace, REPO_DIR, repo.repository) : path.join(workspace, REPO_DIR);
+
+      /** The host's access for a repository. Branches opened before slice 24 are local. */
+      const accessOf = async (repo: OpenedRepository | null): Promise<{ auth: GitAuth | null; provider: PullRequestProvider | null }> => {
+        if (!repo || !stage.repositoryAccess) return { auth: null, provider: null };
+        const host = (repo.host ?? "local") as RepositoryHost;
         if (host === "local") return { auth: null, provider: null };
-        return stage.repositoryAccess(input.spaceId, { name: branch.repository, url: branch.url, baseBranch: branch.base, host });
+        return stage.repositoryAccess(input.spaceId, { name: repo.repository, url: repo.url, baseBranch: repo.base, host });
+      };
+      /** The lead repository's access. */
+      const access = () => accessOf(repos[0] ?? null);
+
+      /** Checks out every repository into a workspace; returns the lead one's checkout. */
+      const checkoutAll = async (workspace: string, seed?: { branch: string; commit: string } | null) => {
+        let lead: Awaited<ReturnType<typeof prepareCheckout>> | null = null;
+        for (const [index, repo] of repos.entries()) {
+          const done = await prepareCheckout({
+            remote: repo.url,
+            base: repo.base,
+            branch: repo.name,
+            dir: checkoutOf(workspace, repo),
+            seed: index === 0 ? (seed ?? null) : (restarted?.seeds?.[repo.repository] ?? null),
+            auth: (await accessOf(repo)).auth,
+            directories: dirsOf(repo),
+          });
+          if (index === 0) lead = done;
+        }
+        return lead as Awaited<ReturnType<typeof prepareCheckout>>;
       };
 
-      /** Commits what a stage left in its checkout and pushes the intent branch. */
+      /** Commits what a stage left in each checkout and pushes each intent branch. */
       const commitStage = async (
         stageInstanceId: string,
         stageId: string,
@@ -556,22 +612,30 @@ function intentHandler(
       ) => {
         if (!branch) return null;
         const workspace = await stage.sandbox.hostWorkspace(sandboxId);
-        const saved = await checkpoint({
-          dir: path.join(workspace, REPO_DIR),
-          branch: branch.name,
-          message: checkpointMessage({ stageId, executionId: runId, outcome, ...(summary ? { summary } : {}) }),
-          auth: (await access()).auth,
-          directories: dirsOf(branch),
-        });
-        await execution.appendEvent(runId, "stage-committed", {
-          stageInstanceId,
-          stageId,
-          outcome,
-          branch: branch.name,
-          commit: saved.commit,
-          changes: saved.changes,
-        });
-        return saved;
+        let commit: string | null = null;
+        const changes: { status: string; path: string }[] = [];
+        for (const repo of repos) {
+          const saved = await checkpoint({
+            dir: checkoutOf(workspace, repo),
+            branch: repo.name,
+            message: checkpointMessage({ stageId, executionId: runId, outcome, ...(summary ? { summary } : {}) }),
+            auth: (await accessOf(repo)).auth,
+            directories: dirsOf(repo),
+          });
+          await execution.appendEvent(runId, "stage-committed", {
+            stageInstanceId,
+            stageId,
+            outcome,
+            ...(repos.length > 1 ? { repository: repo.repository } : {}),
+            branch: repo.name,
+            commit: saved.commit,
+            changes: saved.changes,
+          });
+          commit ??= saved.commit;
+          // With several repositories, a path names its repository folder, as the stage saw it.
+          changes.push(...saved.changes.map((change) => (repos.length > 1 ? { ...change, path: `${repo.repository}/${change.path}` } : change)));
+        }
+        return { commit, changes };
       };
 
       const failClosed = async (stageInstanceId: string, stageId: string, error: unknown): Promise<void> => {
@@ -625,7 +689,7 @@ function intentHandler(
           // The reviewer checks the artifact's claims against the same branch the stage worked on.
           if (branch) {
             const workspace = await stage.sandbox.hostWorkspace(sandbox.id);
-            await prepareCheckout({ remote: branch.url, base: branch.base, branch: branch.name, dir: path.join(workspace, REPO_DIR), auth: (await access()).auth, directories: dirsOf(branch) });
+            await checkoutAll(workspace);
           }
           await stage.sandbox.writeFile(sandbox.id, PROMPT_FILE, prompt);
           mcp = await stage.openMcp({
@@ -1044,8 +1108,13 @@ function intentHandler(
                 if (next.start.length === 0) return { started: [] as string[], done: next.done };
                 const wave = Math.max(0, ...records.map((record) => record.wave ?? 0)) + 1;
                 // Each wave branches from the intent branch as integrated so far (the base before the first).
-                const auth = (await access()).auth;
-                const from = branch ? ((await remoteHasBranch(branch.url, branch.name, auth)) ? branch.name : branch.base) : null;
+                // In each repository (slice 42): its integrated intent branch, or its base before the first wave.
+                const fromOf = new Map<string, string>();
+                for (const repo of repos) {
+                  const auth = (await accessOf(repo)).auth;
+                  fromOf.set(repo.repository, (await remoteHasBranch(repo.url, repo.name, auth)) ? repo.name : repo.base);
+                }
+                const from = branch ? (fromOf.get(repos[0]?.repository ?? "") ?? null) : null;
                 const { restart: _restart, autoStarted: _autoStarted, tracker: _tracker, draftId: _draftId, ...carried } = input;
                 for (const laneId of next.start) {
                   const unit = unitsForLanes.find((item) => item.id === laneId);
@@ -1061,7 +1130,25 @@ function intentHandler(
                       wave,
                       attempt,
                       feedback: laneFeedback.get(laneId) ?? null,
-                      branch: branch && name && from ? { repository: branch.repository, url: branch.url, base: from, name, host: branch.host ?? "local", directories: dirsOf(branch) } : null,
+                      branch:
+                        branch && name && from
+                          ? {
+                              repository: branch.repository,
+                              url: branch.url,
+                              base: from,
+                              name,
+                              host: branch.host ?? "local",
+                              directories: dirsOf(branch),
+                              extras: repos.slice(1).map((repo) => ({
+                                repository: repo.repository,
+                                url: repo.url,
+                                base: fromOf.get(repo.repository) ?? repo.base,
+                                name,
+                                host: repo.host ?? "local",
+                                directories: dirsOf(repo),
+                              })),
+                            }
+                          : null,
                       stages: laneStages,
                       pinned: pinned as Record<string, unknown>,
                       ceremony: ceremony as Record<string, unknown>,
@@ -1109,15 +1196,18 @@ function intentHandler(
                   }
                   if (branch && record?.branch) {
                     try {
-                      await integrateBranch({
-                        remote: branch.url,
-                        base: branch.base,
-                        into: branch.name,
-                        from: record.branch,
-                        dir: path.join(tmpdir(), "caidlc-integrate", `${runId}-${item.laneId}`),
-                        message: `Integrate unit ${item.laneId}\n\nAIDLC-Execution: ${runId}\nAIDLC-Lane: ${item.laneId}`,
-                        auth: (await access()).auth,
-                      });
+                      // Each repository's lane branch merges into its intent branch (slice 42), one repository at a time.
+                      for (const repo of repos) {
+                        await integrateBranch({
+                          remote: repo.url,
+                          base: repo.base,
+                          into: repo.name,
+                          from: record.branch,
+                          dir: path.join(tmpdir(), "caidlc-integrate", `${runId}-${item.laneId}-${repo.repository}`),
+                          message: `Integrate unit ${item.laneId}\n\nAIDLC-Execution: ${runId}\nAIDLC-Lane: ${item.laneId}`,
+                          auth: (await accessOf(repo)).auth,
+                        });
+                      }
                     } catch (error) {
                       const message = error instanceof Error ? error.message : String(error);
                       await execution.setLane(runId, item.laneId, { status: "FAILED" });
@@ -1229,15 +1319,7 @@ function intentHandler(
             if (!branch) return null;
             try {
               const workspace = await stage.sandbox.hostWorkspace(provisioned.id);
-              return await prepareCheckout({
-                remote: branch.url,
-                base: branch.base,
-                branch: branch.name,
-                dir: path.join(workspace, REPO_DIR),
-                seed: restarted?.seed ?? null,
-                auth: (await access()).auth,
-                directories: dirsOf(branch),
-              });
+              return await checkoutAll(workspace, restarted?.seed ?? null);
             } catch (error) {
               await failStage(stageInstanceId, stageId, provisioned.id, error);
               throw error;
@@ -1291,7 +1373,14 @@ function intentHandler(
                 leadAgent: lead ?? null,
                 supportAgents: support,
                 rules,
-                repository: branch ? { name: branch.repository, branch: branch.name, directories: dirsOf(branch) } : null,
+                repository: branch
+                  ? {
+                      name: branch.repository,
+                      branch: branch.name,
+                      directories: dirsOf(branch),
+                      others: repos.slice(1).map((repo) => ({ name: repo.repository, directories: dirsOf(repo) })),
+                    }
+                  : null,
                 gates: {
                   planApproval: ceremony.planApproval
                     ? { answer: (await execution.gates(runId)).find((gate) => gate.gateId === "plan-approval")?.answer ?? null }
@@ -1486,14 +1575,7 @@ function intentHandler(
               if (!branch) return null;
               try {
                 const workspace = await stage.sandbox.hostWorkspace(resumedBox.id);
-                return await prepareCheckout({
-                  remote: branch.url,
-                  base: branch.base,
-                  branch: branch.name,
-                  dir: path.join(workspace, REPO_DIR),
-                  auth: (await access()).auth,
-                  directories: dirsOf(branch),
-                });
+                return await checkoutAll(workspace);
               } catch (error) {
                 await failStage(stageInstanceId, stageId, resumedBox.id, error);
                 throw error;
@@ -2280,6 +2362,49 @@ function intentHandler(
             // (slice 26): it gets a PR wait and a Review card, which close when the branch is merged.
             if (!hosted.provider && record.pullRequests.length === 0 && files.length > 0) {
               record.pullRequests.push({ id: "1", unitIds: record.units.map((unit) => unit.id), head: branch.name, host: "local" });
+            }
+          }
+          // The space's further repositories (slice 42): each branch that changed files gets its own pull request,
+          // named with its repository so two hosts' numbers never collide.
+          for (const repo of repos.slice(1)) {
+            const repoAccess = await accessOf(repo);
+            const repoHead = await remoteBranchHead(repo.url, repo.name, repoAccess.auth);
+            const repoFiles = repoHead
+              ? await branchChanges({
+                  remote: repo.url,
+                  base: repo.base,
+                  branch: repo.name,
+                  scratch: path.join(root, `branch-${repo.repository}.git`),
+                  auth: repoAccess.auth,
+                })
+              : [];
+            record.branches = [...(record.branches ?? []), { repository: repo.repository, name: repo.name, base: repo.base, head: repoHead, files: repoFiles }];
+            if (repoFiles.length === 0) continue;
+            if (repoAccess.provider) {
+              const opened = await openHostedDelivery({
+                remote: repo.url,
+                auth: repoAccess.auth,
+                base: repo.base,
+                branch: repo.name,
+                strategy: "intent-pr",
+                units,
+                environments: [],
+                provider: repoAccess.provider,
+                title: (input.text.trim().split(/\r?\n/)[0] ?? "AI-DLC intent").slice(0, 200),
+                body: [input.text.trim(), "", "---", `Opened by the AI-DLC engine for run \`${runId}\` in ${repo.repository} (${input.scopeId} scope).`].join("\n"),
+                scratch: path.join(root, `hosted-${repo.repository}`),
+              });
+              for (const request of opened.pullRequests) {
+                record.pullRequests.push({ ...request, id: `${repo.repository}:${request.id}`, repository: repo.repository });
+              }
+            } else {
+              record.pullRequests.push({
+                id: `${repo.repository}:1`,
+                unitIds: record.units.map((unit) => unit.id),
+                head: repo.name,
+                host: "local",
+                repository: repo.repository,
+              });
             }
           }
           await execution.recordDelivery(runId, record);

@@ -210,8 +210,10 @@ export async function suggestCompose(request: {
 }
 
 /** Binds a space to a repository; the worker checks the base branch exists on the remote. */
-/** The space's repository and its branches (slice 41), or null with no repository bound. */
-export async function repositoryBranches(spaceId: string): Promise<{ repository: string; baseBranch: string; branches: string[] } | null> {
+/** The space's repositories and their branches (slices 41, 42). */
+export async function repositoryBranches(
+  spaceId: string,
+): Promise<{ repositories: { repository: string; baseBranch: string; branches: string[]; error?: string }[] }> {
   return call("GET", `repository/branches?spaceId=${encodeURIComponent(spaceId)}`, undefined, 30_000)
 }
 
@@ -226,8 +228,13 @@ export async function deleteSpace(spaceId: string): Promise<{ intents: number; r
 }
 
 /** Verify (slice 35): checks the space's current binding again without changing it. */
-export async function verifyRepository(spaceId: string): Promise<{ verifiedAt: string | null }> {
-  return call("POST", "repository/verify", { spaceId }, 30_000)
+export async function verifyRepository(spaceId: string, name?: string): Promise<{ verifiedAt: string | null }> {
+  return call("POST", "repository/verify", { spaceId, ...(name ? { name } : {}) }, 30_000)
+}
+
+/** Removes one of a space's repositories (slice 42). */
+export async function removeRepository(spaceId: string, name: string): Promise<void> {
+  await call("DELETE", `repository?spaceId=${encodeURIComponent(spaceId)}&name=${encodeURIComponent(name)}`, undefined, 30_000)
 }
 
 export async function bindRepository(request: { spaceId: string; url: string; baseBranch: string; name: string; host: string }): Promise<void> {

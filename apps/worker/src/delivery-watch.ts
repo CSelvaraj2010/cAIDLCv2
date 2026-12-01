@@ -83,9 +83,14 @@ export async function checkDelivery(deps: WatchDeps, runId: string, now = new Da
   if (!deps.execution.setWaitStatus) throw new OperationError(503, "This worker cannot record pull-request waits");
   const record = await deps.execution.delivery(runId);
   const waits = (await deps.execution.waits(runId)).filter((wait) => wait.kind === "PR");
-  const binding = header.spaceId ? await deps.space.repository(header.spaceId) : undefined;
+  // Each pull request is checked on its own repository (slice 42); one naming none is the space's first.
+  const bindings = header.spaceId
+    ? deps.space.repositories
+      ? await deps.space.repositories(header.spaceId)
+      : [await deps.space.repository(header.spaceId)].filter((item): item is RepositoryBinding => item !== undefined)
+    : [];
   const results: WaitCheck[] = [];
-  let localState: PullRequestState | null = null;
+  const localStates = new Map<string, PullRequestState>();
   for (const wait of waits) {
     const request = record.pullRequests.find((item) => `pr:${item.id}` === wait.waitId);
     const url = request?.url ?? null;
@@ -94,6 +99,11 @@ export async function checkDelivery(deps: WatchDeps, runId: string, now = new Da
       continue;
     }
     try {
+      const repository = request?.repository ?? bindings[0]?.name;
+      const binding = bindings.find((item) => item.name === repository) ?? (request?.repository ? undefined : bindings[0]);
+      const branchRecord = request?.repository
+        ? (record.branches ?? []).find((item) => item.repository === request.repository)
+        : record.branch;
       let state: PullRequestState;
       if (request?.host && request.host !== "local" && request.number && binding && binding.host === request.host) {
         const access = deps.repositoryAccess ? await deps.repositoryAccess(header.spaceId as string, binding) : null;
@@ -101,16 +111,19 @@ export async function checkDelivery(deps: WatchDeps, runId: string, now = new Da
         state = await access.provider.status(request.number);
       } else {
         // A local repository has pull-request refs but no page: the wait closes when the intent branch is merged.
-        if (!record.branch || !binding || binding.host !== "local") throw new Error("This delivery has no branch the worker can check");
-        localState ??= (await (deps.merged ?? branchMerged)({
-          remote: binding.url,
-          base: record.branch.base,
-          branch: record.branch.name,
-          scratch: path.join(tmpdir(), "caidlc-merge-check", `${runId}-${now.getTime()}`),
-        }))
-          ? "merged"
-          : "open";
-        state = localState;
+        if (!branchRecord || !binding || binding.host !== "local") throw new Error("This delivery has no branch the worker can check");
+        const known = localStates.get(binding.name);
+        state =
+          known ??
+          ((await (deps.merged ?? branchMerged)({
+            remote: binding.url,
+            base: branchRecord.base,
+            branch: branchRecord.name,
+            scratch: path.join(tmpdir(), "caidlc-merge-check", `${runId}-${binding.name}-${now.getTime()}`),
+          }))
+            ? "merged"
+            : "open");
+        localStates.set(binding.name, state);
       }
       const status = STATUS[state];
       await deps.execution.setWaitStatus({

@@ -1,5 +1,5 @@
 import { Button } from "@workspace/ui/components/button"
-import { bindRepositoryAction, verifyRepositoryAction } from "@/app/(shell)/settings/actions"
+import { bindRepositoryAction, removeRepositoryAction, verifyRepositoryAction } from "@/app/(shell)/settings/actions"
 import { ActionForm } from "@/components/settings/action-form"
 import { Credentials } from "@/components/settings/credentials"
 import { NotMember, SettingsFrame } from "@/components/settings/settings-frame"
@@ -11,8 +11,11 @@ export default async function SourceControlSettingsPage() {
   const context = await settingsContext()
   if (!context) return <NotMember />
   const store = await spaceStore()
-  const binding = await store.repository(context.space.id)
-  const verifiedAt = binding ? await store.repositoryVerifiedAt(context.space.id) : null
+  // Every repository the space binds (slice 42), with when each was last verified.
+  const bindings = await store.repositories(context.space.id)
+  const verified = new Map(
+    await Promise.all(bindings.map(async (item) => [item.name, await store.repositoryVerifiedAt(context.space.id, item.name)] as const)),
+  )
   const views = await credentialViews(context.space.id, context.person.id, [
     "github",
     "azure-devops",
@@ -24,79 +27,73 @@ export default async function SourceControlSettingsPage() {
       canEdit={context.canEdit}
     >
       <section className="space-y-3">
-        <h2 className="font-semibold">Repository</h2>
+        <h2 className="font-semibold">Repositories</h2>
         <p className="text-xs text-muted-foreground">
-          Each intent works on its own branch of this repository, and delivery opens its pull request there.
-          A later binding applies to new intents; running ones keep theirs.
+          Each intent works on its own branch of every repository here, and delivery opens a pull request in each one that
+          changed. With several, stages see each repository in a folder named after it. Changes apply to new intents; running
+          ones keep theirs.
         </p>
-        <ActionForm
-          action={bindRepositoryAction.bind(null, context.space.id)}
-          className="grid gap-2 sm:grid-cols-[9rem_1fr_8rem]"
-        >
-          <select
-            name="host"
-            defaultValue={binding?.host ?? "github"}
-            aria-label="Repository host"
-            disabled={!context.canEdit}
-            className="h-9 rounded-md border bg-background px-2 text-xs"
-          >
-            <option value="github">GitHub</option>
-            <option value="azure-devops">Azure DevOps</option>
-            <option value="local">Local git (worker host)</option>
-          </select>
-          <input
-            name="url"
-            defaultValue={binding?.url ?? ""}
-            placeholder="https://github.com/owner/repo, https://dev.azure.com/org/project/_git/repo, or a local path"
-            aria-label="Repository remote"
-            disabled={!context.canEdit}
-            className="h-9 rounded-md border bg-background px-2 font-mono text-xs"
-          />
-          <input
-            name="baseBranch"
-            defaultValue={binding?.baseBranch ?? "main"}
-            aria-label="Base branch"
-            disabled={!context.canEdit}
-            className="h-9 rounded-md border bg-background px-2 font-mono text-xs"
-          />
-          <input
-            name="name"
-            defaultValue={binding?.name ?? ""}
-            placeholder="Name (defaults to the remote's)"
-            aria-label="Repository name"
-            disabled={!context.canEdit}
-            className="h-9 rounded-md border bg-background px-2 text-xs"
-          />
-          {context.canEdit ? (
-            <Button type="submit">{binding ? "Rebind and verify" : "Bind and verify"}</Button>
-          ) : null}
-        </ActionForm>
-        {binding ? (
-          <p className="text-xs text-muted-foreground">
-            Bound to <span className="font-medium">{binding.name}</span> on{" "}
-            <code>{binding.baseBranch}</code>
-            {binding.host === "github"
-              ? " on GitHub: delivery opens a real pull request there"
-              : binding.host === "azure-devops"
-                ? " on Azure DevOps: delivery opens a real pull request there"
-                : " (local: delivery opens local pull-request refs)"}.
-            {verifiedAt ? ` Last verified ${verifiedAt.slice(0, 16).replace("T", " ")} UTC.` : " Not verified yet."}
-          </p>
-        ) : null}
-        {binding && context.canEdit ? (
-          <ActionForm action={verifyRepositoryAction.bind(null, context.space.id)} className="flex flex-wrap items-center gap-2">
-            <Button type="submit" variant="outline" size="sm">
-              Verify
-            </Button>
-            <span className="text-xs text-muted-foreground">
-              Checks the worker can still reach the repository with the space&apos;s token and that {binding.baseBranch} exists.
-            </span>
-          </ActionForm>
+        {bindings.length === 0 ? (
+          <p className="text-xs text-muted-foreground">None bound: stages run without a repository checkout.</p>
         ) : (
-          <p className="text-xs text-muted-foreground">
-            Not bound: stages run without a repository checkout.
-          </p>
+          <ul className="divide-y rounded-md border">
+            {bindings.map((item, index) => {
+              const at = verified.get(item.name)
+              return (
+                <li key={item.name} className="flex flex-wrap items-center gap-x-3 gap-y-1 p-3 text-sm">
+                  <span className="font-medium">{item.name}</span>
+                  {index === 0 && bindings.length > 1 ? <span className="rounded bg-muted px-1.5 text-[10px] text-muted-foreground">first</span> : null}
+                  <code className="text-xs">{item.baseBranch}</code>
+                  <span className="text-xs text-muted-foreground">
+                    {item.host === "github" ? "GitHub" : item.host === "azure-devops" ? "Azure DevOps" : "Local git"} ·{" "}
+                    {at ? `last verified ${at.slice(0, 16).replace("T", " ")} UTC` : "not verified yet"}
+                  </span>
+                  <span className="basis-full truncate font-mono text-[11px] text-muted-foreground">{item.url}</span>
+                  {context.canEdit ? (
+                    <span className="flex gap-2">
+                      <ActionForm action={verifyRepositoryAction.bind(null, context.space.id, item.name)}>
+                        <Button type="submit" variant="outline" size="sm">
+                          Verify
+                        </Button>
+                      </ActionForm>
+                      <ActionForm action={removeRepositoryAction.bind(null, context.space.id, item.name)}>
+                        <Button type="submit" variant="ghost" size="sm" aria-label={`Remove ${item.name}`}>
+                          Remove
+                        </Button>
+                      </ActionForm>
+                    </span>
+                  ) : null}
+                </li>
+              )
+            })}
+          </ul>
         )}
+        {context.canEdit ? (
+          <div className="space-y-1">
+            <h3 className="text-xs font-medium">Add a repository, or rebind one by its name</h3>
+            <ActionForm action={bindRepositoryAction.bind(null, context.space.id)} className="grid gap-2 sm:grid-cols-[9rem_1fr_8rem]">
+              <select name="host" defaultValue="github" aria-label="Repository host" className="h-9 rounded-md border bg-background px-2 text-xs">
+                <option value="github">GitHub</option>
+                <option value="azure-devops">Azure DevOps</option>
+                <option value="local">Local git (worker host)</option>
+              </select>
+              <input
+                name="url"
+                placeholder="https://github.com/owner/repo, https://dev.azure.com/org/project/_git/repo, or a local path"
+                aria-label="Repository remote"
+                className="h-9 rounded-md border bg-background px-2 font-mono text-xs"
+              />
+              <input name="baseBranch" defaultValue="main" aria-label="Base branch" className="h-9 rounded-md border bg-background px-2 font-mono text-xs" />
+              <input
+                name="name"
+                placeholder="Name (defaults to the remote's; a name already here rebinds it)"
+                aria-label="Repository name"
+                className="h-9 rounded-md border bg-background px-2 text-xs"
+              />
+              <Button type="submit">Bind and verify</Button>
+            </ActionForm>
+          </div>
+        ) : null}
       </section>
       <section className="space-y-3">
         <h2 className="font-semibold">Provider tokens</h2>

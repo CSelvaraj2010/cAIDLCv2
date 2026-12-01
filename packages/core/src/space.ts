@@ -180,9 +180,13 @@ export interface SpaceStore {
   saveSettings(id: string, settings: RuntimeSettings): Promise<Space>;
   /** The one space a start uses when the operator does not name one. */
   ensureDefault(): Promise<Space>;
-  /** Binds the repository the space's intents work on. A later bind replaces it; running intents keep theirs. */
+  /** Binds a repository the space's intents work on: a new name adds one, a name it has replaces that one. */
   bindRepository(spaceId: string, binding: RepositoryBinding): Promise<RepositoryBinding>;
+  /** The space's first repository. */
   repository(spaceId: string): Promise<RepositoryBinding | undefined>;
+  /** Every repository the space binds, first added first (slice 42). Stores before it bind one. */
+  repositories?(spaceId: string): Promise<RepositoryBinding[]>;
+  removeRepository?(spaceId: string, name: string): Promise<boolean>;
   /** The space's deployment environments (slice 19). */
   environments?(spaceId: string): Promise<DeploymentEnvironment[]>;
   /** The workflow version the space's new intents walk (slice 30). Unset is the baseline. */

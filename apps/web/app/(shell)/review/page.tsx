@@ -56,7 +56,7 @@ export default async function ReviewPage() {
                   <span className="block font-normal text-muted-foreground">{column.note}</span>
                 </h2>
                 {inColumn.map((card) => (
-                  <Card key={`${card.runId}:${card.number ?? card.head}`} card={card} canAct={canAct} />
+                  <Card key={`${card.runId}:${card.repository ?? ""}:${card.number ?? card.head}`} card={card} canAct={canAct} />
                 ))}
               </section>
             )
@@ -112,7 +112,10 @@ function Card({ card, canAct }: { card: ReviewCard; canAct: boolean }) {
                 {card.number ? `#${card.number}` : "Pull request"} on {hostName[card.host] ?? card.host}
               </a>
             ) : (
-              <span>Branch on {hostName[card.host] ?? card.host}</span>
+              <span>
+                Branch on {hostName[card.host] ?? card.host}
+                {card.repository ? ` in ${card.repository}` : ""}
+              </span>
             )}
             {card.units.length > 0 ? ` for ${card.units.join(", ")}` : ""}
           </p>

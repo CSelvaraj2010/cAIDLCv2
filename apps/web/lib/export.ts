@@ -256,7 +256,8 @@ export async function buildWorkspaceExport(runId: string, harness: Harness): Pro
   )
 
   // Repositories and the intent branches of every run in the restart chain. URLs carry no credentials.
-  const binding = await (await spaceStore()).repository(header.spaceId)
+  // Every repository the space binds (slice 42); each is cloned into a folder named after it.
+  const bindings = await (await spaceStore()).repositories(header.spaceId)
   const chain = await restartChainOf(runId)
   const runIds = chain.runs.length > 0 ? chain.runs.map((item) => item.runId) : [runId]
   const branches = await pool().query<{ execution_id: string; payload: Record<string, unknown> }>(
@@ -267,7 +268,7 @@ export async function buildWorkspaceExport(runId: string, harness: Harness): Pro
     path: "repos.json",
     data: `${JSON.stringify(
       {
-        repositories: binding ? [{ name: binding.name, url: safeRepositoryUrl(binding.url), baseBranch: binding.baseBranch }] : [],
+        repositories: bindings.map((binding) => ({ name: binding.name, url: safeRepositoryUrl(binding.url), baseBranch: binding.baseBranch })),
         branches: branches.rows.map((item) => ({
           run: item.execution_id,
           repository: item.payload.repository ?? null,
@@ -310,7 +311,7 @@ export async function buildWorkspaceExport(runId: string, harness: Harness): Pro
       `1. Read \`${RECORD_DIR}/aidlc-state.md\`. Its Continuation section names the stage to pick up.`,
       `2. Read the artifacts under \`${RECORD_DIR}/\` and the answered questions in \`${RECORD_DIR}/questions.md\`.`,
       `3. The agents are in \`${layout.agentsDir}/\` and the rules in \`${layout.rulesDir}/\`.`,
-      "4. Clone the repository in `repos.json` and check out the current intent branch.",
+      "4. Clone each repository in `repos.json` into a folder named after it (one repository: into the workspace) and check out the current intent branch.",
       "",
       "This export is one-way: nothing you do here syncs back to cAIDLC. Source code, credentials, work in",
       "progress and raw agent logs are not included.",

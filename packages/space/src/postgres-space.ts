@@ -78,6 +78,16 @@ export class PostgresSpace implements SpaceStore {
     await this.pool.query(`alter table spaces add column if not exists workflow jsonb`);
     // Slice 35: when the binding was last verified (bound, or checked with Verify).
     await this.pool.query(`alter table space_repositories add column if not exists verified_at timestamptz`);
+    // Slice 42, as the sample: several repositories per space, keyed by name, in the order they were added.
+    await this.pool.query(`alter table space_repositories add column if not exists position integer not null default 0`);
+    const key = await this.pool.query<{ n: number }>(
+      `select count(*)::int as n from information_schema.key_column_usage
+        where table_name = 'space_repositories' and constraint_name = 'space_repositories_pkey'`,
+    );
+    if ((key.rows[0]?.n ?? 0) < 2) {
+      await this.pool.query(`alter table space_repositories drop constraint if exists space_repositories_pkey`);
+      await this.pool.query(`alter table space_repositories add constraint space_repositories_pkey primary key (space_id, name)`);
+    }
     // Slice 31: the published toolchain image the space's stages run in. Null is the platform's default.
     await this.pool.query(`alter table spaces add column if not exists toolchain text`);
     // Slice 27: the issue tracker a space's Intake lists (ADR 0006).
@@ -186,29 +196,50 @@ export class PostgresSpace implements SpaceStore {
     if (!space) {
       throw new Error(`Space ${spaceId} was not found`);
     }
+    // A binding with a name the space already has replaces it (Rebind); a new name adds a repository (slice 42).
     await this.pool.query(
-      `insert into space_repositories (space_id, name, url, base_branch, host, verified_at)
-       values ($1, $2, $3, $4, $5, now())
-       on conflict (space_id) do update
-         set name = excluded.name, url = excluded.url, base_branch = excluded.base_branch, host = excluded.host,
+      `insert into space_repositories (space_id, name, url, base_branch, host, verified_at, position)
+       values ($1, $2, $3, $4, $5, now(), (select coalesce(max(position) + 1, 0) from space_repositories where space_id = $1))
+       on conflict (space_id, name) do update
+         set url = excluded.url, base_branch = excluded.base_branch, host = excluded.host,
              updated_at = now(), verified_at = now()`,
       [spaceId, parsed.name, parsed.url, parsed.baseBranch, parsed.host],
     );
     return parsed;
   }
 
-  /** Records a successful Verify of the current binding (slice 35); returns when, or null with no binding. */
-  async markRepositoryVerified(spaceId: string): Promise<string | null> {
-    const result = await this.pool.query<{ verified_at: Date }>(
-      "update space_repositories set verified_at = now() where space_id = $1 returning verified_at",
+  /** Every repository the space binds, the first one added first (slice 42). */
+  async repositories(spaceId: string): Promise<RepositoryBinding[]> {
+    const result = await this.pool.query<{ name: string; url: string; base_branch: string; host: string }>(
+      `select name, url, base_branch, host from space_repositories where space_id = $1 order by position, name`,
       [spaceId],
+    );
+    return result.rows.map((row) => repositoryBindingSchema.parse({ name: row.name, url: row.url, baseBranch: row.base_branch, host: row.host }));
+  }
+
+  /** Removes one repository from the space (slice 42). Runs already started keep their branches. */
+  async removeRepository(spaceId: string, name: string): Promise<boolean> {
+    const result = await this.pool.query("delete from space_repositories where space_id = $1 and name = $2", [spaceId, name]);
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  /** Records a successful Verify (slice 35) of one repository, or of the first; returns when, or null with none. */
+  async markRepositoryVerified(spaceId: string, name?: string): Promise<string | null> {
+    const result = await this.pool.query<{ verified_at: Date }>(
+      `update space_repositories set verified_at = now()
+        where space_id = $1 and name = coalesce($2, (select name from space_repositories where space_id = $1 order by position, name limit 1))
+        returning verified_at`,
+      [spaceId, name ?? null],
     );
     return result.rows[0]?.verified_at.toISOString() ?? null;
   }
 
-  /** When the binding was last verified, or null. */
-  async repositoryVerifiedAt(spaceId: string): Promise<string | null> {
-    const result = await this.pool.query<{ verified_at: Date | null }>("select verified_at from space_repositories where space_id = $1", [spaceId]);
+  /** When a repository (the first, with no name) was last verified, or null. */
+  async repositoryVerifiedAt(spaceId: string, name?: string): Promise<string | null> {
+    const result = await this.pool.query<{ verified_at: Date | null }>(
+      `select verified_at from space_repositories where space_id = $1 and ($2::text is null or name = $2) order by position, name limit 1`,
+      [spaceId, name ?? null],
+    );
     return result.rows[0]?.verified_at?.toISOString() ?? null;
   }
 
@@ -280,7 +311,9 @@ export class PostgresSpace implements SpaceStore {
     }>(
       `select s.id, s.name, s.cli, s.model, s.toolchain, r.host, r.url, r.base_branch, t.kind, t.teams
        from spaces s
-       left join space_repositories r on r.space_id = s.id
+       left join lateral (
+         select host, url, base_branch from space_repositories where space_id = s.id order by position, name limit 1
+       ) r on true
        left join space_trackers t on t.space_id = s.id
        where $1::uuid is null or s.tenant_id = $1::uuid
        order by s.name`,
@@ -313,7 +346,7 @@ export class PostgresSpace implements SpaceStore {
 
   async repository(spaceId: string): Promise<RepositoryBinding | undefined> {
     const result = await this.pool.query<{ name: string; url: string; base_branch: string; host: string }>(
-      `select name, url, base_branch, host from space_repositories where space_id = $1`,
+      `select name, url, base_branch, host from space_repositories where space_id = $1 order by position, name limit 1`,
       [spaceId],
     );
     const row = result.rows[0];

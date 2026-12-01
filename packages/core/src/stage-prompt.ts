@@ -72,7 +72,13 @@ export type StagePromptInput = {
   supportAgents: PromptBlock[];
   rules: (PromptBlock & { layer: string })[];
   /** The checkout the stage works in, or null when the space has no bound repository. */
-  repository?: { name: string; branch: string; directories?: readonly string[] } | null;
+  repository?: {
+    name: string;
+    branch: string;
+    directories?: readonly string[];
+    /** The space's further repositories (slice 42), each checked out beside the first. */
+    others?: readonly { name: string; directories: readonly string[] }[];
+  } | null;
   /** How this run's gates are set. The engine runs them outside the stage. */
   gates?: {
     planApproval: "off" | { answer: string | null };
@@ -110,12 +116,24 @@ export function assembleStagePrompt(input: StagePromptInput): string {
       "- Write every artifact this stage produces through the caidlc MCP tools.",
       ...(input.repository
         ? [
-            `- Your working directory is a checkout of the ${input.repository.name} repository on branch ${input.repository.branch}. Read and edit source files there directly.`,
-            ...(input.repository.directories && input.repository.directories.length > 0
+            ...(input.repository.others && input.repository.others.length > 0
               ? [
-                  `- Only these directories are checked out: ${input.repository.directories.join(", ")}. Work inside them; changes anywhere else are not recorded.`,
+                  // Several repositories (slice 42): one folder each, named after the repository.
+                  `- Your working directory holds a checkout of each of this space's repositories, in a folder named after it: ${[
+                    { name: input.repository.name, directories: input.repository.directories ?? [] },
+                    ...input.repository.others,
+                  ]
+                    .map((repo) => `${repo.name}/${repo.directories.length > 0 ? ` (only ${repo.directories.join(", ")})` : ""}`)
+                    .join("; ")}. All are on branch ${input.repository.branch}. Read and edit source files there directly; files outside these folders, or outside a repository's listed directories, are not recorded.`,
                 ]
-              : []),
+              : [
+                  `- Your working directory is a checkout of the ${input.repository.name} repository on branch ${input.repository.branch}. Read and edit source files there directly.`,
+                  ...(input.repository.directories && input.repository.directories.length > 0
+                    ? [
+                        `- Only these directories are checked out: ${input.repository.directories.join(", ")}. Work inside them; changes anywhere else are not recorded.`,
+                      ]
+                    : []),
+                ]),
             "- Change source files only when this stage's definition calls for code changes; stages before code generation analyse and record, they do not fix.",
             "- Do not run git commands. The engine commits and pushes your changes after the stage.",
           ]

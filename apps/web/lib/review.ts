@@ -15,6 +15,8 @@ export type ReviewCard = {
   host: string
   head: string
   base: string | null
+  /** The repository it is on, for a space with several (slice 42); null for the first. */
+  repository: string | null
   units: string[]
   nextCheckAt: string | null
   runStatus: string
@@ -29,7 +31,8 @@ type Row = {
   status: string
   title: string | null
   body: {
-    pullRequests?: { id: string; unitIds: string[]; head: string; url?: string; number?: number; host?: string }[]
+    pullRequests?: { id: string; unitIds: string[]; head: string; url?: string; number?: number; host?: string; repository?: string }[]
+    branches?: { repository: string; base: string }[]
     branch?: { base: string } | null
   } | null
   waits: { wait_id: string; status: string; next_check_at: string | null }[] | null
@@ -79,6 +82,7 @@ export async function reviewCards(spaceId: string): Promise<ReviewCard[]> {
         url: null,
         host: "",
         head: "",
+        repository: null,
         base: row.body?.branch?.base ?? null,
         units: [],
         nextCheckAt: null,
@@ -98,7 +102,10 @@ export async function reviewCards(spaceId: string): Promise<ReviewCard[]> {
         url: request.url ?? null,
         host: request.host ?? "local",
         head: request.head,
-        base: row.body?.branch?.base ?? null,
+        base: request.repository
+          ? ((row.body?.branches ?? []).find((item) => item.repository === request.repository)?.base ?? null)
+          : (row.body?.branch?.base ?? null),
+        repository: request.repository ?? null,
         units: request.unitIds,
         nextCheckAt: wait?.next_check_at ?? null,
         runStatus: row.status,

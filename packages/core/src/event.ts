@@ -46,6 +46,17 @@ export type Restart = z.infer<typeof restartSchema>;
  * A lane run's input (ADR 0005, slice 32): one unit's per-unit stages, run on the lane engine. Its records go
  * to the parent run's execution. The parent hands over what its own steps decided, so a lane repeats none of them.
  */
+/** One repository's branch for a lane. */
+const laneBranchSchema = z.object({
+  repository: z.string(),
+  url: z.string(),
+  base: z.string(),
+  name: z.string(),
+  host: z.string(),
+  /** The intent's repository directories (slice 41): the lane checks out only these. */
+  directories: z.array(z.string()).default([]),
+});
+
 export const laneInputSchema = z.object({
   parentRunId: z.string().min(1),
   laneId: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
@@ -54,15 +65,10 @@ export const laneInputSchema = z.object({
   /** 1 for a lane's first run; a retry after halt-and-ask is the next (slice 33). */
   attempt: z.number().int().positive().default(1),
   /** The lane's branch, made from `base` (the intent branch once it exists). Null without a repository. */
-  branch: z
-    .object({
-      repository: z.string(),
-      url: z.string(),
-      base: z.string(),
-      name: z.string(),
-      host: z.string(),
-      /** The intent's repository directories (slice 41): the lane checks out only these. */
-      directories: z.array(z.string()).default([]),
+  branch: laneBranchSchema
+    .extend({
+      /** The lane's branch in each further repository of the space (slice 42). */
+      extras: z.array(laneBranchSchema).default([]),
     })
     .nullable(),
   stages: z

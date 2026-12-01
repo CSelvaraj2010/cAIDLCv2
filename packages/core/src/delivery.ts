@@ -21,6 +21,8 @@ export const pullRequestPlanSchema = z.object({
   url: z.string().url().optional(),
   number: z.number().int().positive().optional(),
   host: z.enum(["local", "github", "azure-devops"]).optional(),
+  /** The repository it was opened on, for a space with several (slice 42). Absent: the first. */
+  repository: z.string().min(1).optional(),
 });
 
 export type PullRequestPlan = z.infer<typeof pullRequestPlanSchema>;
@@ -46,6 +48,8 @@ export const deliveryRecordSchema = z.object({
   environments: z.array(environmentRecordSchema),
   /** The engine's intent branch when the space has a bound repository. */
   branch: branchRecordSchema.nullable().optional(),
+  /** The intent branch in each further repository of the space (slice 42). */
+  branches: z.array(branchRecordSchema).optional(),
 });
 
 export type DeliveryRecord = z.infer<typeof deliveryRecordSchema>;

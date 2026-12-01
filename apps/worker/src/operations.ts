@@ -102,13 +102,16 @@ export type OperationDeps = {
     ensureDefault(): Promise<{ id: string }>;
     bindRepository(spaceId: string, binding: RepositoryBinding): Promise<RepositoryBinding>;
     repository(spaceId: string): Promise<RepositoryBinding | undefined>;
+    /** Every repository the space binds (slice 42). */
+    repositories?(spaceId: string): Promise<RepositoryBinding[]>;
+    removeRepository?(spaceId: string, name: string): Promise<boolean>;
     /** The workflow version the space's new intents walk. Absent in stores from before slice 30. */
     workflow?(spaceId: string): Promise<SpaceWorkflow>;
     /** The space's settings and its toolchain pick, checked against its tenant's (slice 31, ADR 0010). */
     get?(spaceId: string): Promise<{ settings: { cli: CliId; model: string; models?: Partial<Record<CliId, string>> } } | undefined>;
     toolchain?(spaceId: string): Promise<string | null>;
     /** Records a successful Verify of the binding (slice 35). */
-    markRepositoryVerified?(spaceId: string): Promise<string | null>;
+    markRepositoryVerified?(spaceId: string, name?: string): Promise<string | null>;
     /** The tenant that owns the space: a run may walk only SYSTEM's versions and its own tenant's (ADR 0010). */
     tenantOf?(spaceId: string): Promise<string | undefined>;
   };
@@ -248,9 +251,10 @@ export async function startIntent(
   if (request.repositories !== undefined && request.repositories !== null) {
     const chosen = z.array(intentRepositorySchema).max(20).safeParse(request.repositories);
     if (!chosen.success) throw new OperationError(400, chosen.error.issues.map((issue) => issue.message).join("; "));
-    const binding = await deps.space.repository(spaceId);
+    const bound = await allRepositories(deps, spaceId);
     for (const item of chosen.data) {
-      if (!binding || binding.name !== item.name) throw new OperationError(400, `This space has no repository named ${item.name}`);
+      const binding = bound.find((candidate) => candidate.name === item.name);
+      if (!binding) throw new OperationError(400, `This space has no repository named ${item.name}`);
       if (item.baseBranch && item.baseBranch !== binding.baseBranch) {
         await checkBinding(deps, spaceId, { ...binding, baseBranch: item.baseBranch }, hasBranch);
       }
@@ -343,15 +347,23 @@ export async function repositoryBranches(
   deps: OperationDeps,
   spaceId: string,
   list: (url: string, auth: GitAuth | null) => Promise<string[]> = (url, auth) => remoteBranches(url, auth),
-): Promise<{ repository: string; baseBranch: string; branches: string[] } | null> {
-  const binding = await deps.space.repository(spaceId);
-  if (!binding) return null;
-  const auth = binding.host === "local" || !deps.repositoryAccess ? null : (await deps.repositoryAccess(spaceId, binding)).auth ?? null;
-  try {
-    return { repository: binding.name, baseBranch: binding.baseBranch, branches: await list(binding.url, auth) };
-  } catch (error) {
-    throw new OperationError(400, error instanceof Error ? error.message : "The repository's branches could not be read");
+): Promise<{ repositories: { repository: string; baseBranch: string; branches: string[]; error?: string }[] }> {
+  // Every repository the space binds (slice 42); one that cannot be read says why and offers its default branch.
+  const repositories = [];
+  for (const binding of await allRepositories(deps, spaceId)) {
+    try {
+      const auth = binding.host === "local" || !deps.repositoryAccess ? null : ((await deps.repositoryAccess(spaceId, binding)).auth ?? null);
+      repositories.push({ repository: binding.name, baseBranch: binding.baseBranch, branches: await list(binding.url, auth) });
+    } catch (error) {
+      repositories.push({
+        repository: binding.name,
+        baseBranch: binding.baseBranch,
+        branches: [],
+        error: error instanceof Error ? error.message : "The repository's branches could not be read",
+      });
+    }
   }
+  return { repositories };
 }
 
 /**
@@ -362,12 +374,28 @@ export async function verifyRepository(
   deps: OperationDeps,
   spaceId: string,
   hasBranch: (url: string, branch: string) => Promise<boolean> = remoteHasBranch,
+  name?: string,
 ): Promise<{ binding: RepositoryBinding; verifiedAt: string | null }> {
-  const binding = await deps.space.repository(spaceId);
-  if (!binding) throw new OperationError(404, "This space has no repository bound");
+  // One repository by name (slice 42), or the space's first.
+  const binding = name ? (await allRepositories(deps, spaceId)).find((item) => item.name === name) : await deps.space.repository(spaceId);
+  if (!binding) throw new OperationError(404, name ? `This space has no repository named ${name}` : "This space has no repository bound");
   await checkBinding(deps, spaceId, binding, hasBranch);
-  const verifiedAt = deps.space.markRepositoryVerified ? await deps.space.markRepositoryVerified(spaceId) : null;
+  const verifiedAt = deps.space.markRepositoryVerified ? await deps.space.markRepositoryVerified(spaceId, binding.name) : null;
   return { binding, verifiedAt };
+}
+
+/** Every repository a space binds (slice 42); a store from before binds at most one. */
+export async function allRepositories(deps: OperationDeps, spaceId: string): Promise<RepositoryBinding[]> {
+  if (deps.space.repositories) return deps.space.repositories(spaceId);
+  const one = await deps.space.repository(spaceId);
+  return one ? [one] : [];
+}
+
+/** Removes one repository from a space (slice 42). Intents already started keep their branches there. */
+export async function removeRepository(deps: OperationDeps, spaceId: string, name: string): Promise<{ removed: string }> {
+  if (!deps.space.removeRepository) throw new OperationError(503, "This worker cannot remove repositories");
+  if (!(await deps.space.removeRepository(spaceId, name))) throw new OperationError(404, `This space has no repository named ${name}`);
+  return { removed: name };
 }
 
 /** The engine run, the execution record, and whichever question is open. */
