@@ -37,13 +37,14 @@ type Row = {
   tracker: unknown;
   cli: string | null;
   repositories: unknown;
+  tracker_files: unknown;
 };
 
 /** A draft nobody typed in, scoped, attached to, or seeded from a tracker. */
 const UNTOUCHED =
   "btrim(text) = '' and scope_id is null and attachments = '[]'::jsonb and skip_stages = '[]'::jsonb and tracker is null and depth is null and test_strategy is null and cli is null and repositories = '[]'::jsonb";
 
-const columns = "id, space_id, text, scope_id, depth, test_strategy, skip_stages, attachments, status, run_id, created_by, updated_at, tracker, cli, repositories";
+const columns = "id, space_id, text, scope_id, depth, test_strategy, skip_stages, attachments, status, run_id, created_by, updated_at, tracker, cli, repositories, tracker_files";
 
 /** Draft intents (ADR 0002): what members compose before a run starts. */
 export class PostgresDrafts implements DraftStore {
@@ -57,17 +58,19 @@ export class PostgresDrafts implements DraftStore {
     await this.pool.query("alter table intent_drafts add column if not exists cli text");
     // Slice 41: per-repository base branch and directories.
     await this.pool.query("alter table intent_drafts add column if not exists repositories jsonb not null default '[]'::jsonb");
+    // Slice 44: what became of each file on the source issue.
+    await this.pool.query("alter table intent_drafts add column if not exists tracker_files jsonb not null default '[]'::jsonb");
   }
 
   async create(
     spaceId: string,
     createdBy: string | null,
-    seed?: { text: string; tracker: IntentTracker | null; attachments?: readonly Attachment[] },
+    seed?: { text: string; tracker: IntentTracker | null; attachments?: readonly Attachment[]; trackerFiles?: readonly { title: string; result: string }[] },
   ): Promise<Draft> {
     const id = randomUUID();
     await this.pool.query(
-      "insert into intent_drafts (id, space_id, created_by, text, tracker, attachments) values ($1, $2, $3, $4, $5::jsonb, $6::jsonb)",
-      [id, spaceId, createdBy, seed?.text ?? "", seed?.tracker ? JSON.stringify(seed.tracker) : null, JSON.stringify(seed?.attachments ?? [])],
+      "insert into intent_drafts (id, space_id, created_by, text, tracker, attachments, tracker_files) values ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb)",
+      [id, spaceId, createdBy, seed?.text ?? "", seed?.tracker ? JSON.stringify(seed.tracker) : null, JSON.stringify(seed?.attachments ?? []), JSON.stringify(seed?.trackerFiles ?? [])],
     );
     const draft = await this.get(id);
     if (!draft) throw new Error(`Draft ${id} was not stored`);
@@ -102,9 +105,9 @@ export class PostgresDrafts implements DraftStore {
     const next = draftSchema.parse({ ...current, ...parsed });
     await this.pool.query(
       `update intent_drafts set text = $2, scope_id = $3, depth = $4, test_strategy = $5, skip_stages = $6::jsonb,
-         attachments = $7::jsonb, cli = $8, repositories = $9::jsonb, updated_at = now()
+         attachments = $7::jsonb, cli = $8, repositories = $9::jsonb, tracker = $10::jsonb, tracker_files = $11::jsonb, updated_at = now()
        where id = $1 and status = 'DRAFT'`,
-      [id, next.text, next.scopeId, next.depth, next.testStrategy, JSON.stringify(next.skipStages), JSON.stringify(next.attachments), next.cli, JSON.stringify(next.repositories)],
+      [id, next.text, next.scopeId, next.depth, next.testStrategy, JSON.stringify(next.skipStages), JSON.stringify(next.attachments), next.cli, JSON.stringify(next.repositories), next.tracker ? JSON.stringify(next.tracker) : null, JSON.stringify(next.trackerFiles)],
     );
     const saved = await this.get(id);
     if (!saved) throw new Error(`Draft ${id} does not exist`);
@@ -151,6 +154,7 @@ function toDraft(row: Row): Draft {
     updatedAt: row.updated_at.toISOString(),
     cli: row.cli,
     repositories: row.repositories ?? [],
+    trackerFiles: row.tracker_files ?? [],
     tracker: row.tracker ?? null,
   });
 }

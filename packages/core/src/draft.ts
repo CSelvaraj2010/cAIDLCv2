@@ -54,12 +54,17 @@ export const draftSchema = z.object({
   cli: cliIdSchema.nullable().default(null),
   /** Per-repository choices (slice 41): another base branch, and repository directories for a sparse checkout. */
   repositories: z.array(intentRepositorySchema).max(20).default([]),
+  /**
+   * What became of each file on the source issue (slice 44, as the sample's Files from the source issue): imported
+   * as an attachment, or linked in the text and why. Retry import adds the ones still missing.
+   */
+  trackerFiles: z.array(z.object({ title: z.string().max(300), result: z.string().max(500) })).max(50).default([]),
 });
 
 export type Draft = z.infer<typeof draftSchema>;
 
 export const draftUpdateSchema = draftSchema
-  .pick({ text: true, scopeId: true, depth: true, testStrategy: true, skipStages: true, attachments: true, cli: true, repositories: true })
+  .pick({ text: true, scopeId: true, depth: true, testStrategy: true, skipStages: true, attachments: true, cli: true, repositories: true, tracker: true, trackerFiles: true })
   .partial();
 
 export type DraftUpdate = z.infer<typeof draftUpdateSchema>;
@@ -70,7 +75,7 @@ export interface DraftStore {
   create(
     spaceId: string,
     createdBy: string | null,
-    seed?: { text: string; tracker: IntentTracker | null; attachments?: readonly Attachment[] },
+    seed?: { text: string; tracker: IntentTracker | null; attachments?: readonly Attachment[]; trackerFiles?: readonly { title: string; result: string }[] },
   ): Promise<Draft>;
   get(id: string): Promise<Draft | undefined>;
   /** Open drafts. Untouched empty drafts (never typed in) older than an hour are retired first (slice 37). */

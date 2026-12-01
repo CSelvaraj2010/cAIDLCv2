@@ -40,7 +40,7 @@ export async function acceptIssueAction(key: string, kind: "linear" | "jira" | u
       }
       destination = `/intents/${started.runId}`
     } else {
-      const draft = await (await drafts()).create(space.id, person.id, { text: issue.text, tracker: issue.tracker, attachments: issue.files ?? [] })
+      const draft = await (await drafts()).create(space.id, person.id, { text: issue.text, tracker: issue.tracker, attachments: issue.files ?? [], trackerFiles: issue.attachments })
       destination = `/intents/new/${draft.id}`
     }
   } catch (error) {
