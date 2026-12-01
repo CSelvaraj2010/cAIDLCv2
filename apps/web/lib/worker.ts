@@ -175,20 +175,33 @@ export async function bindTracker(spaceId: string, teams: string[], kind: "linea
   return call("PUT", "trackers", { spaceId, teams, kind }, 20_000)
 }
 
-export async function trackerIssues(spaceId: string, q?: string): Promise<{ binding: TrackerBindingView | null; issues: TrackerIssueView[] }> {
-  return call("GET", `trackers/issues?${new URLSearchParams({ spaceId, ...(q ? { q } : {}) }).toString()}`, undefined, 20_000)
+/** One Intake tab (slice 43): the space's Linear teams together, or one Jira project. */
+export type TrackerSourceView = { id: string; kind: "linear" | "jira"; label: string; teams: string[] }
+
+export async function trackerIssues(
+  spaceId: string,
+  q?: string,
+  source?: string,
+): Promise<{ binding: TrackerBindingView | null; sources: TrackerSourceView[]; source: string | null; issues: TrackerIssueView[] }> {
+  return call(
+    "GET",
+    `trackers/issues?${new URLSearchParams({ spaceId, ...(q ? { q } : {}), ...(source ? { source } : {}) }).toString()}`,
+    undefined,
+    20_000,
+  )
 }
 
 export async function trackerIssueIntent(
   spaceId: string,
   key: string,
+  kind?: "linear" | "jira",
 ): Promise<{
   text: string
   tracker: IntentTracker
   attachments: { title: string; result: string }[]
   files?: { name: string; body: string }[]
 }> {
-  return call("GET", `trackers/issue?${new URLSearchParams({ spaceId, key }).toString()}`, undefined, 20_000)
+  return call("GET", `trackers/issue?${new URLSearchParams({ spaceId, key, ...(kind ? { kind } : {}) }).toString()}`, undefined, 20_000)
 }
 
 /** Starts a composed intent's run. */

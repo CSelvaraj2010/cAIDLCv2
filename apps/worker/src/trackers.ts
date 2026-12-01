@@ -21,8 +21,10 @@ export type TrackerDeps = {
   /** The space's tracker client: the kind asked for, else the bound one, else Linear. */
   trackerFor?: (spaceId: string, kind?: TrackerKind) => Promise<Tracker>;
   space: {
-    tracker?(spaceId: string): Promise<TrackerBinding | undefined>;
-    bindTracker?(spaceId: string, binding: TrackerBinding | null): Promise<void>;
+    tracker?(spaceId: string, kind?: TrackerKind): Promise<TrackerBinding | undefined>;
+    /** Every tracker the space binds (slice 43): Linear and Jira, each kind at most once. */
+    trackers?(spaceId: string): Promise<TrackerBinding[]>;
+    bindTracker?(spaceId: string, binding: TrackerBinding | null, kind?: TrackerKind): Promise<void>;
   };
 };
 
@@ -51,8 +53,9 @@ export async function trackerTeams(
   kind?: unknown,
 ): Promise<{ bound: TrackerBinding | null; teams: TrackerTeam[] }> {
   const ready = need(deps);
-  const bound = (await ready.space.tracker(spaceId)) ?? null;
-  const chosen = kind === undefined || kind === null || kind === "" ? (bound?.kind ?? "linear") : kindOf(kind);
+  const first = (await ready.space.tracker(spaceId)) ?? null;
+  const chosen = kind === undefined || kind === null || kind === "" ? (first?.kind ?? "linear") : kindOf(kind);
+  const bound = (await ready.space.tracker(spaceId, chosen)) ?? null;
   try {
     return { bound, teams: await (await ready.trackerFor(spaceId, chosen)).teams() };
   } catch (error) {
@@ -60,16 +63,18 @@ export async function trackerTeams(
   }
 }
 
-/** Binds the space to the named Linear teams or the one Jira project, or unbinds it with none. */
+/**
+ * Binds the space to the named Linear teams, or Jira projects (slice 43: several, and alongside Linear), or unbinds
+ * that kind with none.
+ */
 export async function bindTrackerTeams(deps: TrackerDeps, spaceId: string, keys: unknown, kind?: unknown): Promise<TrackerBinding | null> {
   const ready = need(deps);
   const chosen = kindOf(kind);
   const wanted = Array.isArray(keys) ? keys.filter((key): key is string => typeof key === "string") : [];
   if (wanted.length === 0) {
-    await ready.space.bindTracker(spaceId, null);
+    await ready.space.bindTracker(spaceId, null, chosen);
     return null;
   }
-  if (chosen === "jira" && wanted.length !== 1) throw new OperationError(400, "A Jira space binds to exactly one project");
   let teams: TrackerTeam[];
   try {
     teams = await (await ready.trackerFor(spaceId, chosen)).teams();
@@ -86,17 +91,42 @@ export async function bindTrackerTeams(deps: TrackerDeps, spaceId: string, keys:
   return binding;
 }
 
-/** Open issues of the bound teams, newest change first, optionally matching a search. */
-export async function trackerIssues(deps: TrackerDeps, spaceId: string, query?: string): Promise<{ binding: TrackerBinding | null; issues: TrackerIssue[] }> {
+/** One Intake tab (slice 43): the space's Linear teams together, or one Jira project. */
+export type TrackerSource = { id: string; kind: TrackerKind; label: string; teams: string[] };
+
+/** The space's trackers as Intake's tabs: Linear first, then each Jira project. */
+async function sourcesOf(deps: TrackerDeps, spaceId: string): Promise<{ bindings: TrackerBinding[]; sources: TrackerSource[] }> {
+  const bindings = deps.space.trackers
+    ? await deps.space.trackers(spaceId)
+    : [await deps.space.tracker?.(spaceId)].filter((item): item is TrackerBinding => item !== undefined);
+  const sources = bindings.flatMap((binding): TrackerSource[] =>
+    binding.kind === "jira"
+      ? binding.teams.map((team) => ({ id: `jira:${team.key}`, kind: "jira" as const, label: `Jira ${team.key}`, teams: [team.key] }))
+      : [{ id: "linear", kind: "linear" as const, label: `Linear ${binding.teams.map((team) => team.key).join(", ")}`, teams: binding.teams.map((team) => team.key) }],
+  );
+  return { bindings, sources };
+}
+
+/**
+ * Open issues of one source, newest change first, optionally matching a search. The source is a tab id
+ * (`linear`, `jira:PROJ`); without one, the first. The first binding stays in `binding` for older callers.
+ */
+export async function trackerIssues(
+  deps: TrackerDeps,
+  spaceId: string,
+  query?: string,
+  sourceId?: string,
+): Promise<{ binding: TrackerBinding | null; sources: TrackerSource[]; source: string | null; issues: TrackerIssue[] }> {
   const ready = need(deps);
-  const binding = (await ready.space.tracker(spaceId)) ?? null;
-  if (!binding) return { binding: null, issues: [] };
+  const { bindings, sources } = await sourcesOf(ready, spaceId);
+  const source = sources.find((item) => item.id === sourceId) ?? sources[0];
+  if (!source) return { binding: null, sources: [], source: null, issues: [] };
   try {
-    const tracker = await ready.trackerFor(spaceId);
-    const issues = await tracker.issues({ teams: binding.teams.map((team) => team.key), ...(query ? { query: query.slice(0, 200) } : {}) });
-    return { binding, issues };
+    const tracker = await ready.trackerFor(spaceId, source.kind);
+    const issues = await tracker.issues({ teams: source.teams, ...(query ? { query: query.slice(0, 200) } : {}) });
+    return { binding: bindings[0] ?? null, sources, source: source.id, issues };
   } catch (error) {
-    throw refused(error, `${trackerName[binding.kind]} could not be reached`);
+    throw refused(error, `${trackerName[source.kind]} could not be reached`);
   }
 }
 
@@ -116,6 +146,7 @@ export async function trackerIssueIntent(
   deps: TrackerDeps,
   spaceId: string,
   key: string,
+  kind?: unknown,
 ): Promise<{
   text: string;
   tracker: IntentTracker;
@@ -124,8 +155,9 @@ export async function trackerIssueIntent(
   files: { name: string; body: string }[];
 }> {
   const ready = need(deps);
-  const binding = await ready.space.tracker(spaceId);
-  if (!binding) throw new OperationError(400, "This space has no tracker bound");
+  // The issue's tracker (slice 43): the kind named, or the space's first.
+  const binding = await ready.space.tracker(spaceId, kind === undefined || kind === null || kind === "" ? undefined : kindOf(kind));
+  if (!binding) throw new OperationError(400, kind ? `This space has no ${trackerName[kindOf(kind)]} tracker bound` : "This space has no tracker bound");
   try {
     const tracker = await ready.trackerFor(spaceId, binding.kind);
     const issue = await tracker.issue(key);

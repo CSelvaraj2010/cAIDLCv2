@@ -80,13 +80,14 @@ test("a comment becomes ADF with links and code marked", () => {
   assert.deepEqual(doc.content[2]?.content[1], { type: "text", text: "aidlc/x", marks: [{ type: "code" }] });
 });
 
-test("the site is a host, and a Jira binding names exactly one project", () => {
+test("the site is a host, and a Jira binding names one or more projects (slice 43)", () => {
   assert.equal(jiraSite("acme"), "acme.atlassian.net");
   assert.equal(jiraSite("https://Acme.atlassian.net/jira/"), "acme.atlassian.net");
   assert.throws(() => jiraSite("acme net/../x y"), /site's address/);
   const project = { id: "10000", key: "SHOP", name: "Shop" };
   assert.equal(trackerBindingSchema.safeParse({ kind: "jira", teams: [project] }).success, true);
-  assert.equal(trackerBindingSchema.safeParse({ kind: "jira", teams: [project, { ...project, id: "2", key: "OPS" }] }).success, false);
+  assert.equal(trackerBindingSchema.safeParse({ kind: "jira", teams: [project, { ...project, id: "2", key: "OPS" }] }).success, true);
+  assert.equal(trackerBindingSchema.safeParse({ kind: "jira", teams: [] }).success, false);
   assert.equal(trackerBindingSchema.safeParse({ kind: "linear", teams: [project, { ...project, id: "2", key: "OPS" }] }).success, true);
 });
 

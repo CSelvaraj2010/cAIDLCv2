@@ -15,12 +15,9 @@ export const trackerBindingSchema = z.object({
   kind: z.enum(trackerKinds),
   /** Linear team keys, like ENG. */
   teams: z.array(z.object({ id: z.string().min(1), key: z.string().regex(/^[A-Z][A-Z0-9]{0,9}$/), name: z.string().min(1) })).min(1).max(20),
-}).superRefine((value, context) => {
-  // A Jira binding names one site (from its credential) and one project, as the sample's delegation does.
-  if (value.kind === "jira" && value.teams.length !== 1) {
-    context.addIssue({ code: "custom", path: ["teams"], message: "A Jira space binds to exactly one project" });
-  }
 });
+// A Jira binding names one site (from its credential) and one or more of its projects (slice 43, as the sample); a
+// space may bind Linear and Jira at once.
 
 export type TrackerBinding = z.infer<typeof trackerBindingSchema>;
 
