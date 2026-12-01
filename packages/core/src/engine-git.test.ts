@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
-import { branchChanges, checkpoint, gitSubcommand, integrateBranch, prepareCheckout, remoteBranchHead } from "./engine-git.js";
+import { branchChanges, checkpoint, gitSubcommand, integrateBranch, prepareCheckout, remoteBranches, remoteBranchHead } from "./engine-git.js";
 import { checkpointMessage, intentBranch, repositoryBindingSchema } from "./repository.js";
 
 const root = mkdtempSync(path.join(os.tmpdir(), "caidlc-engine-git-"));
@@ -144,4 +144,41 @@ test("a git failure names its subcommand past -c options", () => {
   assert.equal(gitSubcommand(["-c", "user.name=a", "-c", "user.email=b", "merge", "--no-ff"]), "merge");
   assert.equal(gitSubcommand(["clone", "--quiet"]), "clone");
   assert.equal(gitSubcommand(["-C", "dir", "status"]), "status");
+});
+
+test("repository directories (slice 41): a sparse checkout holds only the chosen directories, and only changes inside them are committed", async () => {
+  const remote = path.join(root, "sparse.git");
+  const seed = path.join(root, "sparse-seed");
+  git(root, "init", "--quiet", "--bare", "--initial-branch=main", remote);
+  git(root, "init", "--quiet", "--initial-branch=main", seed);
+  for (const file of ["README.md", "services/api/index.ts", "services/web/index.ts", "libs/core/util.ts"]) {
+    mkdirSync(path.dirname(path.join(seed, file)), { recursive: true });
+    writeFileSync(path.join(seed, file), `// ${file}\n`);
+  }
+  git(seed, "add", "--all");
+  git(seed, "-c", "user.name=seed", "-c", "user.email=seed@example.com", "commit", "--quiet", "-m", "base");
+  git(seed, "push", "--quiet", remote, "main");
+  git(seed, "branch", "release");
+  git(seed, "push", "--quiet", remote, "release");
+  assert.deepEqual(await remoteBranches(remote), ["main", "release"]);
+
+  const dir = path.join(root, "sparse-checkout");
+  await prepareCheckout({ remote, base: "release", branch: "aidlc/sparse-x", dir, directories: ["services/api/", "libs/core"] });
+  assert.equal(existsSync(path.join(dir, "services/api/index.ts")), true);
+  assert.equal(existsSync(path.join(dir, "libs/core/util.ts")), true);
+  assert.equal(existsSync(path.join(dir, "services/web/index.ts")), false, "other directories are left out");
+  assert.equal(existsSync(path.join(dir, "README.md")), false, "so are files at the root");
+
+  writeFileSync(path.join(dir, "services/api/index.ts"), "// changed\n");
+  mkdirSync(path.join(dir, "services/web"), { recursive: true });
+  writeFileSync(path.join(dir, "services/web/new.ts"), "// outside\n");
+  writeFileSync(path.join(dir, "ROOT.md"), "outside\n");
+  const saved = await checkpoint({ dir, branch: "aidlc/sparse-x", message: "chore: sparse", directories: ["services/api", "libs/core"] });
+  assert.deepEqual(saved.changes, [{ status: "M", path: "services/api/index.ts" }]);
+  assert.deepEqual(git(remote, "ls-tree", "-r", "--name-only", "aidlc/sparse-x").trim().split("\n").sort(), [
+    "README.md",
+    "libs/core/util.ts",
+    "services/api/index.ts",
+    "services/web/index.ts",
+  ]);
 });

@@ -143,3 +143,38 @@ export const branchRecordSchema = z.object({
 });
 
 export type BranchRecord = z.infer<typeof branchRecordSchema>;
+
+/**
+ * Repository directories (slice 41, as the sample): a sparse checkout. One repo-relative directory per entry, like
+ * `services/api`; a trailing slash is fine; no absolute paths, `./` prefixes, `..`, or globs. Agents see and change
+ * only these directories; the full history is still cloned.
+ */
+export const repositoryDirectorySchema = z
+  .string()
+  .trim()
+  .transform((value) => value.replace(/\\/g, "/").replace(/\/+$/, ""))
+  .pipe(
+    z
+      .string()
+      .min(1, "A directory cannot be empty")
+      .max(300)
+      .refine((value) => !value.startsWith("/") && !/^[A-Za-z]:/.test(value), "Use a path inside the repository, not an absolute one")
+      .refine((value) => !value.startsWith("./") && value !== ".", "Leave out the ./ prefix")
+      .refine((value) => !value.split("/").includes(".."), "A directory cannot contain ..")
+      .refine((value) => !/[*?[\]!]/.test(value), "Globs are not supported; name the directory"),
+  );
+
+export const repositoryDirectoriesSchema = z
+  .array(repositoryDirectorySchema)
+  .max(50)
+  .transform((dirs) => [...new Set(dirs)]);
+
+/** One repository's choices for an intent (slice 41): its base branch, and the directories to check out. */
+export const intentRepositorySchema = z.object({
+  name: z.string().min(1).max(200),
+  /** Absent: the binding's base branch. */
+  baseBranch: z.string().regex(refPattern).optional(),
+  directories: repositoryDirectoriesSchema.default([]),
+});
+
+export type IntentRepository = z.infer<typeof intentRepositorySchema>;

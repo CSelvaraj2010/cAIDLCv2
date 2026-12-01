@@ -12,6 +12,7 @@ import {
   describeRun,
   OperationError,
   repairRun,
+  repositoryBranches,
   verifyRepository,
   restartRun,
   startIntent,
@@ -35,6 +36,7 @@ const RUN_ID = /^[A-Za-z0-9_-]{1,128}$/;
  * POST /intents/:runId/cancel                               -> 200
  * PUT  /repository                  { url, baseBranch?, name? } -> 200 binding
  * POST /repository/verify           { spaceId } -> 200 { binding, verifiedAt }: checks the current binding again (slice 35)
+ * GET  /repository/branches?spaceId= -> 200 { repository, baseBranch, branches } or null: for an intent's base branch (slice 41)
  * DELETE /intents/:runId                                   -> 200 { intentId, runs }: the intent and all its runs (slice 38)
  * DELETE /spaces/:spaceId                                  -> 200 { intents, runs }: the space and everything in it (slice 38)
  */
@@ -81,6 +83,12 @@ async function handle(
       const spaceId = parts[1] ?? "";
       if (!/^[0-9a-f-]{36}$/i.test(spaceId)) throw new OperationError(400, "Not a space id");
       send(response, 200, await deleteSpace(deps as DeletionDeps, spaceId));
+      return;
+    }
+    if (parts.length === 2 && parts[0] === "repository" && parts[1] === "branches" && method === "GET") {
+      const spaceId = url.searchParams.get("spaceId") ?? "";
+      if (!spaceId) throw new OperationError(400, "branches needs the spaceId");
+      send(response, 200, await repositoryBranches(deps, spaceId));
       return;
     }
     if (parts.length === 2 && parts[0] === "repository" && parts[1] === "verify" && method === "POST") {

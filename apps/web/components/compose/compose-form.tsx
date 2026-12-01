@@ -29,7 +29,12 @@ export type ComposeDraft = {
   skipStages: string[]
   attachments: { name: string; body: string }[]
   cli: string | null
+  /** Per-repository base branch and directories (slice 41). */
+  repositories: { name: string; baseBranch?: string; directories: string[] }[]
 }
+
+/** The space's repository and its branches, for the Repository section (slice 41). */
+export type ComposeRepository = { name: string; baseBranch: string; branches: string[] }
 
 /** One CLI as Compose offers it (slice 39). */
 export type ComposeAgent = { id: string; label: string; model: string; recommended: boolean; unavailable: string | null }
@@ -62,6 +67,7 @@ export function ComposeForm(props: {
   scopes: ComposeScope[]
   stages: Record<string, { phaseId: string; stageIds: string[] }[]>
   agents: ComposeAgent[]
+  repository: ComposeRepository | null
   canEdit: boolean
   realtimeUrl: string | null
 }) {
@@ -77,6 +83,9 @@ export function ComposeForm(props: {
   const [skipStages, setSkipStages] = useState<string[]>(props.draft.skipStages)
   const [attachments, setAttachments] = useState(props.draft.attachments)
   const [cli, setCli] = useState<string | null>(props.draft.cli)
+  const chosenRepo = props.repository ? props.draft.repositories.find((item) => item.name === props.repository?.name) : undefined
+  const [baseBranch, setBaseBranch] = useState(chosenRepo?.baseBranch ?? "")
+  const [directories, setDirectories] = useState((chosenRepo?.directories ?? []).join("\n"))
   const [status, setStatus] = useState<DraftActionState>({})
   const [suggestion, setSuggestion] = useState<DraftActionState["suggestion"]>()
   const [confirmDiscard, setConfirmDiscard] = useState(false)
@@ -156,6 +165,18 @@ export function ComposeForm(props: {
     setCli(id)
     if (shared.live) shared.setField("cli", id)
     else save({ cli: id as never })
+  }
+
+  // Repository choices (slice 41) save with the draft, not the shared document; they apply when the intent starts.
+  const saveRepository = (nextBase: string, nextDirs: string) => {
+    if (!props.repository) return
+    const dirs = nextDirs.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+    save({
+      repositories:
+        nextBase || dirs.length > 0
+          ? [{ name: props.repository.name, ...(nextBase ? { baseBranch: nextBase } : {}), directories: dirs }]
+          : [],
+    })
   }
 
   const toggleStage = (stageId: string) => {
@@ -460,6 +481,52 @@ export function ComposeForm(props: {
             </select>
           </label>
         </section>
+
+        {props.repository ? (
+          <details className="rounded-md border p-3" open={baseBranch !== "" || directories.trim() !== ""}>
+            <summary className="cursor-pointer text-sm font-semibold">Repository: base branch and directories</summary>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <label className="space-y-1 text-sm">
+                <span className="font-medium">Base branch for {props.repository.name}</span>
+                <select
+                  value={baseBranch}
+                  disabled={disabled}
+                  onChange={(event) => {
+                    setBaseBranch(event.target.value)
+                    saveRepository(event.target.value, directories)
+                  }}
+                  className="h-9 w-full rounded-md border bg-background px-2 font-mono text-xs"
+                >
+                  <option value="">Default ({props.repository.baseBranch})</option>
+                  {props.repository.branches
+                    .filter((name) => name !== props.repository?.baseBranch && !name.startsWith("aidlc/"))
+                    .map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))}
+                </select>
+                <span className="block text-xs text-muted-foreground">The intent branch starts from it, and its pull request targets it.</span>
+              </label>
+              <label className="space-y-1 text-sm">
+                <span className="font-medium">Repository directories</span>
+                <textarea
+                  value={directories}
+                  disabled={disabled}
+                  rows={3}
+                  placeholder={"services/api\nlibs/core"}
+                  onChange={(event) => setDirectories(event.target.value)}
+                  onBlur={() => saveRepository(baseBranch, directories)}
+                  className="w-full rounded-md border bg-background p-2 font-mono text-xs"
+                />
+                <span className="block text-xs text-muted-foreground">
+                  One repo-relative directory per line. Only these are checked out, and agents cannot change files outside them.
+                  Empty checks out everything. Fixed when the intent starts.
+                </span>
+              </label>
+            </div>
+          </details>
+        ) : null}
 
         <section aria-labelledby="files-heading" className="space-y-2 rounded-md border p-3">
           <h2 id="files-heading" className="text-sm font-semibold">

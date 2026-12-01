@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { ComposeError, type ComposeSuggestion, type ScopeChoice } from "./compose-ai.js";
 import {
   ENGINE_VERSION,
@@ -17,7 +18,11 @@ import {
   learningAnswerSchema,
   learningEventName,
   learningGateId,
+  remoteBranches,
   remoteHasBranch,
+  intentRepositorySchema,
+  type GitAuth,
+  type IntentRepository,
   normalizeRepositoryUrl,
   repositoryBindingSchema,
   repositoryHostSchema,
@@ -92,7 +97,7 @@ export type OperationDeps = {
   repositoryAccess?: (
     spaceId: string,
     binding: RepositoryBinding,
-  ) => Promise<{ provider: { check(base: string): Promise<void>; status?(number: number): Promise<"open" | "merged" | "closed"> } | null }>;
+  ) => Promise<{ auth?: GitAuth | null; provider: { check(base: string): Promise<void>; status?(number: number): Promise<"open" | "merged" | "closed"> } | null }>;
   space: {
     ensureDefault(): Promise<{ id: string }>;
     bindRepository(spaceId: string, binding: RepositoryBinding): Promise<RepositoryBinding>;
@@ -169,7 +174,10 @@ export async function startIntent(
     workflow?: unknown;
     /** The agent CLI chosen in Compose (slice 39). Absent: the space's recommended CLI and its model. */
     cli?: unknown;
+    /** Per-repository choices (slice 41): a base branch and repository directories. */
+    repositories?: unknown;
   },
+  hasBranch: (url: string, branch: string) => Promise<boolean> = remoteHasBranch,
 ): Promise<{ sessionId: string; runId: string }> {
   if (typeof request.text !== "string" || request.text.trim().length === 0) {
     throw new OperationError(400, "start requires the intent text");
@@ -235,6 +243,20 @@ export async function startIntent(
       composed.data.workflow = chosen;
     }
   }
+  // Per-repository choices (slice 41): each names a bound repository, and a base branch it holds.
+  let repositories: IntentRepository[] = [];
+  if (request.repositories !== undefined && request.repositories !== null) {
+    const chosen = z.array(intentRepositorySchema).max(20).safeParse(request.repositories);
+    if (!chosen.success) throw new OperationError(400, chosen.error.issues.map((issue) => issue.message).join("; "));
+    const binding = await deps.space.repository(spaceId);
+    for (const item of chosen.data) {
+      if (!binding || binding.name !== item.name) throw new OperationError(400, `This space has no repository named ${item.name}`);
+      if (item.baseBranch && item.baseBranch !== binding.baseBranch) {
+        await checkBinding(deps, spaceId, { ...binding, baseBranch: item.baseBranch }, hasBranch);
+      }
+    }
+    repositories = chosen.data.filter((item) => item.baseBranch || item.directories.length > 0);
+  }
   const sessionId = await deps.session.create();
   const parsed = intentInputSchema.safeParse({
     sessionId,
@@ -244,6 +266,7 @@ export async function startIntent(
     ...composed.data,
     ...(chosenToolchain ? { toolchain: chosenToolchain } : {}),
     ...(agent ? { agent } : {}),
+    ...(repositories.length > 0 ? { repositories } : {}),
   });
   if (!parsed.success) {
     throw new OperationError(400, parsed.error.issues.map((issue) => issue.message).join("; "));
@@ -312,6 +335,22 @@ async function checkBinding(
     await access.provider.check(binding.baseBranch);
   } catch (error) {
     throw new OperationError(400, error instanceof Error ? error.message : "The repository could not be reached");
+  }
+}
+
+/** The branches of the space's bound repository (slice 41), for choosing an intent's base branch in Compose. */
+export async function repositoryBranches(
+  deps: OperationDeps,
+  spaceId: string,
+  list: (url: string, auth: GitAuth | null) => Promise<string[]> = (url, auth) => remoteBranches(url, auth),
+): Promise<{ repository: string; baseBranch: string; branches: string[] } | null> {
+  const binding = await deps.space.repository(spaceId);
+  if (!binding) return null;
+  const auth = binding.host === "local" || !deps.repositoryAccess ? null : (await deps.repositoryAccess(spaceId, binding)).auth ?? null;
+  try {
+    return { repository: binding.name, baseBranch: binding.baseBranch, branches: await list(binding.url, auth) };
+  } catch (error) {
+    throw new OperationError(400, error instanceof Error ? error.message : "The repository's branches could not be read");
   }
 }
 
@@ -554,8 +593,9 @@ export async function restartRun(
     // A restart walks the same workflow version, in the same toolchain, as the run it restarts.
     ...(earlier.data.workflow ? { workflow: earlier.data.workflow } : {}),
     ...(earlier.data.toolchain ? { toolchain: earlier.data.toolchain } : {}),
-    // ...and on the CLI and model the intent was started with (slice 39).
+    // ...and on the CLI and model the intent was started with (slice 39), and its repository choices (slice 41).
     ...(earlier.data.agent ? { agent: earlier.data.agent } : {}),
+    ...(earlier.data.repositories?.length ? { repositories: earlier.data.repositories } : {}),
     ...(typeof request.startedBy === "string" && request.startedBy
       ? { startedBy: request.startedBy }
       : earlier.data.startedBy

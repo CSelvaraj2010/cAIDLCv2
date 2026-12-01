@@ -660,3 +660,21 @@ test("a CLI chosen in Compose (slice 39) runs with the space's model for it, els
   platform = { ...platform, agents: { ...platform.agents, clis: ["claude"] } };
   assert.match(await refusal(startIntent(deps, { text: "fix it", cli: "codex" }), 409), /does not offer the codex CLI.*another CLI for this intent/);
 });
+
+test("an intent's repository choices (slice 41): a base branch the repository holds, and repository directories", async () => {
+  const { deps, calls } = fakeDeps();
+  deps.space.repository = async () => ({ name: "slugs", url: "C:/repos/slugs.git", baseBranch: "main", host: "local" as const });
+  const branches = new Set(["main", "release"]);
+  const hasBranch = async (_url: string, branch: string) => branches.has(branch);
+  const repositoriesOf = (index: number) => (calls.started[index] as { repositories?: unknown }).repositories;
+
+  await startIntent(deps, { text: "fix it", repositories: [{ name: "slugs", baseBranch: "release", directories: ["services/api/", "libs/core"] }] }, hasBranch);
+  assert.deepEqual(repositoriesOf(0), [{ name: "slugs", baseBranch: "release", directories: ["services/api", "libs/core"] }]);
+  await startIntent(deps, { text: "fix it", repositories: [{ name: "slugs", directories: [] }] }, hasBranch);
+  assert.equal(repositoriesOf(1), undefined, "no change from the binding records nothing");
+
+  assert.match(await refusal(startIntent(deps, { text: "x", repositories: [{ name: "slugs", baseBranch: "gone" }] }, hasBranch), 400), /has no branch gone/);
+  assert.match(await refusal(startIntent(deps, { text: "x", repositories: [{ name: "other" }] }, hasBranch), 400), /no repository named other/);
+  await refusal(startIntent(deps, { text: "x", repositories: [{ name: "slugs", directories: ["../etc"] }] }, hasBranch), 400);
+  assert.equal(calls.started.length, 2);
+});

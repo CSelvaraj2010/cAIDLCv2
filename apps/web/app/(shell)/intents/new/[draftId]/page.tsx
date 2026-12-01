@@ -4,7 +4,8 @@ import { roleAllows } from "@caidlc/core"
 import { ComposeForm } from "@/components/compose/compose-form"
 import { requireViewer, roleOn } from "@/lib/auth"
 import { composeCatalog, drafts } from "@/lib/drafts"
-import { agentChoices } from "@/lib/settings"
+import { agentChoices, spaceStore } from "@/lib/settings"
+import { repositoryBranches } from "@/lib/worker"
 
 export const dynamic = "force-dynamic"
 
@@ -30,6 +31,14 @@ export default async function ComposePage({ params }: { params: Promise<{ draftI
     )
   }
   const { scopes, stages, workflow } = await composeCatalog(draft.spaceId)
+  // The bound repository's branches (slice 41); without the worker, the section offers only the default branch.
+  const listed = await repositoryBranches(draft.spaceId).catch(() => null)
+  const binding = listed ? null : await (await spaceStore()).repository(draft.spaceId)
+  const repository = listed
+    ? { name: listed.repository, baseBranch: listed.baseBranch, branches: listed.branches }
+    : binding
+      ? { name: binding.name, baseBranch: binding.baseBranch, branches: [] }
+      : null
   return (
     <main className="space-y-4 p-6">
       <header className="flex flex-wrap items-center gap-2 text-sm">
@@ -61,10 +70,12 @@ export default async function ComposePage({ params }: { params: Promise<{ draftI
             skipStages: draft.skipStages,
             attachments: draft.attachments,
             cli: draft.cli,
+            repositories: draft.repositories,
           }}
           scopes={scopes}
           stages={stages}
           agents={await agentChoices(draft.spaceId, person.id)}
+          repository={repository}
           canEdit={roleAllows(role, "start-intent")}
           realtimeUrl={process.env.NEXT_PUBLIC_CAIDLC_REALTIME_URL ?? null}
         />

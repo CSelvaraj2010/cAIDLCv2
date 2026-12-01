@@ -145,6 +145,8 @@ export type StartRequest = {
   workflow?: { owner: string; workflowId: string; version: number }
   /** The agent CLI chosen in Compose (slice 39). Absent, the run uses the space's recommended CLI. */
   cli?: string
+  /** Per-repository base branch and directories (slice 41). */
+  repositories?: { name: string; baseBranch?: string; directories: string[] }[]
 }
 
 export type TrackerTeamView = { id: string; key: string; name: string }
@@ -208,6 +210,11 @@ export async function suggestCompose(request: {
 }
 
 /** Binds a space to a repository; the worker checks the base branch exists on the remote. */
+/** The space's repository and its branches (slice 41), or null with no repository bound. */
+export async function repositoryBranches(spaceId: string): Promise<{ repository: string; baseBranch: string; branches: string[] } | null> {
+  return call("GET", `repository/branches?spaceId=${encodeURIComponent(spaceId)}`, undefined, 30_000)
+}
+
 /** Deletes the intent a run belongs to, with every run of it (slice 38). A run in progress is refused. */
 export async function deleteIntent(runId: string): Promise<{ intentId: string; runs: number }> {
   return call("DELETE", `intents/${encodeURIComponent(runId)}`, undefined, 60_000)

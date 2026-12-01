@@ -387,11 +387,13 @@ export {
   githubRepository,
   normalizeRepositoryUrl,
   intentBranch,
+  intentRepositorySchema,
   repositoryBindingSchema,
+  repositoryDirectoriesSchema,
   repositoryHostSchema,
   repositoryHosts,
 } from "./repository.js";
-export type { BranchRecord, CheckpointOutcome, RepositoryBinding, RepositoryHost } from "./repository.js";
+export type { BranchRecord, CheckpointOutcome, IntentRepository, RepositoryBinding, RepositoryHost } from "./repository.js";
 export {
   azureDevOpsGitAuth,
   branchChanges,
@@ -403,6 +405,8 @@ export {
   integrateBranch,
   publishUnitBranch,
   remoteBranchHead,
+  remoteBranches,
+  sparsePatterns,
   remoteHasBranch,
 } from "./engine-git.js";
 export type { Checkpoint, GitAuth } from "./engine-git.js";

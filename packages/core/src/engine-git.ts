@@ -75,6 +75,22 @@ async function git(cwd: string, args: string[], auth?: GitAuth | null): Promise<
   }
 }
 
+/** The sparse-checkout patterns for repository directories: each directory and everything under it. */
+export function sparsePatterns(directories: readonly string[]): string[] {
+  return directories.map((dir) => `/${dir.replace(/^\/+|\/+$/g, "")}/`);
+}
+
+/** The remote's branch names (slice 41), for choosing an intent's base branch. */
+export async function remoteBranches(remote: string, auth?: GitAuth | null): Promise<string[]> {
+  const out = await git(remoteCwd(remote), ["ls-remote", "--heads", remote], auth);
+  return out
+    .split(/\r?\n/)
+    .map((line) => line.split("\t")[1] ?? "")
+    .filter((ref) => ref.startsWith("refs/heads/"))
+    .map((ref) => ref.slice("refs/heads/".length))
+    .sort();
+}
+
 /** Whether a branch exists on the remote. */
 export async function remoteHasBranch(remote: string, branch: string, auth?: GitAuth | null): Promise<boolean> {
   const out = await git(remoteCwd(remote), ["ls-remote", "--heads", remote, `refs/heads/${branch}`], auth);
@@ -103,6 +119,8 @@ export async function prepareCheckout(input: {
    */
   seed?: { branch: string; commit: string } | null;
   auth?: GitAuth | null;
+  /** Repository directories (slice 41): only these are checked out; empty checks out everything. */
+  directories?: readonly string[];
 }): Promise<{ created: boolean; head: string }> {
   await rm(input.dir, { recursive: true, force: true });
   await mkdir(path.dirname(input.dir), { recursive: true });
@@ -112,6 +130,10 @@ export async function prepareCheckout(input: {
   await git(path.dirname(input.dir), ["clone", "--quiet", "--no-hardlinks", "--config", "core.autocrlf=false", "--branch", from, input.remote, input.dir], input.auth);
   if (!exists) {
     await git(input.dir, seed ? ["checkout", "--quiet", "-b", input.branch, seed.commit] : ["checkout", "--quiet", "-b", input.branch]);
+  }
+  if (input.directories && input.directories.length > 0) {
+    // Non-cone patterns, so files at the root and in other directories are left out too, not only other folders.
+    await git(input.dir, ["sparse-checkout", "set", "--no-cone", ...sparsePatterns(input.directories)]);
   }
   const head = (await git(input.dir, ["rev-parse", "HEAD"])).trim();
   return { created: !exists, head };
@@ -125,8 +147,16 @@ export type Checkpoint = {
 };
 
 /** Commits everything the stage left in the checkout and pushes the intent branch. */
-export async function checkpoint(input: { dir: string; branch: string; message: string; auth?: GitAuth | null }): Promise<Checkpoint> {
-  await git(input.dir, ["add", "--all"]);
+export async function checkpoint(input: {
+  dir: string;
+  branch: string;
+  message: string;
+  auth?: GitAuth | null;
+  /** Repository directories (slice 41): only changes inside them are committed. */
+  directories?: readonly string[];
+}): Promise<Checkpoint> {
+  // With a sparse checkout, a file the agent left outside the chosen directories is not committed.
+  await git(input.dir, input.directories && input.directories.length > 0 ? ["add", "--all", "--", ...input.directories] : ["add", "--all"]);
   const staged = await git(input.dir, ["diff", "--cached", "--name-status", "--find-renames"]);
   const changes = staged
     .split(/\r?\n/)
