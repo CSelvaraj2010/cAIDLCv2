@@ -18,7 +18,8 @@ import { shellContext } from "@/lib/current-space"
 import { composeCatalog, drafts } from "@/lib/drafts"
 import { untilRecorded } from "@/lib/session"
 import { spaceStore } from "@/lib/settings"
-import { startRun, suggestCompose, WorkerUnavailable, type ComposeSuggestion } from "@/lib/worker"
+import { startRun, suggestCompose, trackerIssueIntent, WorkerUnavailable, type ComposeSuggestion } from "@/lib/worker"
+import { pool } from "@/lib/db"
 
 export type DraftActionState = { error?: string; saved?: string; suggestion?: ComposeSuggestion }
 
@@ -184,4 +185,63 @@ export async function autoStartAction(_previous: DraftActionState, form: FormDat
   revalidatePath("/work")
   revalidatePath("/")
   redirect(`/intents/${runId}`)
+}
+
+/** The draft's shared document starts again from the row, so an import is not written over by its old text. */
+async function restartSharedDocument(draftId: string): Promise<void> {
+  await pool().query("delete from draft_doc_updates where draft_id = $1", [draftId]).catch(() => undefined)
+}
+
+/**
+ * Import from tracker (slice 44, as the sample's New Intent): the issue's title, description and comments become
+ * the draft's text, its key the intent's tracker, and its small text files the draft's attachments, with what became
+ * of each file recorded for the Files from the source issue panel. The text stays editable in Compose.
+ */
+export async function importIssueAction(draftId: string, key: string, kind: "linear" | "jira" | undefined): Promise<DraftActionState> {
+  try {
+    const draft = await ownDraft(draftId)
+    const issue = await trackerIssueIntent(draft.spaceId, key, kind)
+    const taken = new Set(draft.attachments.map((attachment) => attachment.name))
+    const added = (issue.files ?? []).filter((file) => !taken.has(file.name))
+    await (await drafts()).update(draftId, {
+      text: issue.text.slice(0, 20_000),
+      tracker: issue.tracker,
+      attachments: [...draft.attachments, ...added].slice(0, MAX_ATTACHMENTS),
+      trackerFiles: issue.attachments.slice(0, 50),
+    })
+    await restartSharedDocument(draftId)
+  } catch (error) {
+    if (error instanceof AccessDenied) return { error: "Your role in this space cannot compose intents." }
+    if (error instanceof WorkerUnavailable) return { error: error.message }
+    return { error: error instanceof Error ? error.message : "The issue was not imported." }
+  }
+  revalidatePath(`/intents/new/${draftId}`)
+  redirect(`/intents/new/${draftId}`)
+}
+
+/**
+ * Retry import (slice 44): reads the source issue again and attaches the files still missing, by name, without
+ * touching the text. Files that still cannot be copied keep their reason.
+ */
+export async function retryImportAction(draftId: string): Promise<DraftActionState> {
+  try {
+    const draft = await ownDraft(draftId)
+    if (!draft.tracker) return { error: "This draft did not come from a tracker issue." }
+    const issue = await trackerIssueIntent(draft.spaceId, draft.tracker.key, draft.tracker.kind)
+    const taken = new Set(draft.attachments.map((attachment) => attachment.name))
+    const missing = (issue.files ?? []).filter((file) => !taken.has(file.name))
+    const room = Math.max(0, MAX_ATTACHMENTS - draft.attachments.length)
+    await (await drafts()).update(draftId, {
+      attachments: [...draft.attachments, ...missing.slice(0, room)],
+      trackerFiles: issue.attachments.slice(0, 50),
+    })
+    revalidatePath(`/intents/new/${draftId}`)
+    return {
+      saved: missing.length === 0 ? "Nothing was missing." : `Imported ${Math.min(missing.length, room)} more file${missing.length === 1 ? "" : "s"}.`,
+    }
+  } catch (error) {
+    if (error instanceof AccessDenied) return { error: "Your role in this space cannot compose intents." }
+    if (error instanceof WorkerUnavailable) return { error: error.message }
+    return { error: error instanceof Error ? error.message : "The import was not retried." }
+  }
 }

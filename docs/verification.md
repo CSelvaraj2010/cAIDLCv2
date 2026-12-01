@@ -198,7 +198,7 @@ Marks: **Aligned** (same behavior and labels), **Partial** (present, narrower or
 | Environment: published toolchain with revision, digest, tools; compatibility warnings; Assign Environment | Pick a published toolchain; deployment environments listed for stages | Partial: no revision or digest panel, no compatibility warnings |
 | Source Control: several repositories, base branch per repository at intent creation | Slice 42: Source Control lists every repository with Verify and Remove, and adds or rebinds one by name; each intent opens a branch in every repository, commits each, and delivers a pull request per repository that changed; the merge watch checks each on its own base | Aligned |
 | Rebind and verify | Rebind and verify, Verify, Last verified | Aligned |
-| Trackers: GitHub Issues, GitLab Issues, several Jira projects | One binding: Linear or one Jira project | Partial (Linear is an extension) |
+| Trackers: GitHub Issues, GitLab Issues, several Jira projects | Slice 43: Linear and Jira linked at once, Jira with several projects; GitHub and GitLab Issues not built | Partial (Linear is an extension) |
 | Settings snapshot on each intent | Same (visible on Audit) | Aligned |
 | Delete an intent (not running); deep delete a space | Slice 38: Owners and Admins delete an intent from the run header (every run of it, its artifacts, graph, discussions, notifications and engine runs; a waiting run is cancelled first, a run in progress refused); an Owner deletes a space from General after typing its name (its intents, drafts, members, bindings, keys, memory and knowledge). Branches already pushed stay; the default space stays | Aligned |
 
@@ -208,7 +208,7 @@ Marks: **Aligned** (same behavior and labels), **Partial** (present, narrower or
 | --- | --- | --- |
 | New Intent (title, prompt) creates a DRAFT, then Compose | Same | Aligned |
 | Branch `aidlc/<slug>`, suffix on collision | `aidlc/<slug>-<run suffix>` | Aligned |
-| Import from tracker panel inside New Intent; Files from the source issue; Retry import | Intake page lists issues and Accept creates the draft; small text attachments copied | Partial |
+| Import from tracker panel inside New Intent; Files from the source issue; Retry import | Slice 44: Compose offers Import from tracker (a page with a tab per source) that fills the draft's text, tracker and small text files; a source badge links the issue; Files from the source issue shows each file's result with Retry import for the missing ones. Intake's Accept stays | Aligned |
 | Jira finder: type groups, state filter, parent, Children, Linked items | Search by text; check type and children support | Open |
 | AI-DLC version picker; Autonomous construction checkbox | Version chosen per space; autonomy chosen at the walking-skeleton gate | Partial |
 | Base branch per repository; repository directories (sparse checkout) | Slice 41: Compose chooses the base branch from the repository's branches, and repository directories (one per line; no globs, absolute paths or ./); the checkout holds only them and only changes inside them are committed; lanes and restarts keep both. Set in Compose (per repository since slice 42) rather than New intent | Partial |
@@ -333,7 +333,7 @@ N/A as EventBridge. This tree has in-app notifications (slice 20) instead. An ou
 | OAuth connect per user; GitHub App | Tokens stored per space or tenant | Deviation |
 | Engine owns git; `aidlc/` branch; per-unit branches; Conventional Commits per stage | Same | Aligned |
 | Branch cleanup after a run | Not built | Gap |
-| Trackers: Add GitHub Issues / GitLab Issues / Jira project; several bindings with tabs | One Linear or Jira binding | Partial |
+| Trackers: Add GitHub Issues / GitLab Issues / Jira project; several bindings with tabs | Slice 43: Linear and several Jira projects, one Intake tab each; no GitHub or GitLab Issues | Partial |
 | Delivery comments; close on merge (not Jira) | Same; Linear moves to completed | Aligned |
 | Intent PR; PR per unit with one unit promoted at a time; Address feedback | Both strategies; no promotion order or Address feedback | Partial |
 | Unit PR closed unmerged halts with retry, skip, abort | Check | Open |
@@ -355,7 +355,7 @@ Ordered by how often a person meets them:
 2. ~~Owner and Member roles with several Owners (fold Admin into Owner), and business roles.~~ Done in slice 40, except roles inherited from enterprise SSO.
 3. ~~Delete an intent and a space.~~ Done in slice 38.
 4. ~~Several repositories per space, base branch per repository at intent creation, sparse checkout.~~ Done in slices 41 and 42. Construction lanes across several repositories are built but not yet proved live.
-5. Import from tracker inside New Intent, with Retry import; several tracker bindings.
+5. ~~Import from tracker inside New Intent, with Retry import; several tracker bindings.~~ Done in slices 43 and 44, except GitHub and GitLab Issues as trackers. Not yet run against a real Linear or Jira workspace.
 6. Attachments at the sample's limits and formats.
 7. HTML artifacts (Rendered / Source).
 8. Discussions: resolution summary and accepted message, unread on scroll, `@quorum`.
