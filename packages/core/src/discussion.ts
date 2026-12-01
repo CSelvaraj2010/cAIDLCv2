@@ -3,7 +3,7 @@ import { z } from "zod";
 /**
  * Discussions (ADR 0002, slice 18). Threads and messages attached to an intent's run: the intent as a
  * whole, one of its artifacts (work products), a stage, or a question. A thread can be resolved and
- * reopened; an Owner or Admin can redact a message. The orchestrator never reads them.
+ * reopened; an Owner can redact a message. The orchestrator never reads them.
  */
 
 export const anchorKinds = ["intent", "artifact", "stage", "question"] as const;

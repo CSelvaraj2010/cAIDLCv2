@@ -17,7 +17,7 @@ export const prStrategySchema = z.enum(prStrategies);
 
 export type PrStrategy = z.infer<typeof prStrategySchema>;
 
-/** One Work board toggle (ADR 0007): whether it is on, and the Owner or Admin who last set it. */
+/** One Work board toggle (ADR 0007): whether it is on, and the Owner who last set it. */
 export const boardToggleSchema = z.object({
   on: z.boolean(),
   setBy: z.object({ id: z.string().min(1).max(200), name: z.string().min(1).max(200) }).nullable(),

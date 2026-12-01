@@ -19,14 +19,13 @@ function databaseUrl(): string | undefined {
   }
 }
 
-test("roles: Members read, post, answer, and start; only Owner and Admin invite, edit settings, and redact", () => {
+test("roles: Members read, post, answer, and start; only Owners invite, edit settings, and redact", () => {
   for (const action of ["read", "post", "answer", "start-intent"] as const) assert.equal(roleAllows("Member", action), true);
   for (const action of ["invite", "edit-settings", "redact"] as const) {
     assert.equal(roleAllows("Member", action), false);
-    assert.equal(roleAllows("Admin", action), true);
+    assert.equal(roleAllows("Owner", action), true);
   }
-  assert.equal(canGrant("Admin", "Owner"), false);
-  assert.equal(canGrant("Admin", "Member"), true);
+  assert.equal(canGrant("Owner", "Owner"), true);
   assert.equal(canGrant("Member", "Member"), false);
 });
 
@@ -72,8 +71,8 @@ test("bootstrap, invite before sign-in, claim on sign-in, and the last Owner sta
   assert.equal(await store.role(spaceId, person.id), "Member", "signing in claims the invite");
   assert.deepEqual(await store.spacesOf(person.id), [{ spaceId, role: "Member" }]);
 
-  await store.invite({ spaceId, email: emails.invitee, role: "Admin", invitedBy: owner.id });
-  assert.equal(await store.role(spaceId, person.id), "Admin", "a repeat invite changes the role");
+  await store.invite({ spaceId, email: emails.invitee, role: "Owner", invitedBy: owner.id });
+  assert.equal(await store.role(spaceId, person.id), "Owner", "a repeat invite changes the role, and a space has several Owners");
 
   const stranger = await store.signIn({ id: `user_other_${tag}`, email: emails.other, name: null });
   assert.equal(await store.role(spaceId, stranger.id), undefined, "a non-member has no role");
@@ -83,12 +82,26 @@ test("bootstrap, invite before sign-in, claim on sign-in, and the last Owner sta
     members.map((member) => [member.role, member.status]),
     [
       ["Owner", "ACTIVE"],
-      ["Admin", "ACTIVE"],
+      ["Owner", "ACTIVE"],
     ],
   );
-  await assert.rejects(store.remove(spaceId, emails.owner), /at least one Owner/);
+  // With two Owners, either may be demoted; the last one may not, by setRole, a repeat invite, or removal.
+  await store.setRole(spaceId, emails.owner, "Member");
+  await assert.rejects(store.setRole(spaceId, emails.invitee, "Member"), /at least one Owner/);
+  await assert.rejects(store.invite({ spaceId, email: emails.invitee, role: "Member", invitedBy: owner.id }), /at least one Owner/);
+  await assert.rejects(store.remove(spaceId, emails.invitee), /at least one Owner/);
+  await store.setRole(spaceId, emails.owner, "Owner");
+
+  // Business roles (slice 40): several per member, shown to all, and gone when the member is removed.
+  const tagged = await store.setBusinessRoles(spaceId, emails.invitee, ["Architect", "Developer", "Architect"]);
+  assert.deepEqual(tagged.businessRoles, ["Architect", "Developer"]);
+  assert.deepEqual((await store.members(spaceId)).find((member) => member.email === emails.invitee.toLowerCase())?.businessRoles, ["Architect", "Developer"]);
+  await assert.rejects(store.setBusinessRoles(spaceId, emails.invitee, ["Owner" as never]));
   await store.remove(spaceId, emails.invitee);
   assert.equal(await store.role(spaceId, person.id), undefined);
+  await store.invite({ spaceId, email: emails.invitee, role: "Member", invitedBy: owner.id });
+  assert.deepEqual((await store.members(spaceId)).find((member) => member.email === emails.invitee.toLowerCase())?.businessRoles, [], "re-added, no roles");
+  await store.remove(spaceId, emails.invitee);
 });
 
 test("Platform settings > Users: people with their spaces, and platform admin granted and removed", { skip: !pool }, async () => {

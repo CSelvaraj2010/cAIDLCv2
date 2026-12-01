@@ -183,11 +183,11 @@ Marks: **Aligned** (same behavior and labels), **Partial** (present, narrower or
 | Sample feature | Here | Mark |
 | --- | --- | --- |
 | New Space wizard: name, code host, repository, optional tracker | Tenant admin creates a space by name in Tenant settings > Spaces; repository and tracker are bound afterwards in Space settings | Partial |
-| Space roles Owner and Member; several Owners; old Admins become Owners | Owner, Admin, Member; a space keeps exactly one Owner | Deviation to resolve: the sample folded Admin into Owner |
+| Space roles Owner and Member; several Owners; old Admins become Owners | Slice 40: Owner and Member; several Owners; Admins became Owners on migration; the last active Owner cannot be demoted or removed. Members tab now changes access and removes members | Aligned |
 | Platform admin sees Workflows and Admin | Tenant admins see Tenant settings and the Composer; operators see Tenants | Deviation (tenancy, ADR 0010) |
 | Members tab: add, remove, set access; removal revokes live tokens within 10 minutes | Invite by email, role change; live tokens last 10 minutes | Aligned |
-| Business roles (Product Owner ... Delivery Manager), SSO-inherited roles with Exclude and Restore | Not built | Gap |
-| Settings: any member views, Owner edits | Any member views, Owner or Admin edits | Partial (follows the role difference above) |
+| Business roles (Product Owner ... Delivery Manager), SSO-inherited roles with Exclude and Restore | Slice 40: the nine roles, several per member, chips for everyone, Owners edit; cleared on removal; grant nothing. SSO-inherited roles are not built (no enterprise SSO mapping yet) | Partial |
+| Settings: any member views, Owner edits | Same (slice 40) | Aligned |
 | General: Space Name; Runtime badge with pinned workflow | Name and description; Workflow choice (baseline, latest, pinned) | Aligned (choice is richer) |
 | Park release 0 to 900 s, default 300 | Same | Aligned |
 | Max parallel units, 0 = unbounded | 1 to 32 | Partial: no unbounded value |
@@ -310,7 +310,7 @@ Deviation: every stage always runs in a Docker sandbox with a per-CLI egress all
 | `@` mentions with in-app notification | Same | Aligned |
 | Unread clears when the newest message is seen; New divider | Clears on opening | Partial |
 | Resolve with summary and accepted message; reopen | Resolve and reopen | Partial |
-| Redact by Owner and Admin, "[redacted by name]" | Owner or Admin redacts | Aligned |
+| Redact by Owner and Admin, "[redacted by name]" | Owners redact (the sample's Admin is an Owner here) | Aligned |
 | Non-members 403 everywhere | 404 to non-members | Aligned |
 
 ### Notification events (`notification-events/`)
@@ -352,7 +352,7 @@ Work board with automation toggles, Review board, Intake page, Notifications pag
 Ordered by how often a person meets them:
 
 1. ~~Agent CLI chosen per intent in Compose, with a space Recommended CLI and model override per CLI.~~ Done in slice 39.
-2. Owner and Member roles with several Owners (fold Admin into Owner), and business roles.
+2. ~~Owner and Member roles with several Owners (fold Admin into Owner), and business roles.~~ Done in slice 40, except roles inherited from enterprise SSO.
 3. ~~Delete an intent and a space.~~ Done in slice 38.
 4. Several repositories per space, base branch per repository at intent creation, sparse checkout.
 5. Import from tracker inside New Intent, with Retry import; several tracker bindings.

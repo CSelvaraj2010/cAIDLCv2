@@ -3,7 +3,9 @@ import {
   emailSchema,
   memberSchema,
   personSchema,
+  businessRoleSchema,
   roleSchema,
+  type BusinessRole,
   type Member,
   type MembershipStore,
   type Person,
@@ -20,6 +22,7 @@ type MemberRow = {
   role: string;
   status: string;
   invited_by: string | null;
+  business_roles: unknown;
 };
 
 const toPerson = (row: PersonRow): Person =>
@@ -33,6 +36,7 @@ const toMember = (row: MemberRow): Member =>
     role: row.role,
     status: row.status,
     invitedBy: row.invited_by,
+    businessRoles: Array.isArray(row.business_roles) ? row.business_roles.filter((role) => businessRoleSchema.safeParse(role).success) : [],
   });
 
 /** Members and people on Postgres. The member row is ours; the identity provider only proves who signed in. */
@@ -41,6 +45,11 @@ export class PostgresMembership implements MembershipStore {
 
   async migrate(): Promise<void> {
     await this.pool.query(membershipSchemaSql);
+    // Slice 40, as the sample: Owner and Member only. Admins become Owners, and a space may have several.
+    await this.pool.query("alter table space_members add column if not exists business_roles jsonb not null default '[]'::jsonb");
+    await this.pool.query("update space_members set role = 'Owner', updated_at = now() where role = 'Admin'");
+    await this.pool.query("alter table space_members drop constraint if exists space_members_role_check");
+    await this.pool.query("alter table space_members add constraint space_members_role_check check (role in ('Owner', 'Member'))");
   }
 
   async signIn(
@@ -109,13 +118,16 @@ export class PostgresMembership implements MembershipStore {
   async invite(input: { spaceId: string; email: string; role: Role; invitedBy: string }): Promise<Member> {
     const email = emailSchema.parse(input.email);
     const role = roleSchema.parse(input.role);
+    // A repeat invite that would demote the space's last active Owner goes through setRole's check.
+    const existing = await this.pool.query<{ role: string }>("select role from space_members where space_id = $1 and email = $2", [input.spaceId, email]);
+    if (existing.rows[0]?.role === "Owner" && role !== "Owner") return this.setRole(input.spaceId, email, role);
     const known = await this.pool.query<{ id: string }>("select id from people where email = $1", [email]);
     const personId = known.rows[0]?.id ?? null;
     const result = await this.pool.query<MemberRow>(
       `insert into space_members (space_id, email, person_id, role, status, invited_by)
        values ($1, $2, $3, $4, $5, $6)
        on conflict (space_id, email) do update set role = excluded.role, updated_at = now()
-       returning space_id, email, person_id, role, status, invited_by`,
+       returning space_id, email, person_id, role, status, invited_by, business_roles`,
       [input.spaceId, email, personId, role, personId ? "ACTIVE" : "INVITED", input.invitedBy],
     );
     return toMember(result.rows[0] as MemberRow);
@@ -132,12 +144,61 @@ export class PostgresMembership implements MembershipStore {
 
   async members(spaceId: string): Promise<Member[]> {
     const result = await this.pool.query<MemberRow>(
-      `select space_id, email, person_id, role, status, invited_by from space_members
+      `select space_id, email, person_id, role, status, invited_by, business_roles from space_members
        where space_id = $1
-       order by case role when 'Owner' then 0 when 'Admin' then 1 else 2 end, email`,
+       order by case role when 'Owner' then 0 else 1 end, email`,
       [spaceId],
     );
     return result.rows.map(toMember);
+  }
+
+  async setRole(spaceId: string, email: string, role: Role): Promise<Member> {
+    const target = emailSchema.parse(email);
+    const next = roleSchema.parse(role);
+    const client = await this.pool.connect();
+    try {
+      await client.query("begin");
+      // One change at a time per space, so two Owners cannot demote each other at once.
+      await client.query("select pg_advisory_xact_lock(81421040, hashtext($1))", [spaceId]);
+      const current = await client.query<{ role: string; status: string }>("select role, status from space_members where space_id = $1 and email = $2", [
+        spaceId,
+        target,
+      ]);
+      const row = current.rows[0];
+      if (!row) throw new Error(`${target} is not a member of this space`);
+      if (row.role === "Owner" && next !== "Owner" && row.status === "ACTIVE") {
+        const owners = await client.query<{ n: number }>(
+          "select count(*)::int as n from space_members where space_id = $1 and role = 'Owner' and status = 'ACTIVE'",
+          [spaceId],
+        );
+        if ((owners.rows[0]?.n ?? 0) <= 1) throw new Error("A space keeps at least one Owner");
+      }
+      const updated = await client.query<MemberRow>(
+        `update space_members set role = $3, updated_at = now() where space_id = $1 and email = $2
+         returning space_id, email, person_id, role, status, invited_by, business_roles`,
+        [spaceId, target, next],
+      );
+      await client.query("commit");
+      return toMember(updated.rows[0] as MemberRow);
+    } catch (error) {
+      await client.query("rollback").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async setBusinessRoles(spaceId: string, email: string, roles: readonly BusinessRole[]): Promise<Member> {
+    const target = emailSchema.parse(email);
+    const parsed = [...new Set(roles.map((role) => businessRoleSchema.parse(role)))];
+    const updated = await this.pool.query<MemberRow>(
+      `update space_members set business_roles = $3::jsonb, updated_at = now() where space_id = $1 and email = $2
+       returning space_id, email, person_id, role, status, invited_by, business_roles`,
+      [spaceId, target, JSON.stringify(parsed)],
+    );
+    const row = updated.rows[0];
+    if (!row) throw new Error(`${target} is not a member of this space`);
+    return toMember(row);
   }
 
   async spacesOf(personId: string): Promise<{ spaceId: string; role: Role }[]> {
