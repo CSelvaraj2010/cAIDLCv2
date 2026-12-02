@@ -9,8 +9,11 @@ import {
   catalogOwnerSchema,
   CatalogConflict,
   CatalogError,
+  newWorkflowIdSchema,
   normalizeDraft,
   overlayBlocks,
+  phaseIds,
+  workflowVisibleTo,
   workflowDraftSchema,
   systemBaselineSchema,
   workflowCompositionSchema,
@@ -28,6 +31,7 @@ import {
   type RuleRef,
   type SystemBaseline,
   type WorkflowComposition,
+  type WorkflowHead,
   type WorkflowPin,
   type WorkflowVersion,
 } from "@caidlc/core";
@@ -59,10 +63,11 @@ type WorkflowRow = {
   saved_by: string | null;
   saved_at: Date | string | null;
   note: string | null;
+  started: string | null;
 };
 
 const WORKFLOW_COLUMNS = `owner, workflow_id, version, latest, repository, commit, source_digest,
-  parent_owner, parent_workflow_id, parent_version, saved_by, saved_at, note`;
+  parent_owner, parent_workflow_id, parent_version, saved_by, saved_at, note, started`;
 
 function toVersion(row: WorkflowRow): WorkflowVersion {
   if (row.owner === SYSTEM_OWNER) {
@@ -85,6 +90,7 @@ function toVersion(row: WorkflowRow): WorkflowVersion {
     savedBy: row.saved_by,
     savedAt: row.saved_at instanceof Date ? row.saved_at.toISOString() : String(row.saved_at ?? ""),
     note: row.note,
+    started: row.started,
   });
 }
 
@@ -298,6 +304,104 @@ export class PostgresCatalog implements Catalog {
     });
   }
 
+  async listWorkflowHeads(tenantId: string): Promise<WorkflowHead[]> {
+    const owner = tenantOwner(tenantId);
+    const result = await this.pool.query<{
+      owner: string;
+      workflow_id: string;
+      latest: number | string;
+      versions: number | string;
+      started: string | null;
+      parent_owner: string | null;
+      parent_workflow_id: string | null;
+      parent_version: number | string | null;
+      saved_at: Date | null;
+      saved_by: string | null;
+    }>(
+      `select w.owner, w.workflow_id, w.version as latest,
+              (select count(*) from workflows v where v.owner = w.owner and v.workflow_id = w.workflow_id) as versions,
+              first.started, first.parent_owner, first.parent_workflow_id, first.parent_version, w.saved_at, w.saved_by
+       from workflows w
+       left join workflows first on first.owner = w.owner and first.workflow_id = w.workflow_id and first.version = 1
+       where w.latest and w.retired_at is null and (w.owner = $1 or (w.owner = $2 and w.workflow_id = $3))
+       order by case when w.owner = $2 then 0 when w.workflow_id = $3 then 1 else 2 end, w.saved_at desc, w.workflow_id`,
+      [owner, SYSTEM_OWNER, SYSTEM_WORKFLOW_ID],
+    );
+    return result.rows.map((row) => ({
+      workflowId: row.workflow_id,
+      owner: catalogOwnerSchema.parse(row.owner),
+      latest: Number(row.latest),
+      versions: Number(row.versions),
+      started: row.started === "fork" || row.started === "blank" ? row.started : null,
+      origin:
+        row.started === "fork" && row.parent_owner && row.parent_workflow_id && row.parent_version !== null
+          ? workflowPinSchema.parse({ owner: row.parent_owner, workflowId: row.parent_workflow_id, version: Number(row.parent_version) })
+          : null,
+      savedAt: row.saved_at ? row.saved_at.toISOString() : null,
+      savedBy: row.saved_by,
+    }));
+  }
+
+  async createWorkflow(input: { tenantId: string; workflowId: string; from: WorkflowPin | null; by?: string | null; note?: string | null }): Promise<WorkflowPin> {
+    const owner = tenantOwner(input.tenantId);
+    const parsedId = newWorkflowIdSchema.safeParse(input.workflowId);
+    if (!parsedId.success) throw new CatalogError(parsedId.error.issues[0]?.message ?? "That workflow id is not allowed");
+    const workflowId = parsedId.data;
+    return this.write(async (client) => {
+      const taken = await client.query<{ retired: boolean }>(
+        `select bool_or(retired_at is not null) as retired from workflows where workflow_id = $1 and owner in ($2, $3) having count(*) > 0`,
+        [workflowId, owner, SYSTEM_OWNER],
+      );
+      if (taken.rows[0]) {
+        throw new CatalogError(
+          taken.rows[0].retired ? `${workflowId} was used by a deleted workflow; choose another id` : `There is already a workflow ${workflowId}`,
+        );
+      }
+      let stored: ReturnType<typeof normalizeDraft>;
+      let parent: WorkflowPin;
+      if (input.from) {
+        const from = workflowPinSchema.parse(input.from);
+        if (!workflowVisibleTo(from, input.tenantId)) throw new CatalogError("That workflow belongs to another tenant");
+        const source = await this.getComposition(from);
+        if (!source) throw new CatalogError(`The catalog has no ${from.workflowId} version ${from.version}`);
+        parent = from;
+        stored = normalizeDraft(
+          workflowDraftSchema.parse({
+            workflowId,
+            parent: from,
+            phases: source.phases.slice().sort((left, right) => left.position - right.position).map((phase) => phase.phaseId),
+            placements: source.placements.map(({ stageId, phaseId, position, scopes }) => ({ stageId, phaseId, position, scopes })),
+            scopeIds: source.scopeIds,
+            ruleRefs: source.ruleRefs,
+          }),
+        );
+      } else {
+        // Blank (as the sample's Start blank): the default phase skeleton and the SYSTEM scopes, no stages.
+        const system = await editBase(client, SYSTEM_OWNER, SYSTEM_WORKFLOW_ID);
+        const source = system ? await this.getComposition(system) : undefined;
+        if (!system || !source) throw new CatalogError(`SYSTEM ${SYSTEM_WORKFLOW_ID} is not in the catalog`);
+        parent = system;
+        stored = { phases: [...phaseIds], placements: [], scopeIds: source.scopeIds, ruleRefs: [] };
+      }
+      await insertVersion(client, owner, workflowId, 1, parent, stored, input.by ?? null, input.note ?? null, input.from ? "fork" : "blank");
+      return workflowPinSchema.parse({ owner, workflowId, version: 1 });
+    });
+  }
+
+  async deleteWorkflow(input: { tenantId: string; workflowId: string }): Promise<void> {
+    const owner = tenantOwner(input.tenantId);
+    if (input.workflowId === SYSTEM_WORKFLOW_ID) {
+      throw new CatalogError(`${SYSTEM_WORKFLOW_ID} is the SYSTEM workflow; a tenant's saves of it are its versions, not a workflow to delete`);
+    }
+    await this.write(async (client) => {
+      const result = await client.query(
+        "update workflows set retired_at = now() where owner = $1 and workflow_id = $2 and retired_at is null",
+        [owner, input.workflowId],
+      );
+      if (result.rowCount === 0) throw new CatalogError(`There is no workflow ${input.workflowId} to delete`);
+    });
+  }
+
   async saveWorkflow(tenantId: string, input: WorkflowDraft, by?: string | null): Promise<WorkflowPin> {
     const owner = tenantOwner(tenantId);
     const draft = workflowDraftSchema.parse(input);
@@ -313,55 +417,12 @@ export class PostgresCatalog implements Catalog {
           base?.owner === owner ? base.version : null,
         );
       }
-      const pinned = async (type: BlockType, id: string): Promise<{ owner: string; version: number }> => {
-        const fork = await head(client, owner, type, id);
-        if (fork) return { owner, version: Number(fork.version) };
-        const system = await head(client, SYSTEM_OWNER, type, id);
-        if (system) return { owner: SYSTEM_OWNER, version: Number(system.version) };
-        throw new CatalogError(`The catalog has no ${type} block ${id}`);
-      };
       const next = await client.query<{ version: number | string }>(
         `select coalesce(max(version), 0) + 1 as version from workflows where owner = $1 and workflow_id = $2`,
         [owner, draft.workflowId],
       );
       const version = Number(next.rows[0]?.version ?? 1);
-      await client.query(`update workflows set latest = false where owner = $1 and workflow_id = $2 and latest`, [owner, draft.workflowId]);
-      await client.query(
-        `insert into workflows (owner, workflow_id, version, latest, parent_owner, parent_workflow_id, parent_version, saved_by, note)
-         values ($1, $2, $3, true, $4, $5, $6, $7, $8)`,
-        [owner, draft.workflowId, version, parent.owner, parent.workflowId, parent.version, by ?? null, draft.note ?? null],
-      );
-      for (const [position, phaseId] of stored.phases.entries()) {
-        await client.query(
-          `insert into workflow_phases (owner, workflow_id, version, phase_id, position) values ($1, $2, $3, $4, $5)`,
-          [owner, draft.workflowId, version, phaseId, position],
-        );
-      }
-      for (const placement of stored.placements) {
-        const block = await pinned("stage", placement.stageId);
-        await client.query(
-          `insert into workflow_placements (
-             owner, workflow_id, version, stage_id, phase_id, position, block_owner, block_type, block_version, scopes
-           ) values ($1, $2, $3, $4, $5, $6, $7, 'stage', $8, $9::jsonb)`,
-          [owner, draft.workflowId, version, placement.stageId, placement.phaseId, placement.position, block.owner, block.version, JSON.stringify(placement.scopes)],
-        );
-      }
-      for (const scopeId of stored.scopeIds) {
-        const block = await pinned("scope", scopeId);
-        await client.query(
-          `insert into workflow_scope_refs (owner, workflow_id, version, scope_id, block_owner, block_type, block_version)
-           values ($1, $2, $3, $4, $5, 'scope', $6)`,
-          [owner, draft.workflowId, version, scopeId, block.owner, block.version],
-        );
-      }
-      for (const rule of stored.ruleRefs) {
-        const block = await pinned("rule", rule.ruleId);
-        await client.query(
-          `insert into workflow_rule_refs (owner, workflow_id, version, layer, rule_id, block_owner, block_type, block_version)
-           values ($1, $2, $3, $4, $5, $6, 'rule', $7)`,
-          [owner, draft.workflowId, version, rule.layer, rule.ruleId, block.owner, block.version],
-        );
-      }
+      await insertVersion(client, owner, draft.workflowId, version, parent, stored, by ?? null, draft.note ?? null, null);
       return workflowPinSchema.parse({ owner, workflowId: draft.workflowId, version });
     });
   }
@@ -514,16 +575,85 @@ async function listForks(client: Queryable, owner: string): Promise<ForkListing[
   }));
 }
 
+/**
+ * The latest version of a workflow for an owner: the owner's own, else SYSTEM's of the same id (slice 48: only a
+ * SYSTEM workflow falls back; a tenant's own workflow has no SYSTEM version). A deleted workflow has none.
+ */
 async function editBase(client: Queryable, owner: string, workflowId: string): Promise<WorkflowPin | undefined> {
   const result = await client.query<{ owner: string; workflow_id: string; version: number | string }>(
     `select owner, workflow_id, version from workflows
-     where latest and ((owner = $1 and workflow_id = $2) or (owner = $3 and workflow_id in ($2, $4)))
-     order by case when owner = $1 then 0 when workflow_id = $2 then 1 else 2 end
+     where latest and workflow_id = $2 and ((owner = $1 and retired_at is null) or owner = $3)
+       and not exists (select 1 from workflows r where r.owner = $1 and r.workflow_id = $2 and r.retired_at is not null)
+     order by case when owner = $1 then 0 else 1 end
      limit 1`,
-    [owner, workflowId, SYSTEM_OWNER, SYSTEM_WORKFLOW_ID],
+    [owner, workflowId, SYSTEM_OWNER],
   );
   const row = result.rows[0];
   return row ? workflowPinSchema.parse({ owner: row.owner, workflowId: row.workflow_id, version: Number(row.version) }) : undefined;
+}
+
+/**
+ * Writes one tenant version: its header (the new latest), phases, and each placement, scope and rule pinned to the
+ * tenant's fork head or the SYSTEM head.
+ */
+async function insertVersion(
+  client: PoolClient,
+  owner: string,
+  workflowId: string,
+  version: number,
+  parent: WorkflowPin,
+  stored: ReturnType<typeof normalizeDraft>,
+  by: string | null,
+  note: string | null,
+  started: "fork" | "blank" | null,
+): Promise<void> {
+  const pinned = async (type: BlockType, id: string): Promise<{ owner: string; version: number }> => {
+    const fork = await head(client, owner, type, id);
+    if (fork) return { owner, version: Number(fork.version) };
+    const system = await head(client, SYSTEM_OWNER, type, id);
+    if (system) return { owner: SYSTEM_OWNER, version: Number(system.version) };
+    throw new CatalogError(`The catalog has no ${type} block ${id}`);
+  };
+  await client.query(`update workflows set latest = false where owner = $1 and workflow_id = $2 and latest`, [owner, workflowId]);
+  await client.query(
+    `insert into workflows (owner, workflow_id, version, latest, parent_owner, parent_workflow_id, parent_version, saved_by, note, started)
+     values ($1, $2, $3, true, $4, $5, $6, $7, $8, $9)`,
+    [owner, workflowId, version, parent.owner, parent.workflowId, parent.version, by, note, started],
+  );
+  for (const [position, phaseId] of stored.phases.entries()) {
+    await client.query(`insert into workflow_phases (owner, workflow_id, version, phase_id, position) values ($1, $2, $3, $4, $5)`, [
+      owner,
+      workflowId,
+      version,
+      phaseId,
+      position,
+    ]);
+  }
+  for (const placement of stored.placements) {
+    const block = await pinned("stage", placement.stageId);
+    await client.query(
+      `insert into workflow_placements (
+         owner, workflow_id, version, stage_id, phase_id, position, block_owner, block_type, block_version, scopes
+       ) values ($1, $2, $3, $4, $5, $6, $7, 'stage', $8, $9::jsonb)`,
+      [owner, workflowId, version, placement.stageId, placement.phaseId, placement.position, block.owner, block.version, JSON.stringify(placement.scopes)],
+    );
+  }
+  for (const scopeId of stored.scopeIds) {
+    const block = await pinned("scope", scopeId);
+    await client.query(
+      `insert into workflow_scope_refs (owner, workflow_id, version, scope_id, block_owner, block_type, block_version)
+       values ($1, $2, $3, $4, $5, 'scope', $6)`,
+      [owner, workflowId, version, scopeId, block.owner, block.version],
+    );
+  }
+  for (const rule of stored.ruleRefs) {
+    const block = await pinned("rule", rule.ruleId);
+    await client.query(
+      `insert into workflow_rule_refs (owner, workflow_id, version, layer, rule_id, block_owner, block_type, block_version)
+       values ($1, $2, $3, $4, $5, $6, 'rule', $7)`,
+      [owner, workflowId, version, rule.layer, rule.ruleId, block.owner, block.version],
+    );
+  }
 }
 
 /** A new fork version with these bytes, or the head when they are the head's bytes. */

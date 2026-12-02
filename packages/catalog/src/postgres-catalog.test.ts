@@ -181,3 +181,58 @@ test("a draft that names a phase it lacks, an unknown scope, or a stage twice is
   await assert.rejects(catalog.saveWorkflow(A, { parent, phases: ["construction"], placements: [placement, placement], scopeIds: ["bugfix"] }), /placed twice/);
   assert.deepEqual(await catalog.editBase(A, "aidlc-v2"), parent);
 });
+
+test("slice 48: a tenant starts a workflow blank or forked, lists it, saves it, and deletes it", { skip: !pool }, async () => {
+  const catalog = new PostgresCatalog(pool as Pool);
+  const system = (await catalog.latestPin("SYSTEM", "aidlc-v2"))!;
+  // A tenant's own id has no SYSTEM version to fall back to.
+  assert.equal(await catalog.editBase(A, "release-train"), undefined);
+
+  const forked = await catalog.createWorkflow({ tenantId: A, workflowId: "release-train", from: system, by: "Ada" });
+  assert.deepEqual(forked, { owner: A, workflowId: "release-train", version: 1 });
+  const copy = (await catalog.getComposition(forked))!;
+  const source = (await catalog.getComposition(system))!;
+  assert.deepEqual(copy.placements.map((p) => [p.stageId, p.phaseId, p.position, p.scopes]), source.placements.map((p) => [p.stageId, p.phaseId, p.position, p.scopes]));
+  assert.deepEqual(copy.ruleRefs, source.ruleRefs);
+  assert.deepEqual(await catalog.editBase(A, "release-train"), forked);
+
+  const blank = await catalog.createWorkflow({ tenantId: A, workflowId: "spike", from: null });
+  const empty = (await catalog.getComposition(blank))!;
+  assert.deepEqual(empty.phases.map((phase) => phase.phaseId), ["initialization", "ideation", "inception", "construction", "operation"]);
+  assert.equal(empty.placements.length, 0);
+  assert.deepEqual(empty.scopeIds, source.scopeIds);
+
+  // A blank workflow takes stages by saving from its own base.
+  const saved = await catalog.saveWorkflow(A, {
+    workflowId: "spike",
+    parent: blank,
+    phases: ["construction"],
+    placements: [{ stageId: "code-generation", phaseId: "construction", position: 0, scopes: { bugfix: "EXECUTE" } }],
+    scopeIds: ["bugfix", "feature"],
+  });
+  assert.deepEqual(saved, { owner: A, workflowId: "spike", version: 2 });
+
+  const heads = await catalog.listWorkflowHeads(A);
+  assert.deepEqual(heads.map((head) => [head.workflowId, head.owner === "SYSTEM" ? "SYSTEM" : "A", head.latest, head.started]).slice(0, 1), [["aidlc-v2", "SYSTEM", system.version, null]]);
+  const spike = heads.find((head) => head.workflowId === "spike")!;
+  assert.deepEqual([spike.latest, spike.versions, spike.started, spike.origin], [2, 2, "blank", null]);
+  assert.deepEqual(heads.find((head) => head.workflowId === "release-train")?.origin, system);
+  // Another tenant sees neither.
+  assert.equal((await catalog.listWorkflowHeads(B)).some((head) => head.workflowId === "spike"), false);
+
+  // Ids: kebab-case, not SYSTEM's, not one already used.
+  await assert.rejects(catalog.createWorkflow({ tenantId: A, workflowId: "Release_Train", from: null }), /kebab-case/);
+  await assert.rejects(catalog.createWorkflow({ tenantId: A, workflowId: "aidlc-v2", from: null }), /SYSTEM workflow's id/);
+  await assert.rejects(catalog.createWorkflow({ tenantId: A, workflowId: "spike", from: null }), /already a workflow spike/);
+  // Another tenant's version cannot be forked.
+  await assert.rejects(catalog.createWorkflow({ tenantId: B, workflowId: "copied", from: saved }), /another tenant/);
+
+  // Delete hides the workflow; its versions stay for runs, and its id is not reused.
+  await catalog.deleteWorkflow({ tenantId: A, workflowId: "spike" });
+  assert.equal((await catalog.listWorkflowHeads(A)).some((head) => head.workflowId === "spike"), false);
+  assert.equal(await catalog.editBase(A, "spike"), undefined);
+  assert.ok(await catalog.getComposition(saved));
+  await assert.rejects(catalog.createWorkflow({ tenantId: A, workflowId: "spike", from: null }), /deleted workflow/);
+  await assert.rejects(catalog.deleteWorkflow({ tenantId: A, workflowId: "aidlc-v2" }), /SYSTEM workflow/);
+  await assert.rejects(catalog.deleteWorkflow({ tenantId: B, workflowId: "release-train" }), /no workflow release-train/);
+});

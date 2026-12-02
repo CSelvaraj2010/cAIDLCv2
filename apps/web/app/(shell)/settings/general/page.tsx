@@ -22,13 +22,22 @@ export default async function GeneralSettingsPage() {
   const { scopes, workflow } = await composeCatalog(context.space.id)
   // The tenant's own saved versions, then SYSTEM's: never another tenant's (ADR 0010).
   const tenantId = await store.tenantOf(context.space.id)
-  const versions = [
-    ...(tenantId ? await catalog().listWorkflows(tenantId, "aidlc-v2") : []),
-    ...(await catalog().listWorkflows("SYSTEM", "aidlc-v2")),
-  ].map((version) => ({
-    value: `${version.owner === "SYSTEM" ? "SYSTEM" : "saved"}:${version.version}`,
-    label: `${workflowLabel(version)}${version.latest ? " (latest)" : ""}${"note" in version && version.note ? `: ${version.note}` : ""}`,
-  }))
+  // Slice 48: every workflow the tenant has, and each one's versions.
+  const heads = tenantId ? ((await catalog().listWorkflowHeads?.(tenantId)) ?? []) : []
+  const workflowIds = [...new Set(["aidlc-v2", ...heads.map((head) => head.workflowId)])]
+  const versions = []
+  for (const workflowId of workflowIds) {
+    const listed = [
+      ...(tenantId ? await catalog().listWorkflows(tenantId, workflowId) : []),
+      ...(workflowId === "aidlc-v2" ? await catalog().listWorkflows("SYSTEM", workflowId) : []),
+    ]
+    for (const version of listed) {
+      versions.push({
+        value: `${version.owner === "SYSTEM" ? "SYSTEM" : "saved"}:${workflowId}:${version.version}`,
+        label: `${workflowLabel({ ...version, workflowId })}${version.latest ? " (latest)" : ""}${"note" in version && version.note ? `: ${version.note}` : ""}`,
+      })
+    }
+  }
   const choice = await store.workflow(context.space.id)
   // The default space stays: the worker's own commands use it (slice 38).
   const isDefault = (await store.ensureDefault()).id === context.space.id
@@ -142,9 +151,11 @@ export default async function GeneralSettingsPage() {
         </div>
         <ActionForm action={saveWorkflowChoiceAction.bind(null, context.space.id)} className="space-y-2">
           <WorkflowChoice
-            key={choice.mode === "pinned" ? `pinned:${choice.pin.owner}:${choice.pin.version}` : choice.mode}
+            key={choice.mode === "pinned" ? `pinned:${choice.pin.owner}:${choice.pin.workflowId}:${choice.pin.version}` : `${choice.mode}:${choice.mode === "latest" ? (choice.workflowId ?? "") : ""}`}
             mode={choice.mode}
-            pinned={choice.mode === "pinned" ? `${choice.pin.owner === "SYSTEM" ? "SYSTEM" : "saved"}:${choice.pin.version}` : null}
+            pinned={choice.mode === "pinned" ? `${choice.pin.owner === "SYSTEM" ? "SYSTEM" : "saved"}:${choice.pin.workflowId}:${choice.pin.version}` : null}
+            workflowId={choice.mode === "latest" ? (choice.workflowId ?? "aidlc-v2") : "aidlc-v2"}
+            workflows={workflowIds}
             versions={versions}
             canEdit={context.canEdit}
           />
