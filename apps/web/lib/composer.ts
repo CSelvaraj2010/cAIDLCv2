@@ -7,10 +7,13 @@ import {
   catalogOwnerSchema,
   isBaselineVersion,
   openedBody,
+  readStageFields,
   stageDependencies,
+  stagePrompt,
   type BlockType,
   type CatalogOwner,
   type ResolvedBlock,
+  type StageFields,
   type StageDependencies,
   type WorkflowHead,
   type WorkflowPin,
@@ -73,6 +76,10 @@ export type BlockPanelModel = {
   systemVersion: number | null
   /** The fork's head version, when the open block is a SYSTEM block that is already forked. */
   forkVersion: number | null
+  /** Created from scratch in this tenant (slice 49): no SYSTEM block behind it. */
+  scratch: boolean
+  /** For an editable stage (slice 49): its settings and prompt, for the stage editor. */
+  stage: { fields: StageFields; prompt: string } | null
 }
 
 /** One row of the Composer's workflow list (slice 48). */
@@ -100,6 +107,9 @@ export type ComposerModel = {
   stages: EditorStage[]
   artifacts: string[]
   rules: string[]
+  /** For the stage editor's pickers (slice 49). */
+  agents: string[]
+  sensors: string[]
   scopeId: string
   view: ComposerView
   blockType: BlockType
@@ -312,6 +322,11 @@ export async function loadComposer(params: Search, tenantId: string): Promise<Co
             basedOn: owner !== "SYSTEM" ? (forkListing?.basedOn ?? null) : null,
             systemVersion: systemHead?.version ?? null,
             forkVersion: owner === "SYSTEM" ? (forkHead?.version ?? null) : null,
+            scratch: owner !== "SYSTEM" && !systemHead,
+            stage:
+              blockType === "stage" && owner !== "SYSTEM" && forkHead?.version === version
+                ? { fields: readStageFields(text), prompt: stagePrompt(text) }
+                : null,
           }
         }
       }
@@ -335,6 +350,8 @@ export async function loadComposer(params: Search, tenantId: string): Promise<Co
         stages,
         artifacts: resolved.filter((block) => block.type === "artifact").map((block) => block.id),
         rules: resolved.filter((block) => block.type === "rule").map((block) => block.id),
+        agents: resolved.filter((block) => block.type === "agent").map((block) => block.id),
+        sensors: resolved.filter((block) => block.type === "sensor").map((block) => block.id),
         scopeId,
         view,
         blockType,

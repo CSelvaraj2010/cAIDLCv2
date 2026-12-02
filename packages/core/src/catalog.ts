@@ -457,6 +457,11 @@ export interface Catalog {
    * the write. The same bytes as the head write nothing and return the head.
    */
   saveBlock(input: { tenantId: string; type: BlockType; id: string; body: string; from?: number; by?: string | null }): Promise<BlockRef>;
+  /**
+   * Creates a tenant block from scratch (slice 49): version 1 with no SYSTEM block behind it. An id SYSTEM or the
+   * tenant already has for that type is refused (fork a SYSTEM block to change it).
+   */
+  createBlock?(input: { tenantId: string; type: BlockType; id: string; body: string; by?: string | null }): Promise<BlockRef>;
   /** Writes the latest SYSTEM body as a new version of the tenant's fork. */
   revertBlock(input: { tenantId: string; type: BlockType; id: string; by?: string | null }): Promise<BlockRef>;
   /**

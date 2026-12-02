@@ -560,3 +560,14 @@ export {
 export type { AgentPolicy, TenantSettings, TenantSettingsStore, ToolchainImage } from "./tenant-settings.js";
 export { DEFAULT_TENANT_SLUG, tenantCreateSchema, tenantSchema, tenantSlugSchema } from "./tenant.js";
 export type { Tenant, TenantAdmin, TenantCreate, TenantStore } from "./tenant.js";
+export {
+  blockTemplate,
+  newBlockIdSchema,
+  readStageFields,
+  stageExecutions,
+  stageFieldsSchema,
+  stageHumanValidation,
+  stagePrompt,
+  writeStageFields,
+} from "./stage-block.js";
+export type { StageFields } from "./stage-block.js";

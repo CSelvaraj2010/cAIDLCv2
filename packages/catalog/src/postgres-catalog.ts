@@ -9,6 +9,7 @@ import {
   catalogOwnerSchema,
   CatalogConflict,
   CatalogError,
+  newBlockIdSchema,
   newWorkflowIdSchema,
   normalizeDraft,
   overlayBlocks,
@@ -271,6 +272,33 @@ export class PostgresCatalog implements Catalog {
         [owner, type, input.id, system.digest, system.source_path, Number(system.version), input.by ?? null],
       );
       return ref(owner, type, input.id, 1);
+    });
+  }
+
+  async createBlock(input: { tenantId: string; type: BlockType; id: string; body: string; by?: string | null }): Promise<BlockRef> {
+    const type = blockTypeSchema.parse(input.type);
+    const owner = tenantOwner(input.tenantId);
+    const parsedId = newBlockIdSchema.safeParse(input.id);
+    if (!parsedId.success) throw new CatalogError(parsedId.error.issues[0]?.message ?? "That block id is not allowed");
+    const id = parsedId.data;
+    if (input.body.trim().length === 0) throw new CatalogError(`A ${type} block needs a body`);
+    return this.write(async (client) => {
+      if (await head(client, SYSTEM_OWNER, type, id)) {
+        throw new CatalogError(`SYSTEM already has a ${type} ${id}: fork it to change it, or choose another id`);
+      }
+      if (await head(client, owner, type, id)) throw new CatalogError(`This tenant already has a ${type} ${id}`);
+      const digest = bodyDigest(input.body);
+      await client.query(`insert into blobs (digest, byte_count, body) values ($1, $2, $3) on conflict (digest) do nothing`, [
+        digest,
+        Buffer.byteLength(input.body, "utf8"),
+        input.body,
+      ]);
+      await client.query(
+        `insert into blocks (owner, block_type, block_id, version, latest, digest, source_path, based_on, saved_by)
+         values ($1, $2, $3, 1, true, $4, $5, null, $6)`,
+        [owner, type, id, digest, `tenant/${type}s/${id}.md`, input.by ?? null],
+      );
+      return ref(owner, type, id, 1);
     });
   }
 

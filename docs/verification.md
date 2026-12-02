@@ -40,7 +40,7 @@ pnpm --filter @caidlc/sandbox-docker test
 pnpm --filter web build
 ```
 
-Expected: all pass. At slice 48: core 193, worker 66, realtime 12, catalog 3, membership 5, mcp 17, plan 4, graph 8, sandbox-docker 4.
+Expected: all pass. At slice 49: core 198, worker 66, realtime 12, catalog 4, membership 5, mcp 17, plan 4, graph 8, sandbox-docker 4.
 
 ### 2. Scenario checks
 
@@ -267,7 +267,7 @@ Marks: **Aligned** (same behavior and labels), **Partial** (present, narrower or
 | Platform admin edits; everyone reads | Tenant admin edits (per tenant); members read the pinned composition | Deviation (tenancy) |
 | Block library tabs by type; SYSTEM read only with lock | Tabs for stage, agent, scope, rule, sensor, artifact, knowledge, skill, template; lock and fork badge | Aligned |
 | Fork a SYSTEM block; it shadows the id | Same, per tenant | Aligned |
-| Create a block from scratch; full stage editor | Edit a fork's body | Gap |
+| Create a block from scratch; full stage editor | Slice 49: the Library creates a block of any type from scratch (kebab-case id, not one SYSTEM or the tenant has) from a starting body valid for its type; it is the tenant's own (no SYSTEM block behind it) and places like any stage. A stage the tenant owns opens in a stage editor: name, phase, execution and condition, lead and support agents, produces, consumes (required or not), required stages, scopes, sensors, reviewer (what it reviews, max iterations), summary confirmation, human validation, and the prompt; other front matter keys are kept, and the raw source stays editable. Human validation off skips the stage's approval gate even when its scope has stage approval on (engine, slice 49) | Aligned |
 | Workflow list: Start blank, Fork an existing workflow, kebab-case ids, delete | Slice 48: the Composer lists the tenant's workflows with SYSTEM `aidlc-v2`, each with its latest version and origin (forked from, started blank). New workflow: a kebab-case id (3 to 60 characters, not SYSTEM's) and Start blank (the default phase skeleton, the SYSTEM scopes, no stages) or Fork any visible workflow's latest version (its phases, placements, scopes and rules). Every save is a new immutable version. Delete hides the workflow and keeps its versions for the runs that pinned them, never touches blocks, refuses while a space follows it, and its id is not reused. A space follows the latest version of any of its tenant's workflows, or pins any version | Aligned |
 | Composer phase lanes: add, rename, reorder, remove phases | Fixed phases; drag stages between and within | Partial |
 | Palette, scope membership, "No scope — never runs" | Same | Aligned |
