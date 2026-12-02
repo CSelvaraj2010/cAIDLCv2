@@ -25,6 +25,7 @@ import { MAX_QUESTION_ROUNDS, questionsFile, roleAllows } from "@caidlc/core"
 import { GateCard } from "@/components/session/gate-card"
 import { PhaseCheckCard } from "@/components/session/phase-check-card"
 import { Prose } from "@/components/session/prose"
+import { HtmlArtifact, isHtmlArtifact } from "@/components/session/html-artifact"
 import { QuestionCard } from "@/components/session/question-card"
 import { CancelRun } from "@/components/session/cancel-run"
 import { DeleteIntent } from "@/components/session/delete-intent"
@@ -612,6 +613,7 @@ export default async function SessionPage({
             runId={runId}
             stagePhase={stagePhase}
             selectedArtifact={one(search.artifact)}
+            artifactAs={one(search.as)}
             link={link}
           />
         </div>
@@ -946,6 +948,7 @@ async function Workspace({
   runId,
   stagePhase,
   selectedArtifact,
+  artifactAs,
   link,
 }: {
   /** A panel, or "timeline" when Observability shows it. */
@@ -953,6 +956,8 @@ async function Workspace({
   runId: string
   stagePhase: Map<string, string>
   selectedArtifact: string | undefined
+  /** An HTML work product's view (slice 46): "source", else rendered. */
+  artifactAs?: string | undefined
   link: (next: Record<string, string | undefined>) => string
 }) {
   if (tab === "products") {
@@ -984,9 +989,19 @@ async function Workspace({
               Discuss
             </Link>
           </p>
-          <div className="rounded bg-muted/40 p-3 text-sm">
-            <Prose text={open.body} />
-          </div>
+          {isHtmlArtifact(open.type, open.body) ? (
+            <HtmlArtifact
+              body={open.body}
+              title={open.title}
+              source={artifactAs === "source"}
+              renderedHref={link({ artifact: open.id })}
+              sourceHref={link({ artifact: open.id, as: "source" })}
+            />
+          ) : (
+            <div className="rounded bg-muted/40 p-3 text-sm">
+              <Prose text={open.body} />
+            </div>
+          )}
         </article>
       )
     }
@@ -1040,6 +1055,7 @@ async function Workspace({
                       <div className="text-xs text-muted-foreground">
                         {artifact.type ?? "stage summary"} · by{" "}
                         {artifact.producer ?? "?"}
+                        {isHtmlArtifact(artifact.type, artifact.body) ? " · HTML" : ""}
                         {artifact.superseded ? " · superseded" : ""}
                       </div>
                     </Link>
