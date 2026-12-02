@@ -478,7 +478,13 @@ export {
 export type { Attachment, AttachmentFormat, Depth, Draft, DraftStore, DraftUpdate, TestStrategy } from "./draft.js";
 export {
   MAX_MESSAGE,
+  MAX_RESOLUTION,
+  QUORUM_AUTHOR,
+  QUORUM_BUSY_MS,
   anchorKinds,
+  assistStatuses,
+  discussionEventKinds,
+  isQuorumAsk,
   mentionHandle,
   mentionRuns,
   mentionsIn,
@@ -487,7 +493,9 @@ export {
   threadSchema,
   threadTitle,
 } from "./discussion.js";
-export type { AnchorKind, DiscussionStore, Mentionable, Message, Thread, ThreadAnchor } from "./discussion.js";
+export type { AnchorKind, AssistStatus, DiscussionEvent, DiscussionEventKind, DiscussionStore, Mentionable, Message, Thread, ThreadAnchor } from "./discussion.js";
+export { parseInline, parseMessage, safeHref } from "./message-markdown.js";
+export type { MarkdownBlock, MarkdownInline } from "./message-markdown.js";
 export {
   credentialInfo,
   credentialKindSchema,

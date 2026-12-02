@@ -40,7 +40,7 @@ pnpm --filter @caidlc/sandbox-docker test
 pnpm --filter web build
 ```
 
-Expected: all pass. At slice 45: core 186, worker 63, realtime 12, catalog 2, membership 5, mcp 17, plan 4, graph 8, sandbox-docker 4.
+Expected: all pass. At slice 47: core 193, worker 66, realtime 12, catalog 2, membership 5, mcp 17, plan 4, graph 8, sandbox-docker 4.
 
 ### 2. Scenario checks
 
@@ -80,7 +80,7 @@ Expect: each save takes effect for the next run only (a running run keeps its sn
 4. Cost & time: wall clock split, tokens, cost per stage, Gantt, sensor matrix.
 5. Audit: pinned runtime, MCP reads and writes, derivation health, phase checks, audit log.
 
-**S6. Discussions and notifications** (sample: Discussions). Status: Live with one identity (slices 18, 20); unread between two members Unit.
+**S6. Discussions and notifications** (sample: Discussions). Status: Live with one identity (slices 18, 20, 47); unread between two members Unit. Slice 47 adds: resolve with a summary and an accepted message, unread that clears once the newest message is on screen, Markdown messages, and `@quorum` asks with Retry.
 1. Discuss a work product; mention a member with `@`; reply from a second tab and see it arrive live.
 2. Resolve, reopen, search; Redact as Owner.
 3. Notifications: mention, gate waiting, stage failed, run finished; open one to jump to the run or thread.
@@ -305,11 +305,11 @@ Deviation: every stage always runs in a Docker sandbox with a per-CLI egress all
 | --- | --- | --- |
 | Threads on questions, artifacts, items, the intent | Intent, work product, stage, question | Aligned |
 | Discuss list with unread counts and search (3+ characters) | Same; check the minimum length | Aligned |
-| Markdown, no raw HTML | Messages are plain text with mentions: raw HTML shows as text, Markdown is not rendered | Partial |
-| `@quorum` asks | Not built | Gap |
+| Markdown, no raw HTML | Slice 47: messages render Markdown (paragraphs, headings, lists, quotes, fenced and inline code, bold, italic, strike, http(s) and mailto links, mentions) as React elements; raw HTML shows as text | Aligned |
+| `@quorum` asks | Slice 47: a message starting with `@quorum` is saved first, then Quorum answers in the thread from the intent, the work product the thread is on and the other current work products, with the space's Claude model on the worker. Asks in a thread are answered one at a time; one that cannot start within about 2.5 minutes fails as busy. A failed ask shows why and has Retry, which keeps the message and request id. Quorum never answers a gate or resumes a run | Aligned |
 | `@` mentions with in-app notification | Same | Aligned |
-| Unread clears when the newest message is seen; New divider | Clears on opening | Partial |
-| Resolve with summary and accepted message; reopen | Resolve and reopen | Partial |
+| Unread clears when the newest message is seen; New divider | Slice 47: unread clears only once the end of the thread is on screen in a visible tab, up to the newest message rendered; the thread opens at a New divider | Aligned |
+| Resolve with summary and accepted message; reopen | Slice 47: Resolve takes a resolution summary and an optional accepted message, shown above the thread with the resolver's name; Reopen clears both. Resolve, reopen, redact and Quorum asks are audited (Audit tab, Discussion category). Redacted messages read "[redacted by name]" | Aligned |
 | Redact by Owner and Admin, "[redacted by name]" | Owners redact (the sample's Admin is an Owner here) | Aligned |
 | Non-members 403 everywhere | 404 to non-members | Aligned |
 
@@ -358,7 +358,7 @@ Ordered by how often a person meets them:
 5. ~~Import from tracker inside New Intent, with Retry import; several tracker bindings.~~ Done in slices 43 and 44, except GitHub and GitLab Issues as trackers. Not yet run against a real Linear or Jira workspace.
 6. ~~Attachments at the sample's limits and formats.~~ Done in slice 45. Scanned PDFs (no text layer) are refused rather than read by OCR.
 7. ~~HTML artifacts (Rendered / Source).~~ Done in slice 46.
-8. Discussions: resolution summary and accepted message, unread on scroll, `@quorum`.
+8. ~~Discussions: resolution summary and accepted message, unread on scroll, `@quorum`.~~ Done in slice 47. Unread between two signed-in members is still checked by unit tests only.
 9. Workflows: create blank or forked workflows, create blocks from scratch, edit phases, autonomy profile.
 10. Observability: Initial prompt, Diagram / Graph / List views, stage drill-down, space-level cost.
 11. PR per unit promotion and Address feedback; branch cleanup.

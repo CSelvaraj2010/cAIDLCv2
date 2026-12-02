@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ComposeError, type ComposeSuggestion, type ScopeChoice } from "./compose-ai.js";
+import { QuorumError, type QuorumContext } from "./quorum-ai.js";
 import {
   ENGINE_VERSION,
   RESUMABLE_ENGINE_VERSION,
@@ -93,6 +94,8 @@ export type OperationDeps = {
   session: { create(): Promise<string> };
   /** Compose with AI. Absent when the worker has no Anthropic credential. */
   suggest?: (spaceId: string, input: { text: string; scopes: readonly ScopeChoice[] }, personId: string | null) => Promise<ComposeSuggestion>;
+  /** Quorum (slice 47): answers a discussion's `@quorum` ask with the space's model. Absent without a credential. */
+  quorum?: (spaceId: string, context: QuorumContext, personId: string | null) => Promise<string>;
   /** A hosted repository's access, for checking a binding (slice 24). */
   repositoryAccess?: (
     spaceId: string,
@@ -812,6 +815,44 @@ function failureOf(events: readonly { type: string; payload?: unknown }[], stage
     .find((event) => event.type === "stage-attempt-failed" && (event.payload as { stageId?: unknown } | undefined)?.stageId === stageId);
   const message = (failed?.payload as { message?: unknown } | undefined)?.message;
   return typeof message === "string" ? message : "The stage failed.";
+}
+
+function isText(value: unknown, max: number): value is string {
+  return typeof value === "string" && value.length <= max;
+}
+
+/** A `@quorum` ask (slice 47): the web app sends the run's context; the answer comes back as text. */
+export async function askQuorum(
+  deps: OperationDeps,
+  request: { spaceId?: unknown; personId?: unknown; context?: unknown },
+): Promise<{ answer: string }> {
+  if (!deps.quorum) throw new OperationError(503, "Quorum needs a model credential on the worker");
+  const raw = (request.context ?? {}) as Record<string, unknown>;
+  const pairs = (value: unknown, title: "title" | "author", max: number) =>
+    Array.isArray(value)
+      ? value
+          .filter((item): item is Record<string, unknown> => item !== null && typeof item === "object")
+          .filter((item) => isText(item[title], 300) && isText(item.body, max))
+          .slice(0, 200)
+      : [];
+  const transcript = pairs(raw.transcript, "author", 8_000).map((item) => ({ author: String(item.author), body: String(item.body) }));
+  if (transcript.length === 0) throw new OperationError(400, "There is no question to answer");
+  const anchored = raw.anchored && typeof raw.anchored === "object" ? (raw.anchored as Record<string, unknown>) : null;
+  const context: QuorumContext = {
+    intent: isText(raw.intent, 40_000) ? raw.intent : "",
+    about: isText(raw.about, 300) ? raw.about : "the intent",
+    anchored: anchored && isText(anchored.title, 300) && isText(anchored.body, 400_000) ? { title: anchored.title, body: anchored.body } : null,
+    artifacts: pairs(raw.artifacts, "title", 400_000).map((item) => ({ title: String(item.title), body: String(item.body) })),
+    transcript,
+  };
+  if (typeof request.spaceId !== "string" || !request.spaceId) throw new OperationError(400, "Name the space");
+  try {
+    const personId = typeof request.personId === "string" && request.personId ? request.personId : null;
+    return { answer: await deps.quorum(request.spaceId, context, personId) };
+  } catch (error) {
+    if (error instanceof QuorumError || error instanceof ComposeError) throw new OperationError(422, error.message);
+    throw error;
+  }
 }
 
 /** Compose with AI for a draft: the scope that fits and a clearer statement of the intent. */

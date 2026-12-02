@@ -8,6 +8,7 @@ import {
   bindRepository,
   answerPause,
   cancelRun,
+  askQuorum,
   suggestForDraft,
   describeRun,
   OperationError,
@@ -34,6 +35,7 @@ const RUN_ID = /^[A-Za-z0-9_-]{1,128}$/;
  * POST /intents/:runId/repair       Repair execution: lost lane runs fail, a parked lane poll is woken (slice 33) -> 200
  * POST /intents/:runId/learn        { stageId, selections } -> 202
  * POST /compose                    { spaceId?, text, scopes } -> 200 { scopeId, why, text }
+ * POST /quorum                     { spaceId, personId?, context } -> 200 { answer }: a discussion's @quorum ask (slice 47)
  * POST /intents/:runId/cancel                               -> 200
  * PUT  /repository                  { url, baseBranch?, name? } -> 200 binding
  * POST /repository/verify           { spaceId } -> 200 { binding, verifiedAt }: checks the current binding again (slice 35)
@@ -133,6 +135,11 @@ async function handle(
         send(response, 200, await trackerIssueIntent(tracker, spaceId, url.searchParams.get("key") ?? "", url.searchParams.get("kind") ?? undefined));
         return;
       }
+    }
+    if (parts[0] === "quorum" && parts.length === 1 && method === "POST") {
+      const body = await readJson(request);
+      send(response, 200, await askQuorum(deps, body));
+      return;
     }
     if (parts[0] === "compose" && parts.length === 1 && method === "POST") {
       const body = await readJson(request);

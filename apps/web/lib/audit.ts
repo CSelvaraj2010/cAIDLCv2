@@ -2,6 +2,7 @@ import "server-only"
 
 import { upstreamEvent, upstreamEvents, type UpstreamCategory } from "@caidlc/core"
 import { pool } from "@/lib/db"
+import { discussions, personNames } from "@/lib/discussions"
 import { graphOf, type GraphNode } from "@/lib/observe"
 import { eventDetail, phaseChecksOf } from "@/lib/session"
 
@@ -11,7 +12,7 @@ export type AuditEvent = {
   at: string
   type: string
   upstream: string | null
-  category: UpstreamCategory | "Platform"
+  category: UpstreamCategory | "Platform" | "Discussion"
   detail: string
 }
 
@@ -98,6 +99,7 @@ export async function auditOf(runId: string, stagePhase: Map<string, string>): P
     phaseChecksOf(runId),
     graphOf(runId, stagePhase),
   ])
+  const discussed = await discussionAudit(runId)
 
   const audited: AuditEvent[] = events.rows.map((row) => {
     const named = upstreamEvent(row.type, row.payload)
@@ -110,7 +112,10 @@ export async function auditOf(runId: string, stagePhase: Map<string, string>): P
       detail: redactedDetail(row.type, row.payload ?? {}),
     }
   })
-  const order = [...(Object.keys(upstreamEvents) as UpstreamCategory[]), "Platform" as const]
+  // Discussion changes (slice 47): resolve, reopen, redact and Quorum asks, by time among the run's events.
+  audited.push(...discussed)
+  audited.sort((a, b) => a.at.localeCompare(b.at) || a.seq - b.seq)
+  const order = [...(Object.keys(upstreamEvents) as UpstreamCategory[]), "Platform" as const, "Discussion" as const]
   const categories = order
     .map((category) => ({ category, count: audited.filter((event) => event.category === category).length }))
     .filter((item) => item.count > 0)
@@ -188,5 +193,41 @@ export async function auditOf(runId: string, stagePhase: Map<string, string>): P
       detail: sensor.detail,
     })),
     coverage,
+  }
+}
+
+const discussionVerb: Record<string, string> = {
+  resolved: "resolved",
+  reopened: "reopened",
+  redacted: "redacted a message in",
+  "quorum-asked": "asked Quorum in",
+  "quorum-answered": "answered in",
+  "quorum-failed": "did not answer in",
+}
+
+/** The run's discussion trail as audit rows, numbered after its events. Never carries message words. */
+async function discussionAudit(runId: string): Promise<AuditEvent[]> {
+  try {
+    const store = await discussions()
+    const events = (await store.events?.(runId)) ?? []
+    if (events.length === 0) return []
+    const names = await personNames(events.map((event) => event.by))
+    // Anyone not on record as a person (the local operator) by the name they posted under.
+    const authors = await pool().query<{ author_id: string; author_name: string }>(
+      "select distinct on (author_id) author_id, author_name from discussion_messages where execution_id = $1 order by author_id, seq desc",
+      [runId],
+    )
+    for (const row of authors.rows) if (!names.has(row.author_id)) names.set(row.author_id, row.author_name)
+    const name = (id: string) => names.get(id) ?? "a member"
+    return events.map((event, index) => ({
+      seq: 1_000_000 + index,
+      at: event.at,
+      type: `discussion-${event.kind}`,
+      upstream: null,
+      category: "Discussion" as const,
+      detail: `${name(event.by)} ${discussionVerb[event.kind] ?? event.kind} "${event.threadTitle}"${event.detail ? ` (${event.detail})` : ""}`,
+    }))
+  } catch {
+    return []
   }
 }

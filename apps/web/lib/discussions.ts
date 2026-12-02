@@ -36,3 +36,15 @@ export async function mentionables(spaceId: string): Promise<Mentionable[]> {
   }
   return people
 }
+
+/** Names for the people a thread's records name (resolver, redactor), members or not; Quorum by its own. */
+export async function personNames(ids: readonly (string | null)[]): Promise<Map<string, string>> {
+  const names = new Map<string, string>([["quorum", "Quorum"]])
+  const store = await membership()
+  for (const id of new Set(ids)) {
+    if (!id || names.has(id)) continue
+    const person = await store.person(id).catch(() => undefined)
+    if (person) names.set(id, person.name ?? person.email.split("@")[0] ?? "a member")
+  }
+  return names
+}

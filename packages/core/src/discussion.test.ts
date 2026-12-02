@@ -34,3 +34,32 @@ test("a thread without a title takes its first line", () => {
   assert.equal(threadTitle("Given", "body"), "Given");
   assert.equal(threadTitle("", ""), "Discussion");
 });
+
+test("a message that starts with @quorum asks Quorum; @quorum later, or @quorumbot, does not", async () => {
+  const { isQuorumAsk } = await import("./discussion.js");
+  assert.equal(isQuorumAsk("@quorum what did FR-2 decide?"), true);
+  assert.equal(isQuorumAsk("  @Quorum, help"), true);
+  assert.equal(isQuorumAsk("ask @quorum"), false);
+  assert.equal(isQuorumAsk("@quorumbot hi"), false);
+});
+
+test("a resolved thread keeps its summary and accepted message; older rows read as none", async () => {
+  const { threadSchema } = await import("./discussion.js");
+  const base = {
+    id: "00000000-0000-4000-8000-000000000001",
+    spaceId: "00000000-0000-4000-8000-000000000002",
+    executionId: "run_1",
+    anchor: { kind: "intent", ref: null },
+    title: "t",
+    status: "RESOLVED",
+    createdBy: "p1",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    resolvedBy: "p1",
+    resolvedAt: "2026-01-01T00:00:00.000Z",
+    messages: 1,
+    unread: 0,
+    lastAt: "2026-01-01T00:00:00.000Z",
+  };
+  assert.equal(threadSchema.parse(base).resolution, null);
+  assert.equal(threadSchema.safeParse({ ...base, resolution: "x".repeat(2001) }).success, false);
+});

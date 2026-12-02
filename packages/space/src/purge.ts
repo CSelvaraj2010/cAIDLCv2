@@ -57,6 +57,9 @@ export async function purgeIntents(client: PoolClient, sessionIds: Ids): Promise
       (row) => row.id,
     );
     await remove(client, "discussion_reads", "thread_id::text = any($1)", [threads]);
+    if (await present(client, "discussion_events")) {
+      await remove(client, "discussion_events", "thread_id::text = any($1) or execution_id = any($2)", [threads, runs]);
+    }
     await remove(client, "discussion_messages", "thread_id::text = any($1) or execution_id = any($2)", [threads, runs]);
     await remove(client, "discussion_threads", "id::text = any($1)", [threads]);
   }
@@ -130,6 +133,7 @@ export async function purgeSpace(client: PoolClient, spaceId: string): Promise<{
       (row) => row.id,
     );
     await remove(client, "discussion_reads", "thread_id::text = any($1)", [threads]);
+    if (await present(client, "discussion_events")) await remove(client, "discussion_events", "thread_id::text = any($1)", [threads]);
     await remove(client, "discussion_messages", "thread_id::text = any($1)", [threads]);
     await remove(client, "discussion_threads", "id::text = any($1)", [threads]);
   }

@@ -14,6 +14,7 @@ import {
   openThreadAction,
   postMessageAction,
   redactMessageAction,
+  retryQuorumAction,
   setThreadStatusAction,
   type DiscussionState,
 } from "@/app/(shell)/intents/[runId]/discussion-actions"
@@ -188,7 +189,7 @@ export function NewThreadForm(props: {
       <MentionTextarea
         name="body"
         members={props.members}
-        placeholder="Start the discussion. @ to mention someone."
+        placeholder="Start the discussion. Markdown works; @ to mention someone, @quorum to ask Quorum."
       />
       <div className="flex items-center gap-2">
         <Button type="submit" size="sm" disabled={pending}>
@@ -220,7 +221,7 @@ export function MessageComposer(props: {
         key={round}
         name="body"
         members={props.members}
-        placeholder="Reply. @ to mention someone."
+        placeholder="Reply. Markdown works; @ to mention someone, @quorum to ask Quorum."
         rows={2}
       />
       <div className="flex items-center gap-2">
@@ -233,31 +234,122 @@ export function MessageComposer(props: {
   )
 }
 
+/**
+ * Resolve with a resolution summary (what did we decide) and, optionally, the accepted message; or Reopen, which
+ * clears both (slice 47, as the sample).
+ */
 export function ThreadStatusButton(props: {
   runId: string
   threadId: string
   status: "OPEN" | "RESOLVED"
+  /** Messages that can be accepted as the outcome, newest last. */
+  candidates?: { id: string; label: string }[]
 }) {
   const [pending, start] = useTransition()
   const [state, setState] = useState<DiscussionState>({})
-  const next = props.status === "OPEN" ? "RESOLVED" : "OPEN"
+  const [resolving, setResolving] = useState(false)
+  const [summary, setSummary] = useState("")
+  const [accepted, setAccepted] = useState("")
+  if (props.status === "RESOLVED") {
+    return (
+      <span className="flex items-center gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={pending}
+          onClick={() =>
+            start(async () =>
+              setState(await setThreadStatusAction(props.runId, props.threadId, "OPEN"))
+            )
+          }
+        >
+          Reopen
+        </Button>
+        <Problem state={state} />
+      </span>
+    )
+  }
+  if (!resolving) {
+    return (
+      <Button type="button" size="sm" variant="outline" onClick={() => setResolving(true)}>
+        Resolve
+      </Button>
+    )
+  }
+  return (
+    <form
+      className="w-full basis-full space-y-2 rounded-md border bg-muted/30 p-3 text-foreground"
+      onSubmit={(event) => {
+        event.preventDefault()
+        start(async () => {
+          const result = await setThreadStatusAction(props.runId, props.threadId, "RESOLVED", {
+            summary,
+            acceptedMessageId: accepted,
+          })
+          setState(result)
+          if (!result.error) setResolving(false)
+        })
+      }}
+    >
+      <label className="block space-y-1 text-xs">
+        <span className="font-medium">Resolution summary</span>
+        <textarea
+          value={summary}
+          onChange={(event) => setSummary(event.target.value)}
+          maxLength={2000}
+          rows={3}
+          autoFocus
+          placeholder="What did we decide? It stays with the thread."
+          className="w-full rounded-md border bg-background p-2 text-sm"
+        />
+      </label>
+      {props.candidates && props.candidates.length > 0 ? (
+        <label className="block space-y-1 text-xs">
+          <span className="font-medium">Accepted message (optional)</span>
+          <select
+            value={accepted}
+            onChange={(event) => setAccepted(event.target.value)}
+            className="h-8 w-full rounded-md border bg-background px-2"
+          >
+            <option value="">None</option>
+            {props.candidates.map((candidate) => (
+              <option key={candidate.id} value={candidate.id}>
+                {candidate.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
+      <div className="flex items-center gap-2">
+        <Button type="submit" size="sm" disabled={pending}>
+          {pending ? "Resolving…" : "Resolve thread"}
+        </Button>
+        <Button type="button" size="sm" variant="ghost" onClick={() => setResolving(false)}>
+          Cancel
+        </Button>
+        <Problem state={state} />
+      </div>
+    </form>
+  )
+}
+
+/** Retries a failed `@quorum` ask; it keeps the original message and request id. */
+export function QuorumRetry(props: { runId: string; threadId: string; messageId: string }) {
+  const [pending, start] = useTransition()
+  const [state, setState] = useState<DiscussionState>({})
   return (
     <span className="flex items-center gap-2">
-      <Button
+      <button
         type="button"
-        size="sm"
-        variant={next === "RESOLVED" ? "outline" : "ghost"}
         disabled={pending}
         onClick={() =>
-          start(async () =>
-            setState(
-              await setThreadStatusAction(props.runId, props.threadId, next)
-            )
-          )
+          start(async () => setState(await retryQuorumAction(props.runId, props.threadId, props.messageId)))
         }
+        className="font-medium text-brand hover:underline"
       >
-        {next === "RESOLVED" ? "Resolve" : "Reopen"}
-      </Button>
+        {pending ? "Retrying…" : "Retry"}
+      </button>
       <Problem state={state} />
     </span>
   )
@@ -317,14 +409,46 @@ export function RedactButton(props: {
   )
 }
 
-/** Opening a thread reads it. */
+/**
+ * Unread clears only once the newest message has been seen (slice 47, as the sample): the end of the thread is on
+ * screen in a visible tab. Opening the thread scrolls to the New divider, when there is one.
+ */
 export function MarkRead(props: {
   runId: string
   threadId: string
   latest: number
+  /** The id of the New divider, when the viewer has unread messages. */
+  divider?: string
+  /** The element after the newest message. */
+  end: string
 }) {
+  const marked = useRef(0)
+  const scrolled = useRef<string | null>(null)
   useEffect(() => {
-    void markReadAction(props.runId, props.threadId)
-  }, [props.runId, props.threadId, props.latest])
+    if (props.divider && scrolled.current !== props.threadId) {
+      scrolled.current = props.threadId
+      document.getElementById(props.divider)?.scrollIntoView({ block: "center" })
+    }
+  }, [props.divider, props.threadId])
+  useEffect(() => {
+    const end = document.getElementById(props.end)
+    if (!end || props.latest === 0) return
+    let inView = false
+    const mark = () => {
+      if (!inView || document.visibilityState !== "visible" || marked.current >= props.latest) return
+      marked.current = props.latest
+      void markReadAction(props.runId, props.threadId, props.latest)
+    }
+    const observer = new IntersectionObserver((entries) => {
+      inView = entries.some((entry) => entry.isIntersecting)
+      mark()
+    })
+    observer.observe(end)
+    document.addEventListener("visibilitychange", mark)
+    return () => {
+      observer.disconnect()
+      document.removeEventListener("visibilitychange", mark)
+    }
+  }, [props.runId, props.threadId, props.latest, props.end])
   return null
 }
