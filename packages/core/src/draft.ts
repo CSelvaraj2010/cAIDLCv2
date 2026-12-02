@@ -16,10 +16,22 @@ export type Depth = z.infer<typeof depthSchema>;
 export const testStrategySchema = z.enum(depthLevels);
 export type TestStrategy = z.infer<typeof testStrategySchema>;
 
-/** Attachments are text the stages read; binary files are refused. */
-export const MAX_ATTACHMENTS = 5;
-export const MAX_ATTACHMENT_BYTES = 256 * 1024;
+/**
+ * Attachments (slice 45, as the sample): at most 50 files, 5 MB each and 25 MB together, counted on the file as
+ * uploaded. Text files are kept as they are; PDF, Word (.docx) and Excel (.xlsx) files are extracted to text, which
+ * is what the stages read. Other binary files are refused.
+ */
+export const MAX_ATTACHMENTS = 50;
+export const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+export const MAX_ATTACHMENTS_TOTAL_BYTES = 25 * 1024 * 1024;
 
+export const attachmentFormats = ["pdf", "docx", "xlsx"] as const;
+export type AttachmentFormat = (typeof attachmentFormats)[number];
+
+/**
+ * One attachment. Its text lives in the space's attachment store under `digest` (its SHA-256), so drafts and runs
+ * carry only the reference; an attachment from before slice 45 carries its `body` inline instead.
+ */
 export const attachmentSchema = z.object({
   name: z
     .string()
@@ -27,10 +39,26 @@ export const attachmentSchema = z.object({
     .min(1)
     .max(120)
     .regex(/^[A-Za-z0-9][A-Za-z0-9._ -]*$/, "Use letters, digits, dots, dashes, underscores and spaces in attachment names"),
-  body: z.string().max(MAX_ATTACHMENT_BYTES),
-});
+  body: z.string().max(MAX_ATTACHMENT_BYTES).optional(),
+  digest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  /** The file's size as uploaded, in bytes: what the limits count. */
+  size: z.number().int().min(0).max(MAX_ATTACHMENT_BYTES).optional(),
+  /** The format the text was extracted from; absent for a text file. */
+  from: z.enum(attachmentFormats).optional(),
+}).refine((attachment) => attachment.body !== undefined || attachment.digest !== undefined, "An attachment needs its text or a reference to it");
 
 export type Attachment = z.infer<typeof attachmentSchema>;
+
+/** What an attachment counts against the limits: its uploaded size, else its text. */
+export function attachmentBytes(attachment: Pick<Attachment, "size" | "body">): number {
+  return attachment.size ?? (attachment.body === undefined ? 0 : new TextEncoder().encode(attachment.body).length);
+}
+
+export const attachmentsSchema = z
+  .array(attachmentSchema)
+  .max(MAX_ATTACHMENTS, `Attach at most ${MAX_ATTACHMENTS} files`)
+  .refine((list) => list.reduce((sum, item) => sum + attachmentBytes(item), 0) <= MAX_ATTACHMENTS_TOTAL_BYTES, "Attachments may total at most 25 MB")
+  .refine((list) => new Set(list.map((item) => item.name)).size === list.length, "Attachment names must differ");
 
 export const draftStatuses = ["DRAFT", "STARTED", "DISCARDED"] as const;
 
@@ -43,7 +71,7 @@ export const draftSchema = z.object({
   testStrategy: testStrategySchema.nullable(),
   /** Stages the scope runs that this intent turns off in the stage grid. */
   skipStages: z.array(z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)),
-  attachments: z.array(attachmentSchema).max(MAX_ATTACHMENTS),
+  attachments: attachmentsSchema,
   status: z.enum(draftStatuses),
   runId: z.string().nullable(),
   createdBy: z.string().nullable(),
@@ -110,15 +138,17 @@ export function draftProblems(
   return problems;
 }
 
+const formatName: Record<AttachmentFormat, string> = { pdf: "a PDF", docx: "a Word document", xlsx: "an Excel workbook" };
+
 /** The prompt section a stage reads its intent settings from. */
-export function intentSettingsLines(input: { depth?: Depth | null; testStrategy?: TestStrategy | null; attachments?: readonly { name: string }[] }): string[] {
+export function intentSettingsLines(input: { depth?: Depth | null; testStrategy?: TestStrategy | null; attachments?: readonly { name: string; from?: AttachmentFormat }[] }): string[] {
   const lines: string[] = [];
   if (input.depth) lines.push(`- Depth: ${input.depth}. Scale the thoroughness of this stage's artifacts to it.`);
   if (input.testStrategy) lines.push(`- Test Strategy: ${input.testStrategy}. Build and Test generates test instructions at this level.`);
   if (input.attachments && input.attachments.length > 0) {
     lines.push(
       `- The person attached ${input.attachments.length === 1 ? "a file" : `${input.attachments.length} files`} to this intent, in the workspace under \`${ATTACHMENTS_DIR}/\`: ${input.attachments
-        .map((attachment) => `\`${attachment.name}\``)
+        .map((attachment) => `\`${attachment.name}\`${attachment.from ? ` (text extracted from ${formatName[attachment.from]})` : ""}`)
         .join(", ")}. Read ${input.attachments.length === 1 ? "it" : "them"} before you write.`,
     );
   }

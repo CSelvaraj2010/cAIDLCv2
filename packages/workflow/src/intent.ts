@@ -227,6 +227,16 @@ function intentHandler(
       const attemptBase = lane ? lane.attempt - 1 : 0;
       // A space's published toolchain image (slice 31) replaces the standard stage image for this run.
       const runResources = input.toolchain ? { ...stage.resources, image: input.toolchain.image } : stage.resources;
+      // An intent's attachments go into each stage's workspace. Since slice 45 a run carries references; the text
+      // is read from the space's attachment store inside the step and never becomes a step result.
+      const placeAttachments = async (sandboxId: string) => {
+        for (const attachment of input.attachments ?? []) {
+          const body =
+            attachment.body ?? (attachment.digest && spaces.attachmentBody ? await spaces.attachmentBody(input.spaceId, attachment.digest) : undefined);
+          if (body === undefined) throw new Error(`Attachment ${attachment.name} is no longer stored for this space`);
+          await stage.sandbox.writeFile(sandboxId, `${ATTACHMENTS_DIR}/${attachment.name}`, body);
+        }
+      };
 
       const pinned = lane ? (lane.pinned as never) : await step.run("pin-workflow", async () => {
         // A run walks the version it names (a saved default version, ADR 0004), else the imported baseline.
@@ -1338,9 +1348,7 @@ function intentHandler(
                 throw new Error(`Stage block ${stageId} version ${planned.blockVersion} is not in the catalog`);
               }
               await stage.sandbox.writeFile(provisioned.id, "stage.md", body);
-              for (const attachment of input.attachments ?? []) {
-                await stage.sandbox.writeFile(provisioned.id, `${ATTACHMENTS_DIR}/${attachment.name}`, attachment.body);
-              }
+              await placeAttachments(provisioned.id);
               // Agents and rules resolve to the latest heads the workflow's owner sees: a default workflow
               // prefers forks (ADR 0004). The versions used are returned so the run records what the prompt held.
               const heads = await catalog.resolveBlocks(workflowPinSchema.parse(pinned).owner);
@@ -1601,9 +1609,7 @@ function intentHandler(
                   await stage.sandbox.writeFile(resumedBox.id, file.path, file.body);
                 }
                 await stage.sandbox.writeFile(resumedBox.id, PROMPT_FILE, answersPrompt(asked, answer, roundOf));
-                for (const attachment of input.attachments ?? []) {
-                  await stage.sandbox.writeFile(resumedBox.id, `${ATTACHMENTS_DIR}/${attachment.name}`, attachment.body);
-                }
+                await placeAttachments(resumedBox.id);
                 await execution.appendEvent(runId, "questions-answered", {
                   stageInstanceId,
                   stageId,

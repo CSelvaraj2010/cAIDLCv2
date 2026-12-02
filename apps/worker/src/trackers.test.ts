@@ -137,7 +137,7 @@ test("a Jira space binds its projects, and accepting an issue copies its small t
     comment: async () => undefined,
     download: async (url) => {
       downloads.push(url);
-      return '{"cases": ["a  b"]}';
+      return new TextEncoder().encode('{"cases": ["a  b"]}');
     },
   };
   const kinds: (string | undefined)[] = [];
@@ -157,7 +157,7 @@ test("a Jira space binds its projects, and accepting an issue copies its small t
   assert.equal((await bindTrackerTeams(deps, SPACE, ["SHOP", "OPS"], "jira"))?.teams.length, 2);
   assert.deepEqual(await bindTrackerTeams(deps, SPACE, ["SHOP"], "jira"), { kind: "jira", teams: [{ id: "10000", key: "SHOP", name: "Shop" }] });
   const accepted = await trackerIssueIntent(deps, SPACE, "SHOP-12");
-  assert.deepEqual(accepted.files, [{ name: "cases.json", body: '{"cases": ["a  b"]}' }]);
+  assert.deepEqual(accepted.files, [{ name: "cases.json", size: 19, body: '{"cases": ["a  b"]}' }]);
   assert.deepEqual(downloads, ["https://acme.atlassian.net/a/1"]);
   assert.deepEqual(
     accepted.attachments.map((item) => item.result),

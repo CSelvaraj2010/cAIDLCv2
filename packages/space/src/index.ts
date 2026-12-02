@@ -7,3 +7,5 @@ export { PostgresNotifications } from "./postgres-notifications.js";
 export { PostgresTenantSettings } from "./postgres-tenant-settings.js";
 export { PostgresTenants } from "./postgres-tenants.js";
 export { purgeIntents, purgeSpace, runsOfIntents } from "./purge.js";
+export { AttachmentRefused, PostgresAttachments, attachmentDigest, attachmentFileName, docxText, extractAttachment, sweepAttachments, uniqueAttachmentName, xlsxText } from "./attachments.js";
+export type { ExtractedAttachment } from "./attachments.js";

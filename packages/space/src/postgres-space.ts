@@ -16,6 +16,7 @@ import {
   type SpaceStore,
 } from "@caidlc/core";
 import { spaceSchemaSql } from "./schema.js";
+import { PostgresAttachments } from "./attachments.js";
 import { deploymentEnvironmentsSchema, type DeploymentEnvironment } from "@caidlc/core";
 import { DEFAULT_TENANT_SLUG, parseSpaceWorkflow, spaceWorkflowSchema, type CliId, type SpaceWorkflow } from "@caidlc/core";
 
@@ -38,8 +39,14 @@ const SPACE_COLUMNS = `id, name, cli, model, park_release_seconds, parallelism, 
 export class PostgresSpace implements SpaceStore {
   constructor(private readonly pool: Pool) {}
 
+  async attachmentBody(spaceId: string, digest: string): Promise<string | undefined> {
+    return new PostgresAttachments(this.pool).body(spaceId, digest);
+  }
+
   async migrate(): Promise<void> {
     await this.pool.query(spaceSchemaSql);
+    // Slice 45: attachment text, stored once per space.
+    await new PostgresAttachments(this.pool).migrate();
     // Slice 19: a description and the space's deployment environments.
     await this.pool.query(`
       alter table spaces add column if not exists description text not null default '';

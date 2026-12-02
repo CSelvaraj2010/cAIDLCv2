@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { attachmentSchema, draftProblems, intentSettingsLines, scopeDepth } from "./draft.js";
+import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_TOTAL_BYTES, attachmentBytes, attachmentSchema, attachmentsSchema, draftProblems, intentSettingsLines, scopeDepth } from "./draft.js";
 import { intentInputSchema } from "./event.js";
 import { assembleStagePrompt } from "./stage-prompt.js";
 
@@ -43,4 +43,28 @@ test("a CLI start carries no compose settings; a composed start carries them int
     settings: { depth: "Comprehensive", testStrategy: "Standard", attachments: [{ name: "notes.md" }] },
   });
   assert.match(prompt, /## Intent settings\n\n- Depth: Comprehensive\.[^\n]*\n- Test Strategy: Standard\.[^\n]*\n- The person attached a file[^\n]*`\.caidlc\/attachments\/`: `notes\.md`/);
+});
+
+test("attachments meet the sample's limits: 50 files, 5 MB each, 25 MB together, by reference (slice 45)", () => {
+  const digest = "a".repeat(64);
+  const file = (n: number, size = 1024) => ({ name: `f${n}.txt`, digest, size });
+  assert.equal(attachmentsSchema.safeParse(Array.from({ length: 50 }, (_, n) => file(n))).success, true);
+  assert.equal(attachmentsSchema.safeParse(Array.from({ length: 51 }, (_, n) => file(n))).success, false);
+  assert.equal(attachmentSchema.safeParse(file(1, MAX_ATTACHMENT_BYTES + 1)).success, false);
+  // Five files of 5 MB fit; a sixth byte past 25 MB does not.
+  const five = Array.from({ length: 5 }, (_, n) => file(n, MAX_ATTACHMENT_BYTES));
+  assert.equal(attachmentsSchema.safeParse(five).success, true);
+  assert.equal(attachmentsSchema.safeParse([...five, file(9, 1)]).success, false);
+  assert.equal(MAX_ATTACHMENTS_TOTAL_BYTES, 25 * 1024 * 1024);
+  // Names differ; an attachment carries its text or a reference to it.
+  assert.equal(attachmentsSchema.safeParse([file(1), file(1)]).success, false);
+  assert.equal(attachmentSchema.safeParse({ name: "x.txt" }).success, false);
+  assert.equal(attachmentSchema.safeParse({ name: "x.txt", body: "legacy" }).success, true);
+  assert.equal(attachmentBytes({ body: "héllo" }), 6);
+  assert.equal(attachmentBytes({ size: 10, body: "x" }), 10);
+});
+
+test("the prompt says which attachments are text extracted from documents (slice 45)", () => {
+  const lines = intentSettingsLines({ attachments: [{ name: "spec.pdf.txt", from: "pdf" }, { name: "notes.md" }] }).join("\n");
+  assert.match(lines, /`spec\.pdf\.txt` \(text extracted from a PDF\), `notes\.md`/);
 });

@@ -191,6 +191,8 @@ export interface SpaceStore {
   environments?(spaceId: string): Promise<DeploymentEnvironment[]>;
   /** The workflow version the space's new intents walk (slice 30). Unset is the baseline. */
   workflow?(spaceId: string): Promise<SpaceWorkflow>;
+  /** An attachment's text by its digest (slice 45), or undefined when the space holds none under it. */
+  attachmentBody?(spaceId: string, digest: string): Promise<string | undefined>;
 }
 
 /** A deployment environment a space's Operation stages may target (Space settings > Environment). */

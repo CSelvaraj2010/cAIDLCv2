@@ -8,6 +8,7 @@ import { cn } from "@workspace/ui/lib/utils"
 import {
   composeWithAiAction,
   discardDraftAction,
+  removeAttachmentAction,
   saveDraftAction,
   startDraftAction,
   type DraftActionState,
@@ -17,8 +18,15 @@ import { useSharedDraft, type Peer } from "./use-shared-draft"
 
 type Level = "Minimal" | "Standard" | "Comprehensive"
 const levels: Level[] = ["Minimal", "Standard", "Comprehensive"]
-const MAX_FILES = 5
-const MAX_BYTES = 256 * 1024
+// The sample's limits (slice 45): 50 files, 5 MB each, 25 MB together. The server checks them again.
+const MAX_FILES = 50
+const MAX_BYTES = 5 * 1024 * 1024
+const MAX_TOTAL = 25 * 1024 * 1024
+const FORMAT_LABEL = { pdf: "PDF", docx: "Word", xlsx: "Excel" } as const
+
+function sizeLabel(bytes: number): string {
+  return bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`
+}
 
 export type ComposeDraft = {
   id: string
@@ -27,7 +35,8 @@ export type ComposeDraft = {
   depth: Level | null
   testStrategy: Level | null
   skipStages: string[]
-  attachments: { name: string; body: string }[]
+  /** What Compose shows of each attachment; the text stays on the server. */
+  attachments: { name: string; size: number; from?: "pdf" | "docx" | "xlsx" }[]
   cli: string | null
   /** Per-repository base branch and directories (slice 41). */
   repositories: { name: string; baseBranch?: string; directories: string[] }[]
@@ -202,43 +211,66 @@ export function ComposeForm(props: {
     else save({ [key]: value })
   }
 
-  const saveAttachments = (next: ComposeDraft["attachments"]) =>
-    startTransition(async () => {
-      const result = await saveDraftAction(props.draft.id, { attachments: next })
-      setStatus(result)
-      // Tell the other members to reload them; the files themselves stay on the draft row.
-      if (!result.error && shared.live) shared.setField("attachmentsVersion", (shared.fields?.attachmentsVersion ?? 0) + 1)
-    })
+  // Tell the other members to reload the attachments; the files themselves stay on the server.
+  const announceAttachments = () => {
+    if (shared.live) shared.setField("attachmentsVersion", (shared.fields?.attachmentsVersion ?? 0) + 1)
+  }
 
+  const [uploading, setUploading] = useState<string | null>(null)
+
+  // One request per file keeps each upload small, and each file gets its own answer.
   const addFiles = async (files: FileList | null) => {
-    if (!files) return
-    const next = [...attachments]
+    if (!files || files.length === 0) return
+    const refused: string[] = []
+    let count = attachments.length
+    let total = attachments.reduce((sum, item) => sum + item.size, 0)
+    let added = 0
     for (const file of Array.from(files)) {
-      if (next.length >= MAX_FILES) {
-        setStatus({ error: `Attach at most ${MAX_FILES} files.` })
+      if (count >= MAX_FILES) {
+        refused.push(`Attach at most ${MAX_FILES} files.`)
         break
       }
       if (file.size > MAX_BYTES) {
-        setStatus({ error: `${file.name} is larger than 256 KB.` })
+        refused.push(`${file.name} is larger than 5 MB.`)
         continue
       }
-      const body = await file.text()
-      if (body.includes("\u0000")) {
-        setStatus({ error: `${file.name} is not a text file.` })
+      if (total + file.size > MAX_TOTAL) {
+        refused.push(`${file.name} would take the attachments past 25 MB.`)
         continue
       }
-      const name = file.name.replace(/[^A-Za-z0-9._ -]/g, "_").replace(/^[^A-Za-z0-9]+/, "") || "attachment.txt"
-      next.push({ name, body })
+      setUploading(file.name)
+      const form = new FormData()
+      form.append("file", file)
+      try {
+        const response = await fetch(`/intents/new/${props.draft.id}/attachments`, { method: "POST", body: form })
+        const result = (await response.json().catch(() => ({}))) as { added?: string[]; refused?: string[]; error?: string }
+        if (result.error) refused.push(result.error)
+        refused.push(...(result.refused ?? []))
+        if (result.added?.length) {
+          added += result.added.length
+          count += result.added.length
+          total += file.size
+        }
+      } catch {
+        refused.push(`${file.name} could not be uploaded.`)
+      }
     }
-    setAttachments(next)
-    saveAttachments(next)
+    setUploading(null)
+    setStatus(refused.length > 0 ? { error: refused.join(" ") } : { saved: new Date().toISOString() })
+    if (added > 0) {
+      announceAttachments()
+      router.refresh()
+    }
   }
 
-  const removeFile = (name: string) => {
-    const next = attachments.filter((item) => item.name !== name)
-    setAttachments(next)
-    saveAttachments(next)
-  }
+  const removeFile = (name: string) =>
+    startTransition(async () => {
+      setAttachments((current) => current.filter((item) => item.name !== name))
+      const result = await removeAttachmentAction(props.draft.id, name)
+      setStatus(result)
+      if (!result.error) announceAttachments()
+      router.refresh()
+    })
 
   const composeWithAi = () =>
     startComposing(async () => {
@@ -552,13 +584,18 @@ export function ComposeForm(props: {
           <h2 id="files-heading" className="text-sm font-semibold">
             Attachments
           </h2>
-          <p className="text-xs text-muted-foreground">Text files the stages read: specs, logs, notes. Up to {MAX_FILES}, 256 KB each.</p>
+          <p className="text-xs text-muted-foreground">
+            Files the stages read: specs, logs, notes. Text files as they are; PDF, Word and Excel files as their text. Up to {MAX_FILES} files, 5 MB each, 25 MB in all.
+          </p>
           {attachments.length > 0 ? (
             <ul className="space-y-1 text-xs">
               {attachments.map((item) => (
                 <li key={item.name} className="flex items-center gap-2 rounded bg-muted/50 px-2 py-1">
                   <span className="truncate font-mono">{item.name}</span>
-                  <span className="text-muted-foreground">{Math.max(1, Math.round(item.body.length / 1024))} KB</span>
+                  <span className="text-muted-foreground">
+                    {sizeLabel(item.size)}
+                    {item.from ? ` · text from ${FORMAT_LABEL[item.from]}` : ""}
+                  </span>
                   <button type="button" disabled={disabled} onClick={() => removeFile(item.name)} className="ml-auto text-muted-foreground hover:text-destructive" aria-label={`Remove ${item.name}`}>
                     ✕
                   </button>
@@ -569,8 +606,8 @@ export function ComposeForm(props: {
           <input
             type="file"
             multiple
-            disabled={disabled || attachments.length >= MAX_FILES}
-            accept=".md,.txt,.json,.yaml,.yml,.csv,.log,.ts,.js,.py,.sql,.xml,.html,text/*"
+            disabled={disabled || uploading !== null || attachments.length >= MAX_FILES}
+            accept=".md,.txt,.json,.yaml,.yml,.csv,.log,.ts,.js,.py,.sql,.xml,.html,.pdf,.docx,.xlsx,text/*"
             onChange={(event) => {
               void addFiles(event.target.files)
               event.target.value = ""
@@ -578,6 +615,7 @@ export function ComposeForm(props: {
             className="block w-full text-xs"
             aria-label="Attach files"
           />
+          {uploading ? <p className="text-xs text-muted-foreground">Uploading {uploading}…</p> : null}
         </section>
 
         <section className="space-y-2">

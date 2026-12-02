@@ -10,7 +10,10 @@ import {
   type TrackerTeam,
   MAX_ATTACHMENTS,
   MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENTS_TOTAL_BYTES,
+  type Attachment,
 } from "@caidlc/core";
+import { extractAttachment, uniqueAttachmentName } from "@caidlc/space";
 import { OperationError } from "./operations.js";
 
 /**
@@ -26,6 +29,8 @@ export type TrackerDeps = {
     trackers?(spaceId: string): Promise<TrackerBinding[]>;
     bindTracker?(spaceId: string, binding: TrackerBinding | null, kind?: TrackerKind): Promise<void>;
   };
+  /** The space's attachment store (slice 45). Absent, imported files carry their text inline. */
+  attachments?: { put(spaceId: string, body: string): Promise<string> };
 };
 
 function need(deps: TrackerDeps): Required<Pick<TrackerDeps, "trackerFor">> & { space: Required<TrackerDeps["space"]> } {
@@ -130,16 +135,9 @@ export async function trackerIssues(
   }
 }
 
-const TEXT_TYPES = /^(text\/|application\/(json|xml|yaml|x-yaml|csv|x-sh|javascript|typescript|sql))/;
-
-/** An attachment name the intent's attachments accept. */
-function attachmentName(title: string, taken: Set<string>): string {
-  const base = title.replace(/[^A-Za-z0-9._ -]+/g, "-").replace(/^[^A-Za-z0-9]+/, "").slice(0, 100) || "attachment";
-  let name = base;
-  for (let n = 2; taken.has(name); n++) name = `${n}-${base}`.slice(0, 120);
-  taken.add(name);
-  return name;
-}
+const IMPORTABLE_TYPES =
+  /^(text\/|application\/(json|xml|yaml|x-yaml|csv|x-sh|javascript|typescript|sql|pdf|vnd\.openxmlformats-officedocument\.(wordprocessingml\.document|spreadsheetml\.sheet)))/;
+const IMPORTABLE_NAMES = /\.(pdf|docx|xlsx)$/i;
 
 /** One issue as New Intent's text, with the tracker record the intent keeps. Only bound teams' issues. */
 export async function trackerIssueIntent(
@@ -151,8 +149,8 @@ export async function trackerIssueIntent(
   text: string;
   tracker: IntentTracker;
   attachments: { title: string; result: string }[];
-  /** Text attachments copied from the tracker (Jira), ready to attach to the intent. */
-  files: { name: string; body: string }[];
+  /** Files copied from the tracker (Jira), ready to attach to the intent: stored text by reference. */
+  files: Attachment[];
 }> {
   const ready = need(deps);
   // The issue's tracker (slice 43): the kind named, or the space's first.
@@ -164,18 +162,28 @@ export async function trackerIssueIntent(
     if (!binding.teams.some((team) => team.key === issue.team)) {
       throw new OperationError(404, `${issue.key} is not in a ${binding.kind === "jira" ? "project" : "team"} this space is bound to`);
     }
-    // Jira hosts attachment files: small text ones are copied into the intent, each reporting its result.
-    const files: { name: string; body: string }[] = [];
+    // Jira hosts attachment files (slice 45, as the sample): text, PDF, Word and Excel files up to 5 MB each and
+    // 25 MB together are copied into the intent, the documents as their text; each reports its result.
+    const files: Attachment[] = [];
     const imported: { url: string; name: string }[] = [];
     const taken = new Set<string>();
+    let total = 0;
     for (const attachment of issue.attachments) {
       if (!tracker.download || files.length >= MAX_ATTACHMENTS) continue;
-      if (!attachment.mimeType || !TEXT_TYPES.test(attachment.mimeType)) continue;
-      if ((attachment.size ?? Number.MAX_SAFE_INTEGER) > MAX_ATTACHMENT_BYTES) continue;
-      const body = await tracker.download(attachment.url).catch(() => null);
-      if (body === null || Buffer.byteLength(body) > MAX_ATTACHMENT_BYTES) continue;
-      const name = attachmentName(attachment.title, taken);
-      files.push({ name, body });
+      if (!IMPORTABLE_TYPES.test(attachment.mimeType ?? "") && !IMPORTABLE_NAMES.test(attachment.title)) continue;
+      const size = attachment.size ?? Number.MAX_SAFE_INTEGER;
+      if (size > MAX_ATTACHMENT_BYTES || total + size > MAX_ATTACHMENTS_TOTAL_BYTES) continue;
+      const bytes = await tracker.download(attachment.url).catch(() => null);
+      if (bytes === null || bytes.length > MAX_ATTACHMENT_BYTES || total + bytes.length > MAX_ATTACHMENTS_TOTAL_BYTES) continue;
+      const extracted = await extractAttachment(attachment.title, bytes).catch(() => null);
+      if (extracted === null) continue;
+      const name = uniqueAttachmentName(extracted.name, taken);
+      taken.add(name);
+      total += bytes.length;
+      const kept = deps.attachments
+        ? { digest: await deps.attachments.put(spaceId, extracted.body) }
+        : { body: extracted.body };
+      files.push({ name, size: extracted.size, ...(extracted.from ? { from: extracted.from } : {}), ...kept });
       imported.push({ url: attachment.url, name });
     }
     const { text, attachments } = intentFromIssue(issue, imported);

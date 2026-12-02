@@ -460,7 +460,11 @@ export {
   ATTACHMENTS_DIR,
   MAX_ATTACHMENTS,
   MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENTS_TOTAL_BYTES,
+  attachmentBytes,
+  attachmentFormats,
   attachmentSchema,
+  attachmentsSchema,
   depthLevels,
   depthSchema,
   draftProblems,
@@ -471,7 +475,7 @@ export {
   scopeDepth,
   testStrategySchema,
 } from "./draft.js";
-export type { Attachment, Depth, Draft, DraftStore, DraftUpdate, TestStrategy } from "./draft.js";
+export type { Attachment, AttachmentFormat, Depth, Draft, DraftStore, DraftUpdate, TestStrategy } from "./draft.js";
 export {
   MAX_MESSAGE,
   anchorKinds,

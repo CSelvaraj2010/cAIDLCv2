@@ -129,6 +129,7 @@ type Fetch = (url: string, init: { method: string; headers: Record<string, strin
   ok: boolean;
   json(): Promise<unknown>;
   text?(): Promise<string>;
+  arrayBuffer?(): Promise<ArrayBuffer>;
 }>;
 
 /** The site's host from what a person typed: acme, acme.atlassian.net, or https://acme.atlassian.net/. */
@@ -239,8 +240,9 @@ export function jiraTracker(input: { site: string; email: string; token: string;
       // Only the site's own attachment URLs, so the token is never sent anywhere else.
       if (!url.startsWith(`${base}/`)) return null;
       const response = await call(url, { method: "GET", headers: { ...headers, accept: "*/*" } });
-      if (!response.ok || !response.text) return null;
-      return response.text();
+      if (!response.ok) return null;
+      if (response.arrayBuffer) return new Uint8Array(await response.arrayBuffer());
+      return response.text ? new TextEncoder().encode(await response.text()) : null;
     },
   };
 }
