@@ -1,9 +1,12 @@
 "use server"
 
 import { revalidatePath } from "next/cache"
+import { after } from "next/server"
 import {
+  QUORUM_BUSY_MS,
   anchorKinds,
   discussionRecipients,
+  isQuorumAsk,
   mentionsIn,
   threadAnchorSchema,
   threadTitle,
@@ -12,6 +15,7 @@ import {
 import { AccessDenied, authorize } from "@/lib/auth"
 import { discussions, mentionables } from "@/lib/discussions"
 import { notifications } from "@/lib/notifications"
+import { queueQuorum } from "@/lib/quorum"
 import { sessionHeader } from "@/lib/session"
 
 export type DiscussionState = {
@@ -69,7 +73,12 @@ export async function openThreadAction(
       author: { id: person.id, name: displayName(person) },
       body,
       mentions,
+      ask: isQuorumAsk(body),
     })
+    if (isQuorumAsk(body)) {
+      const first = (await (await discussions()).messages(thread.id))[0]
+      if (first) quorumAfter({ runId, spaceId, threadId: thread.id, messageId: first.id, personId: person.id })
+    }
     await tell({ spaceId, runId, threadId: thread.id, threadTitle: thread.title, author: person.id, authorName: displayName(person), body, mentions, participants: [], key: `thread:${thread.id}` })
     revalidatePath(`/intents/${runId}`)
     return { done: "opened", threadId: thread.id }
@@ -94,12 +103,16 @@ export async function postMessageAction(
     const body = String(form.get("body") ?? "")
     const mentions = mentionsIn(body, await mentionables(spaceId))
     const participants = (await store.messages(threadId)).map((message) => message.authorId)
+    const ask = isQuorumAsk(body)
     const message = await store.post({
       threadId,
       author: { id: person.id, name: displayName(person) },
       body,
       mentions,
+      ask,
     })
+    // Saved first, then answered after the response (slice 47): the ask is in the thread whatever Quorum does.
+    if (ask) quorumAfter({ runId, spaceId, threadId, messageId: message.id, personId: person.id })
     await tell({ spaceId, runId, threadId, threadTitle: thread.title, author: person.id, authorName: displayName(person), body, mentions, participants, key: `message:${message.id}` })
     revalidatePath(`/intents/${runId}`)
     return { done: "posted" }
@@ -111,7 +124,8 @@ export async function postMessageAction(
 export async function setThreadStatusAction(
   runId: string,
   threadId: string,
-  status: "OPEN" | "RESOLVED"
+  status: "OPEN" | "RESOLVED",
+  resolution?: { summary?: string; acceptedMessageId?: string }
 ): Promise<DiscussionState> {
   try {
     const spaceId = await runSpace(runId)
@@ -120,7 +134,17 @@ export async function setThreadStatusAction(
     const thread = await store.thread(threadId, person.id)
     if (!thread || thread.executionId !== runId)
       return { error: "This thread does not exist." }
-    await store.setStatus(threadId, status, person.id)
+    await store.setStatus(
+      threadId,
+      status,
+      person.id,
+      status === "RESOLVED"
+        ? {
+            summary: typeof resolution?.summary === "string" ? resolution.summary : null,
+            acceptedMessageId: typeof resolution?.acceptedMessageId === "string" && resolution.acceptedMessageId ? resolution.acceptedMessageId : null,
+          }
+        : {}
+    )
     revalidatePath(`/intents/${runId}`)
     return { done: status }
   } catch (error) {
@@ -155,10 +179,48 @@ export async function redactMessageAction(
   }
 }
 
-/** Marks a thread read for the viewer, when they open it. */
+/** Retries a failed `@quorum` ask, or one left pending too long; it keeps its message and request id. */
+export async function retryQuorumAction(
+  runId: string,
+  threadId: string,
+  messageId: string
+): Promise<DiscussionState> {
+  try {
+    const spaceId = await runSpace(runId)
+    const { person } = await authorize(spaceId, "post")
+    const store = await discussions()
+    const thread = await store.thread(threadId, person.id)
+    const message = (await store.messages(threadId)).find((item) => item.id === messageId)
+    if (!thread || thread.executionId !== runId || !message?.assist || message.redactedAt)
+      return { error: "This ask does not exist." }
+    if (!quorumRetryable(message.assist)) return { error: "Quorum is still working on this ask." }
+    await store.setAssist?.(messageId, "pending")
+    quorumAfter({ runId, spaceId, threadId, messageId, personId: person.id })
+    revalidatePath(`/intents/${runId}`)
+    return { done: "retried" }
+  } catch (error) {
+    return failure(error, "The ask was not retried.")
+  }
+}
+
+/** Failed, or pending past the busy limit and a model call's time (the server restarted under it). */
+function quorumRetryable(assist: { status: string; at: string }): boolean {
+  return assist.status === "failed" || (assist.status === "pending" && Date.now() - Date.parse(assist.at) > QUORUM_BUSY_MS + 150_000)
+}
+
+function quorumAfter(input: { runId: string; spaceId: string; threadId: string; messageId: string; personId: string }): void {
+  const submittedAt = Date.now()
+  after(async () => {
+    await queueQuorum({ ...input, submittedAt })
+    revalidatePath(`/intents/${input.runId}`)
+  })
+}
+
+/** Marks a thread read for the viewer up to the newest message they have seen (slice 47: on scroll, not on open). */
 export async function markReadAction(
   runId: string,
-  threadId: string
+  threadId: string,
+  upTo?: number
 ): Promise<void> {
   try {
     const spaceId = await runSpace(runId)
@@ -166,7 +228,7 @@ export async function markReadAction(
     const store = await discussions()
     const thread = await store.thread(threadId, person.id)
     if (!thread || thread.executionId !== runId) return
-    await store.markRead(threadId, person.id)
+    await store.markRead(threadId, person.id, typeof upTo === "number" && Number.isInteger(upTo) && upTo > 0 ? upTo : undefined)
   } catch {
     // Reading is best effort; the next open marks it again.
   }

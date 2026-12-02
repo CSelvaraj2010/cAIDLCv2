@@ -3,8 +3,9 @@ import Anthropic from "@anthropic-ai/sdk";
 import { azureDevOpsGitAuth, azureDevOpsProvider, githubGitAuth, githubProvider, jiraTracker, linearTracker, platformCredential, type TrackerKind, type DeliveryRecord, type IntentTracker, type Tracker, secretKey, type GitAuth, type PullRequestProvider, type RepositoryBinding } from "@caidlc/core";
 import { PostgresAttachments, PostgresCredentials, PostgresNotifications, purgeIntents, purgeSpace } from "@caidlc/space";
 import { ComposeError, suggestCompose, type ScopeChoice } from "./compose-ai.js";
+import { answerQuorum, type QuorumContext } from "./quorum-ai.js";
 import { randomBytes } from "node:crypto";
-import { cliEgress, sandboxPolicySchema, type ExecutionHeader, type NotificationInput } from "@caidlc/core";
+import { cliEgress, modelFor, sandboxPolicySchema, type ExecutionHeader, type NotificationInput } from "@caidlc/core";
 import { PostgresArtifactStore } from "@caidlc/artifact";
 import { PostgresGraph } from "@caidlc/graph";
 import { PostgresCatalog } from "@caidlc/catalog";
@@ -303,6 +304,15 @@ export async function compose(databaseUrl: string) {
         if (!apiKey) throw new ComposeError("No Anthropic key is set for you, this space, or the platform");
         const chosen = (await space.get(spaceId)) ?? (await space.ensureDefault());
         return suggestCompose(new Anthropic({ apiKey }), chosen.settings.model, input);
+      },
+      // Quorum (slice 47) answers with the asking member's Anthropic key, then the space's, then the platform's.
+      quorum: async (spaceId: string, context: QuorumContext, personId: string | null) => {
+        const apiKey = await modelToken("anthropic", { spaceId, personId });
+        if (!apiKey) throw new ComposeError("No Anthropic key is set for you, this space, or the platform");
+        const chosen = (await space.get(spaceId)) ?? (await space.ensureDefault());
+        // The space's model for Claude (its override, else the built-in one).
+        const model = modelFor(chosen.settings, "claude");
+        return answerQuorum(new Anthropic({ apiKey }), model, context);
       },
     };
   } catch (error) {

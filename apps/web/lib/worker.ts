@@ -253,3 +253,17 @@ export async function removeRepository(spaceId: string, name: string): Promise<v
 export async function bindRepository(request: { spaceId: string; url: string; baseBranch: string; name: string; host: string }): Promise<void> {
   await call("PUT", "repository", request)
 }
+
+export type QuorumContextRequest = {
+  intent: string
+  about: string
+  anchored: { title: string; body: string } | null
+  artifacts: { title: string; body: string }[]
+  transcript: { author: string; body: string }[]
+}
+
+/** A discussion's `@quorum` ask (slice 47): the worker holds the model credential and returns the answer. */
+export async function askQuorum(request: { spaceId: string; personId: string; context: QuorumContextRequest }): Promise<{ answer: string }> {
+  // A model call: allow it longer than the control calls.
+  return call<{ answer: string }>("POST", "quorum", request, 150_000)
+}
