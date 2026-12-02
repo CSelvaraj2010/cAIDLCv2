@@ -1,6 +1,6 @@
 import "server-only"
 
-import type { IntentTracker } from "@caidlc/core"
+import type { Attachment, IntentTracker } from "@caidlc/core"
 
 /** What the worker reports about a run's open gate (apps/worker PendingPause). */
 export type GateView = {
@@ -134,7 +134,7 @@ export type StartRequest = {
   depth?: string
   testStrategy?: string
   skipStages?: string[]
-  attachments?: { name: string; body: string }[]
+  attachments?: Attachment[]
   draftId?: string
   /** The member starting it: their personal keys come first. */
   startedBy?: string
@@ -199,7 +199,7 @@ export async function trackerIssueIntent(
   text: string
   tracker: IntentTracker
   attachments: { title: string; result: string }[]
-  files?: { name: string; body: string }[]
+  files?: Attachment[]
 }> {
   return call("GET", `trackers/issue?${new URLSearchParams({ spaceId, key, ...(kind ? { kind } : {}) }).toString()}`, undefined, 20_000)
 }

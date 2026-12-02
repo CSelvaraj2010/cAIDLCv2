@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
-import { draftSchema, draftUpdateSchema, type Draft, type DraftStore, type DraftUpdate, type IntentTracker, type Attachment } from "@caidlc/core";
+import { uniqueAttachmentName } from "./attachments.js";
+import { attachmentsSchema, draftSchema, draftUpdateSchema, type Draft, type DraftStore, type DraftUpdate, type IntentTracker, type Attachment } from "@caidlc/core";
 
 const draftSql = `
 create table if not exists intent_drafts (
@@ -112,6 +113,41 @@ export class PostgresDrafts implements DraftStore {
     const saved = await this.get(id);
     if (!saved) throw new Error(`Draft ${id} does not exist`);
     return saved;
+  }
+
+  /**
+   * Adds attachments to a draft under the row's lock (slice 45), so two members uploading at once both land. A name
+   * already taken gets a number in front. Past the limits (50 files, 25 MB) nothing is added and the reason is thrown.
+   */
+  async addAttachments(id: string, items: readonly Attachment[]): Promise<{ draft: Draft; added: string[] }> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("begin");
+      const locked = await client.query<{ attachments: unknown; status: string }>("select attachments, status from intent_drafts where id = $1 for update", [id]);
+      const row = locked.rows[0];
+      if (!row) throw new Error(`Draft ${id} does not exist`);
+      if (row.status !== "DRAFT") throw new Error("A started or discarded draft cannot change");
+      const current = attachmentsSchema.parse(row.attachments);
+      const taken = new Set(current.map((item) => item.name));
+      const added: Attachment[] = [];
+      for (const item of items) {
+        const name = uniqueAttachmentName(item.name, taken);
+        taken.add(name);
+        added.push({ ...item, name });
+      }
+      const checked = attachmentsSchema.safeParse([...current, ...added]);
+      if (!checked.success) throw new Error(checked.error.issues[0]?.message ?? "These attachments are past the limits");
+      await client.query("update intent_drafts set attachments = $2::jsonb, updated_at = now() where id = $1", [id, JSON.stringify(checked.data)]);
+      await client.query("commit");
+      const draft = await this.get(id);
+      if (!draft) throw new Error(`Draft ${id} does not exist`);
+      return { draft, added: added.map((item) => item.name) };
+    } catch (error) {
+      await client.query("rollback").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async markStarted(id: string, runId: string): Promise<void> {

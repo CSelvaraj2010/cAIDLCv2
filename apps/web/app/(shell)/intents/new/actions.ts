@@ -4,12 +4,14 @@ import { revalidatePath } from "next/cache"
 import { redirect } from "next/navigation"
 import {
   MAX_ATTACHMENTS,
-  attachmentSchema,
+  MAX_ATTACHMENTS_TOTAL_BYTES,
+  attachmentBytes,
   cliIdSchema,
   depthSchema,
   intentRepositorySchema,
   draftProblems,
   testStrategySchema,
+  type Attachment,
   type Draft,
   type DraftUpdate,
 } from "@caidlc/core"
@@ -59,10 +61,8 @@ export async function saveDraftAction(draftId: string, change: DraftUpdate): Pro
     if (change.depth !== undefined) parsed.depth = change.depth === null ? null : depthSchema.parse(change.depth)
     if (change.testStrategy !== undefined) parsed.testStrategy = change.testStrategy === null ? null : testStrategySchema.parse(change.testStrategy)
     if (change.skipStages !== undefined) parsed.skipStages = change.skipStages.map(String)
-    if (change.attachments !== undefined) {
-      if (change.attachments.length > MAX_ATTACHMENTS) return { error: `Attach at most ${MAX_ATTACHMENTS} files.` }
-      parsed.attachments = change.attachments.map((attachment) => attachmentSchema.parse(attachment))
-    }
+    // Attachments are added by upload and removed by name (slice 45); a client never sends their text.
+    if (change.attachments !== undefined) return { error: "Attach files with the Attach button." }
     // The agent CLI (slice 39) and per-repository choices (slice 41) save here when the draft is not shared live.
     if (change.cli !== undefined) parsed.cli = change.cli === null ? null : cliIdSchema.parse(change.cli)
     if (change.repositories !== undefined) {
@@ -76,6 +76,35 @@ export async function saveDraftAction(draftId: string, change: DraftUpdate): Pro
     if (error instanceof AccessDenied) return { error: "Your role in this space cannot compose intents." }
     return { error: error instanceof Error ? error.message.split("\n")[0] : "The draft could not be saved." }
   }
+}
+
+/** Removes one attachment from a draft (slice 45). Its stored text goes when nothing else refers to it. */
+export async function removeAttachmentAction(draftId: string, name: string): Promise<DraftActionState> {
+  try {
+    const draft = await ownDraft(draftId)
+    const next = draft.attachments.filter((attachment) => attachment.name !== name)
+    if (next.length === draft.attachments.length) return { error: `${name} is not attached.` }
+    await (await drafts()).update(draftId, { attachments: next })
+    return { saved: new Date().toISOString() }
+  } catch (error) {
+    if (error instanceof AccessDenied) return { error: "Your role in this space cannot compose intents." }
+    return { error: error instanceof Error ? error.message.split("\n")[0] : "The attachment was not removed." }
+  }
+}
+
+/** The files that still fit beside the draft's attachments: new names only, within 50 files and 25 MB. */
+function fitting(current: readonly Attachment[], more: readonly Attachment[]): Attachment[] {
+  const taken = new Set(current.map((attachment) => attachment.name))
+  let total = current.reduce((sum, attachment) => sum + attachmentBytes(attachment), 0)
+  const added: Attachment[] = []
+  for (const file of more) {
+    if (taken.has(file.name) || current.length + added.length >= MAX_ATTACHMENTS) continue
+    if (total + attachmentBytes(file) > MAX_ATTACHMENTS_TOTAL_BYTES) continue
+    taken.add(file.name)
+    total += attachmentBytes(file)
+    added.push(file)
+  }
+  return added
 }
 
 /** Compose with AI: suggests the scope and a clearer statement. Nothing changes until the person applies it. */
@@ -201,12 +230,11 @@ export async function importIssueAction(draftId: string, key: string, kind: "lin
   try {
     const draft = await ownDraft(draftId)
     const issue = await trackerIssueIntent(draft.spaceId, key, kind)
-    const taken = new Set(draft.attachments.map((attachment) => attachment.name))
-    const added = (issue.files ?? []).filter((file) => !taken.has(file.name))
+    const added = fitting(draft.attachments, issue.files ?? [])
     await (await drafts()).update(draftId, {
       text: issue.text.slice(0, 20_000),
       tracker: issue.tracker,
-      attachments: [...draft.attachments, ...added].slice(0, MAX_ATTACHMENTS),
+      attachments: [...draft.attachments, ...added],
       trackerFiles: issue.attachments.slice(0, 50),
     })
     await restartSharedDocument(draftId)
@@ -230,14 +258,14 @@ export async function retryImportAction(draftId: string): Promise<DraftActionSta
     const issue = await trackerIssueIntent(draft.spaceId, draft.tracker.key, draft.tracker.kind)
     const taken = new Set(draft.attachments.map((attachment) => attachment.name))
     const missing = (issue.files ?? []).filter((file) => !taken.has(file.name))
-    const room = Math.max(0, MAX_ATTACHMENTS - draft.attachments.length)
+    const added = fitting(draft.attachments, missing)
     await (await drafts()).update(draftId, {
-      attachments: [...draft.attachments, ...missing.slice(0, room)],
+      attachments: [...draft.attachments, ...added],
       trackerFiles: issue.attachments.slice(0, 50),
     })
     revalidatePath(`/intents/new/${draftId}`)
     return {
-      saved: missing.length === 0 ? "Nothing was missing." : `Imported ${Math.min(missing.length, room)} more file${missing.length === 1 ? "" : "s"}.`,
+      saved: missing.length === 0 ? "Nothing was missing." : `Imported ${added.length} more file${added.length === 1 ? "" : "s"}.`,
     }
   } catch (error) {
     if (error instanceof AccessDenied) return { error: "Your role in this space cannot compose intents." }

@@ -1,7 +1,7 @@
 import { syncTracker } from "./trackers.js";
 import Anthropic from "@anthropic-ai/sdk";
 import { azureDevOpsGitAuth, azureDevOpsProvider, githubGitAuth, githubProvider, jiraTracker, linearTracker, platformCredential, type TrackerKind, type DeliveryRecord, type IntentTracker, type Tracker, secretKey, type GitAuth, type PullRequestProvider, type RepositoryBinding } from "@caidlc/core";
-import { PostgresCredentials, PostgresNotifications, purgeIntents, purgeSpace } from "@caidlc/space";
+import { PostgresAttachments, PostgresCredentials, PostgresNotifications, purgeIntents, purgeSpace } from "@caidlc/space";
 import { ComposeError, suggestCompose, type ScopeChoice } from "./compose-ai.js";
 import { randomBytes } from "node:crypto";
 import { cliEgress, sandboxPolicySchema, type ExecutionHeader, type NotificationInput } from "@caidlc/core";
@@ -291,6 +291,8 @@ export async function compose(databaseUrl: string) {
         ).rows.map((row) => ({ id: row.id, status: row.status, spaceId: row.space_id })),
       repositoryAccess,
       trackerFor,
+      // Slice 45: files imported from a tracker issue are stored as the space's attachment text.
+      attachments: new PostgresAttachments(pool),
       trackerMerged: (sync: { spaceId: string; tracker: IntentTracker; runId: string; delivery: DeliveryRecord }) =>
         syncTracker({ trackerFor, space }, { ...sync, merged: true }).then((result) => result.completedAs),
       trackerDelivered: (sync: { spaceId: string; tracker: IntentTracker; runId: string; delivery: DeliveryRecord }) =>

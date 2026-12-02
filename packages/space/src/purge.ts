@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import { sweepAttachments } from "./attachments.js";
 
 /**
  * Deleting intents and spaces (slice 38, as the sample): an intent's runs, their records, artifacts, knowledge
@@ -112,6 +113,8 @@ export async function purgeIntents(client: PoolClient, sessionIds: Ids): Promise
   await remove(client, "executions", "id = any($1)", [runs]);
   await remove(client, "events", "session_id::text = any($1)", [sessionIds]);
   await remove(client, "sessions", "id::text = any($1)", [sessionIds]);
+  // Attachment text (slice 45) that nothing refers to any more.
+  await sweepAttachments(client);
   return { runs: runs.length };
 }
 
@@ -149,6 +152,7 @@ export async function purgeSpace(client: PoolClient, spaceId: string): Promise<{
     await remove(client, table, "space_id::text = any($1)", [space]);
   }
   await remove(client, "credentials", "level = 'space' and owner_id = $1", [spaceId]);
+  await remove(client, "attachment_bodies", "space_id = $1", [spaceId]);
   await remove(client, "spaces", "id = $1", [spaceId]);
   return { intents: sessions.length, runs };
 }

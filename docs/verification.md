@@ -40,7 +40,7 @@ pnpm --filter @caidlc/sandbox-docker test
 pnpm --filter web build
 ```
 
-Expected: all pass. At slice 42: core 184, worker 56, realtime 12, catalog 2, membership 5, mcp 17, plan 4, graph 8, sandbox-docker 4.
+Expected: all pass. At slice 45: core 186, worker 63, realtime 12, catalog 2, membership 5, mcp 17, plan 4, graph 8, sandbox-docker 4.
 
 ### 2. Scenario checks
 
@@ -213,7 +213,7 @@ Marks: **Aligned** (same behavior and labels), **Partial** (present, narrower or
 | AI-DLC version picker; Autonomous construction checkbox | Version chosen per space; autonomy chosen at the walking-skeleton gate | Partial |
 | Base branch per repository; repository directories (sparse checkout) | Slice 41: Compose chooses the base branch from the repository's branches, and repository directories (one per line; no globs, absolute paths or ./); the checkout holds only them and only changes inside them are committed; lanes and restarts keep both. Set in Compose (per repository since slice 42) rather than New intent | Partial |
 | Compose is collaborative, shows others editing | Yjs draft with presence labels | Aligned |
-| Attach files: 50 files, 5 MB each, 25 MB total; PDF, DOCX, XLSX extracted | 5 files of 256 KB, text only | Partial |
+| Attach files: 50 files, 5 MB each, 25 MB total; PDF, DOCX, XLSX extracted | Slice 45: the same limits, counted on the uploaded file; text files kept, PDF, Word (.docx) and Excel (.xlsx) extracted to text (`<file>.txt`, sheets as CSV), other binaries refused with the reason; the text is stored once per space and drafts and runs carry a reference; Jira imports use the same rules | Aligned |
 | Agent CLI chosen per intent, with reasons for unavailable CLIs | Slice 39: Compose lists each CLI with the model it would run; unavailable ones say why (turned off in Tenant settings, or no key for its provider); Start needs a choice; a restart keeps the run's CLI | Aligned |
 | Scope: Predefined and Compose with AI; stage grid with reset to scope | Same | Aligned |
 | Lifecycle DRAFT, RUNNING, WAITING, SUCCEEDED, FAILED, CANCELLED | Same | Aligned |
@@ -356,7 +356,7 @@ Ordered by how often a person meets them:
 3. ~~Delete an intent and a space.~~ Done in slice 38.
 4. ~~Several repositories per space, base branch per repository at intent creation, sparse checkout.~~ Done in slices 41 and 42. Construction lanes across several repositories are built but not yet proved live.
 5. ~~Import from tracker inside New Intent, with Retry import; several tracker bindings.~~ Done in slices 43 and 44, except GitHub and GitLab Issues as trackers. Not yet run against a real Linear or Jira workspace.
-6. Attachments at the sample's limits and formats.
+6. ~~Attachments at the sample's limits and formats.~~ Done in slice 45. Scanned PDFs (no text layer) are refused rather than read by OCR.
 7. HTML artifacts (Rendered / Source).
 8. Discussions: resolution summary and accepted message, unread on scroll, `@quorum`.
 9. Workflows: create blank or forked workflows, create blocks from scratch, edit phases, autonomy profile.

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { intentTrackerSchema } from "./tracker.js";
-import { MAX_ATTACHMENTS, attachmentSchema, depthSchema, testStrategySchema } from "./draft.js";
+import { attachmentsSchema, depthSchema, testStrategySchema } from "./draft.js";
 import { questionAnswerSchema } from "./question.js";
 import { gateDecisionSchema } from "./gate-decision.js";
 import { workflowPinSchema } from "./catalog.js";
@@ -94,7 +94,7 @@ export const intentInputSchema = z.object({
   testStrategy: testStrategySchema.optional(),
   /** Stages the scope runs that this intent turned off in the stage grid. */
   skipStages: z.array(z.string()).default([]),
-  attachments: z.array(attachmentSchema).max(MAX_ATTACHMENTS).default([]),
+  attachments: attachmentsSchema.default([]),
   /** The draft this run started from. */
   draftId: z.string().uuid().optional(),
   /** The member who started the run: their personal credentials come first (slice 19). Never a key. */

@@ -161,7 +161,8 @@ test("the Jira client lists projects and open issues by JQL, reads an issue, com
   await tracker.comment("SHOP-12", "Delivered: https://x.example/i");
   assert.equal(jira.calls[4]?.url, "https://acme.atlassian.net/rest/api/3/issue/SHOP-12/comment");
   assert.equal((jira.calls[4]?.body as { body: { type: string } }).body.type, "doc");
-  assert.equal(await tracker.download?.("https://acme.atlassian.net/rest/api/3/attachment/content/1"), '{"cases": ["a  b"]}');
+  const downloaded = await tracker.download?.("https://acme.atlassian.net/rest/api/3/attachment/content/1");
+  assert.equal(downloaded ? new TextDecoder().decode(downloaded) : null, '{"cases": ["a  b"]}');
   assert.equal(await tracker.download?.("https://evil.example/steal"), null);
   assert.equal(jira.calls.length, 6);
   assert.equal(tracker.complete, undefined);

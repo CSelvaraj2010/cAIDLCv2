@@ -114,6 +114,8 @@ export type OperationDeps = {
     markRepositoryVerified?(spaceId: string, name?: string): Promise<string | null>;
     /** The tenant that owns the space: a run may walk only SYSTEM's versions and its own tenant's (ADR 0010). */
     tenantOf?(spaceId: string): Promise<string | undefined>;
+    /** An attachment's stored text (slice 45): a run starts only with attachments its space holds. */
+    attachmentBody?(spaceId: string, digest: string): Promise<string | undefined>;
   };
   /** The space's tenant settings (slice 31, ADR 0010): the CLIs and models offered, and the published toolchains. */
   tenantSettings?: { forSpace(spaceId: string): Promise<TenantSettings> };
@@ -205,6 +207,14 @@ export async function startIntent(
     });
   if (!composed.success) {
     throw new OperationError(400, composed.error.issues.map((issue) => issue.message).join("; "));
+  }
+  // Attachments travel by reference (slice 45): each must be stored for this space before a session opens.
+  if (deps.space.attachmentBody) {
+    for (const attachment of composed.data.attachments ?? []) {
+      if (attachment.digest && (await deps.space.attachmentBody(spaceId, attachment.digest)) === undefined) {
+        throw new OperationError(400, `Attachment ${attachment.name} is not stored for this space; attach it again`);
+      }
+    }
   }
   // A saved workflow version must exist, and be SYSTEM's or the space's own tenant's, before a session opens.
   const workflow = composed.data.workflow;

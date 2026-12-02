@@ -59,8 +59,8 @@ export interface Tracker {
   comment(issueId: string, body: string): Promise<void>;
   /** Moves the issue to its team's first completed state. Jira does not (ADR 0006). */
   complete?(issueId: string): Promise<string | null>;
-  /** An attachment's text, for one the tracker hosts itself (Jira); null when it will not fetch it. */
-  download?(url: string): Promise<string | null>;
+  /** An attachment's bytes, for one the tracker hosts itself (Jira); null when it will not fetch it. */
+  download?(url: string): Promise<Uint8Array | null>;
 }
 
 export class TrackerError extends Error {

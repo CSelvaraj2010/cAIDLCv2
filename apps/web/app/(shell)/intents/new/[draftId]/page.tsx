@@ -1,6 +1,6 @@
 import Link from "next/link"
 import { notFound, redirect } from "next/navigation"
-import { roleAllows } from "@caidlc/core"
+import { attachmentBytes, roleAllows } from "@caidlc/core"
 import { ComposeForm } from "@/components/compose/compose-form"
 import { RetryImportButton } from "@/components/compose/import-buttons"
 import { requireViewer, roleOn } from "@/lib/auth"
@@ -106,7 +106,7 @@ export default async function ComposePage({ params }: { params: Promise<{ draftI
             depth: draft.depth,
             testStrategy: draft.testStrategy,
             skipStages: draft.skipStages,
-            attachments: draft.attachments,
+            attachments: draft.attachments.map((item) => ({ name: item.name, size: attachmentBytes(item), ...(item.from ? { from: item.from } : {}) })),
             cli: draft.cli,
             repositories: draft.repositories,
           }}
