@@ -11,6 +11,7 @@ import { BlockTypeSelect } from "@/components/block-type-select"
 import { ForkButton, ForkEditor } from "@/components/composer/block-actions"
 import { WorkflowEditor } from "@/components/composer/workflow-editor"
 import { DeleteWorkflowButton, NewWorkflowForm } from "@/components/composer/workflow-list"
+import { NewBlockForm, StageEditor } from "@/components/composer/stage-editor"
 import { ViewTabs } from "@/components/view-tabs"
 import { loadComposer, type ComposerModel } from "@/lib/composer"
 import { modelQuery, ownerParam, versionParam, withQuery } from "@/lib/query"
@@ -34,10 +35,10 @@ function Status({ title, description }: { title: string; description: string }) 
   )
 }
 
-function OwnerBadge({ owner, version }: { owner: string; version: number }) {
+function OwnerBadge({ owner, version, scratch = false }: { owner: string; version: number; scratch?: boolean }) {
   return owner !== "SYSTEM" ? (
     <Badge variant="secondary" className="gap-1">
-      <GitForkIcon /> fork v{version}
+      {scratch ? <>own v{version}</> : <><GitForkIcon /> fork v{version}</>}
     </Badge>
   ) : (
     <Badge variant="outline" className="gap-1">
@@ -47,6 +48,7 @@ function OwnerBadge({ owner, version }: { owner: string; version: number }) {
 }
 
 function BlockPanel({ model, query }: { model: ComposerModel; query: string }) {
+  // The stage editor's pickers come from the model (slice 49).
   const body = model.body
   const close = withQuery(query, { id: null, version: null, owner: null, ...(model.view === "library" ? {} : { type: null }) })
   if (!body) {
@@ -59,11 +61,12 @@ function BlockPanel({ model, query }: { model: ComposerModel; query: string }) {
       <CardHeader>
         <CardTitle className="truncate">{body.id}</CardTitle>
         <CardDescription>
-          {body.owner === "SYSTEM" ? "SYSTEM" : "Fork"} {body.type} version {body.version}
+          {body.owner === "SYSTEM" ? "SYSTEM" : body.scratch ? "This tenant's" : "Fork"} {body.type} version {body.version}
           {body.owner !== "SYSTEM" && body.basedOn ? `, from SYSTEM v${body.basedOn}` : ""}
+          {body.scratch ? ", created from scratch" : ""}
         </CardDescription>
         <CardAction>
-          <OwnerBadge owner={body.owner} version={body.version} />
+          <OwnerBadge owner={body.owner} version={body.version} scratch={body.scratch} />
         </CardAction>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
@@ -73,7 +76,29 @@ function BlockPanel({ model, query }: { model: ComposerModel; query: string }) {
             SYSTEM has moved on to v{body.systemVersion}. Revert to take its body.
           </p>
         ) : null}
-        {body.editableFork ? (
+        {body.stage ? (
+          <>
+            <StageEditor
+              key={`stage:${body.id}:${body.version}`}
+              id={body.id}
+              version={body.version}
+              fields={body.stage.fields}
+              prompt={body.stage.prompt}
+              phases={model.draft.phases}
+              agents={model.agents}
+              artifacts={model.artifacts}
+              stages={model.stages.map((stage) => stage.id)}
+              scopes={model.draft.scopeIds}
+              sensors={model.sensors}
+            />
+            <details className="rounded-lg border p-2">
+              <summary className="cursor-pointer text-xs font-medium">Source{body.systemVersion !== null ? " and revert" : ""}</summary>
+              <div className="mt-2">
+                <ForkEditor key={`${body.id}:${body.version}`} type={body.type} id={body.id} version={body.version} text={body.text} canRevert={body.systemVersion !== null} />
+              </div>
+            </details>
+          </>
+        ) : body.editableFork ? (
           <ForkEditor key={`${body.id}:${body.version}`} type={body.type} id={body.id} version={body.version} text={body.text} canRevert={body.systemVersion !== null} />
         ) : (
           <ScrollArea className="h-96 rounded-lg border">
@@ -105,6 +130,7 @@ function LibraryBoard({ model, query }: { model: ComposerModel; query: string })
   return (
     <div className="flex flex-col gap-4">
       <BlockTypeSelect blockType={model.blockType} blockTypes={model.counts.map((count) => count.type)} query={query} />
+      <NewBlockForm type={model.blockType} scopes={model.draft.scopeIds} />
       {model.listings.length === 0 ? (
         <Status title={`No ${model.blockType} blocks`} description="The catalog has no block of that type." />
       ) : (
@@ -139,7 +165,7 @@ function LibraryBoard({ model, query }: { model: ComposerModel; query: string })
                         </Link>
                       </TableCell>
                       <TableCell>
-                        <OwnerBadge owner={block.owner} version={block.version} />
+                        <OwnerBadge owner={block.owner} version={block.version} scratch={block.owner !== "SYSTEM" && block.basedOn === null} />
                       </TableCell>
                       <TableCell className="max-w-64 truncate font-mono text-xs text-muted-foreground">{block.sourcePath}</TableCell>
                     </TableRow>
@@ -277,7 +303,7 @@ function Ready({ model }: { model: ComposerModel }) {
       </Card>
       <ViewTabs view={model.view} query={query} />
       {model.view === "library" ? (
-        <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_28rem]">
+        <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_36rem]">
           <LibraryBoard model={model} query={query} />
           {open ? panel : <Status title="No block open" description="Open a row to read its body, fork it, or edit a fork." />}
         </div>

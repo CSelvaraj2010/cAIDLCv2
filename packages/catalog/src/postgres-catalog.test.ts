@@ -236,3 +236,32 @@ test("slice 48: a tenant starts a workflow blank or forked, lists it, saves it, 
   await assert.rejects(catalog.deleteWorkflow({ tenantId: A, workflowId: "aidlc-v2" }), /SYSTEM workflow/);
   await assert.rejects(catalog.deleteWorkflow({ tenantId: B, workflowId: "release-train" }), /no workflow release-train/);
 });
+
+test("slice 49: a tenant creates a block from scratch, edits it, and places a new stage", { skip: !pool }, async () => {
+  const catalog = new PostgresCatalog(pool as Pool);
+  const created = await catalog.createBlock({ tenantId: A, type: "stage", id: "contract-tests", body: "---\nslug: contract-tests\nphase: construction\n---\n# Contract tests\n", by: "Ada" });
+  assert.deepEqual(created, { owner: A, type: "stage", id: "contract-tests", version: 1 });
+  const head = (await catalog.resolveBlocks(A)).find((block) => block.type === "stage" && block.id === "contract-tests");
+  assert.deepEqual([head?.owner, head?.basedOn, head?.sourcePath], [A, null, "tenant/stages/contract-tests.md"]);
+  // Another tenant does not see it.
+  assert.equal((await catalog.resolveBlocks(B)).some((block) => block.id === "contract-tests"), false);
+  // It edits like a fork, and has nothing to revert to.
+  const edited = await catalog.saveBlock({ tenantId: A, type: "stage", id: "contract-tests", body: "---\nslug: contract-tests\nphase: construction\n---\n# Contract tests v2\n", from: 1 });
+  assert.equal(edited.version, 2);
+  await assert.rejects(catalog.revertBlock({ tenantId: A, type: "stage", id: "contract-tests" }), /no SYSTEM stage block contract-tests/);
+  // A save places it like any stage, pinned to the tenant's version.
+  await catalog.createWorkflow({ tenantId: A, workflowId: "contracts", from: null });
+  const pin = await catalog.saveWorkflow(A, {
+    workflowId: "contracts",
+    parent: { owner: A, workflowId: "contracts", version: 1 },
+    phases: ["construction"],
+    placements: [{ stageId: "contract-tests", phaseId: "construction", position: 0, scopes: { feature: "EXECUTE" } }],
+    scopeIds: ["bugfix", "feature"],
+  });
+  const placed = (await catalog.getComposition(pin))?.placements[0];
+  assert.deepEqual([placed?.blockOwner, placed?.blockVersion], [A, 2]);
+  // Ids SYSTEM or the tenant has are refused; ids are kebab-case.
+  await assert.rejects(catalog.createBlock({ tenantId: A, type: "stage", id: "code-generation", body: "x" }), /SYSTEM already has a stage code-generation/);
+  await assert.rejects(catalog.createBlock({ tenantId: A, type: "stage", id: "contract-tests", body: "x" }), /already has a stage contract-tests/);
+  await assert.rejects(catalog.createBlock({ tenantId: A, type: "agent", id: "Bad Id", body: "x" }), /kebab-case/);
+});

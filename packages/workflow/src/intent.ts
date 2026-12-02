@@ -54,6 +54,7 @@ import {
   PROMPT_FILE,
   stageCliFiles,
   stageHeader,
+  stageHumanValidation,
   stageRuleRefs,
   diaryHasEntry,
   gateAnswerSchema,
@@ -2156,7 +2157,15 @@ function intentHandler(
               }
             });
           }
-          if (ceremony.stageApproval) {
+          // Human validation (slice 49): a stage whose block says `human_validation: off` needs no person's approval
+          // even when its scope asks for stage approval. Pinned block bytes never change, so this replays the same.
+          const humanValidation = ceremony.stageApproval
+            ? await guard(id("human-validation"), async () => {
+                const block = await catalog.getBlock({ owner: planned.blockOwner, type: "stage", id: planned.stageId, version: planned.blockVersion });
+                return block === undefined ? true : stageHumanValidation(block);
+              })
+            : false;
+          if (ceremony.stageApproval && humanValidation) {
             const approval = await awaitPause(pauseSpec("stage-approval", stageId, revision), stageInstanceId, {
               open: id("open-approve"),
               wait: id("approve"),

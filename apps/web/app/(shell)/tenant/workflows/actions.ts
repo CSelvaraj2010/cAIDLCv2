@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache"
 import { redirect } from "next/navigation"
-import { CatalogConflict, CatalogError, blockTypeSchema, workflowDraftSchema, type WorkflowPin } from "@caidlc/core"
+import { CatalogConflict, CatalogError, blockTemplate, blockTypeSchema, stageFieldsSchema, workflowDraftSchema, writeStageFields, type WorkflowPin } from "@caidlc/core"
 import { catalog, publicDatabaseError } from "@/lib/catalog"
 import { pool } from "@/lib/db"
 import { WORKFLOWS_PATH } from "@/lib/query"
@@ -144,4 +144,46 @@ export async function deleteWorkflowAction(workflowId: string): Promise<BlockSta
   }
   revalidatePath(WORKFLOWS_PATH)
   redirect(WORKFLOWS_PATH)
+}
+
+/** Creates a block from scratch (slice 49): a starting body valid for its type, then opens it to edit. */
+export async function createBlockAction(_previous: BlockState, form: FormData): Promise<BlockState> {
+  let target: string
+  try {
+    const { tenantId, by } = await editor()
+    const type = blockTypeSchema.parse(String(form.get("type") ?? ""))
+    const id = String(form.get("id") ?? "").trim()
+    const scopes = String(form.get("scopes") ?? "").split(",").filter(Boolean)
+    const ref = await catalog().createBlock!({ tenantId, type, id, body: blockTemplate(type, id, { scopes }), by })
+    target = blockPath(ref.type, ref.id, ref.owner, ref.version)
+  } catch (error) {
+    return { error: problem(error) }
+  }
+  revalidatePath(WORKFLOWS_PATH)
+  redirect(target)
+}
+
+/**
+ * Saves the stage editor (slice 49): its settings are written into the stage's front matter, keeping every key the
+ * editor does not manage, and its prompt replaces the body. A newer head refuses the write, as any block edit.
+ */
+export async function saveStageAction(input: { id: string; from: number; fields: unknown; prompt: string }): Promise<BlockState> {
+  let target: string
+  try {
+    const { tenantId, by } = await editor()
+    const fields = stageFieldsSchema.safeParse(input.fields)
+    if (!fields.success) return { error: fields.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; ") }
+    if (input.prompt.length > 200_000) return { error: "A stage prompt is at most 200,000 characters" }
+    const store = catalog()
+    const current = await store.getBlock({ owner: tenantId, type: "stage", id: input.id, version: input.from })
+    if (current === undefined) return { error: `Stage ${input.id} version ${input.from} is not this tenant's` }
+    const body = writeStageFields(current, input.id, fields.data, input.prompt)
+    const ref = await store.saveBlock({ tenantId, type: "stage", id: input.id, body, from: input.from, by })
+    if (ref.version === input.from) return { saved: "No changes to save." }
+    target = blockPath(ref.type, ref.id, ref.owner, ref.version)
+  } catch (error) {
+    return { error: problem(error) }
+  }
+  revalidatePath(WORKFLOWS_PATH)
+  redirect(target)
 }
