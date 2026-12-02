@@ -148,8 +148,10 @@ export async function buildWorkspaceExport(runId: string, harness: Harness): Pro
     if (running && !finished.has(producer) && stagePhase.has(producer.split("--")[0] ?? producer)) continue
     // A lane's producer is `<stage>--<lane>` (slice 32): it files under its stage's phase.
     const phase = stagePhase.get(producer) ?? stagePhase.get(producer.split("--")[0] ?? producer) ?? "unplaced"
-    let path = `${phase}/${slug(producer)}/${slug(artifact.stage)}.md`
-    if (written.has(path)) path = `${phase}/${slug(producer)}/${slug(artifact.stage)}-v${artifact.version}.md`
+    // An HTML work product (wireframes, user flows, mockups) keeps its kind, so it opens in a browser (slice 46).
+    const extension = /^s*<(!doctype html|html)/i.test(artifact.body) ? "html" : "md"
+    let path = `${phase}/${slug(producer)}/${slug(artifact.stage)}.${extension}`
+    if (written.has(path)) path = `${phase}/${slug(producer)}/${slug(artifact.stage)}-v${artifact.version}.${extension}`
     written.add(path)
     record(path, artifact.body.endsWith("\n") ? artifact.body : `${artifact.body}\n`)
   }

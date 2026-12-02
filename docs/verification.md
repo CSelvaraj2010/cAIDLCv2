@@ -249,7 +249,7 @@ Marks: **Aligned** (same behavior and labels), **Partial** (present, narrower or
 | Activity rail: Agent (Follow run), Timeline, Discuss | Streamed output, timeline and Discussion as tabs | Partial: no Follow run |
 | Work products by phase with provenance; superseded dimmed | Outputs by phase; retired versions on the earlier run | Aligned |
 | Derived items with graph popovers | Graph view | Partial |
-| HTML artifacts with Rendered / Source toggle in a sandboxed frame | Not built | Gap |
+| HTML artifacts with Rendered / Source toggle in a sandboxed frame | Slice 46: wireframes, user flows and mockups (and any page starting `<!doctype html>`/`<html>`) open Rendered in a frame sandboxed to scripts only (opaque origin: no access to the app, its cookies, or the parent) with a policy that blocks fetch, forms and navigation; Source shows the markup; the list marks them HTML; export saves them as `.html` | Aligned |
 | Observability: Initial prompt; usage and cost; Diagram, Graph, List views | Cost & time with Gantt and sensor matrix | Partial |
 | Stage drill-down: state, attempts, CLI and model, durations, sensors, cost, Restart from this stage | Spread over Progress, Cost & time and Audit; Restart from this stage | Partial |
 | Lane board | Lanes tab | Aligned |
@@ -305,7 +305,7 @@ Deviation: every stage always runs in a Docker sandbox with a per-CLI egress all
 | --- | --- | --- |
 | Threads on questions, artifacts, items, the intent | Intent, work product, stage, question | Aligned |
 | Discuss list with unread counts and search (3+ characters) | Same; check the minimum length | Aligned |
-| Markdown, no raw HTML | Check | Open |
+| Markdown, no raw HTML | Messages are plain text with mentions: raw HTML shows as text, Markdown is not rendered | Partial |
 | `@quorum` asks | Not built | Gap |
 | `@` mentions with in-app notification | Same | Aligned |
 | Unread clears when the newest message is seen; New divider | Clears on opening | Partial |
@@ -357,7 +357,7 @@ Ordered by how often a person meets them:
 4. ~~Several repositories per space, base branch per repository at intent creation, sparse checkout.~~ Done in slices 41 and 42. Construction lanes across several repositories are built but not yet proved live.
 5. ~~Import from tracker inside New Intent, with Retry import; several tracker bindings.~~ Done in slices 43 and 44, except GitHub and GitLab Issues as trackers. Not yet run against a real Linear or Jira workspace.
 6. ~~Attachments at the sample's limits and formats.~~ Done in slice 45. Scanned PDFs (no text layer) are refused rather than read by OCR.
-7. HTML artifacts (Rendered / Source).
+7. ~~HTML artifacts (Rendered / Source).~~ Done in slice 46.
 8. Discussions: resolution summary and accepted message, unread on scroll, `@quorum`.
 9. Workflows: create blank or forked workflows, create blocks from scratch, edit phases, autonomy profile.
 10. Observability: Initial prompt, Diagram / Graph / List views, stage drill-down, space-level cost.
