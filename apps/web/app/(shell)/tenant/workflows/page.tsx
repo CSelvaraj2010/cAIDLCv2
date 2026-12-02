@@ -10,6 +10,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { BlockTypeSelect } from "@/components/block-type-select"
 import { ForkButton, ForkEditor } from "@/components/composer/block-actions"
 import { WorkflowEditor } from "@/components/composer/workflow-editor"
+import { DeleteWorkflowButton, NewWorkflowForm } from "@/components/composer/workflow-list"
 import { ViewTabs } from "@/components/view-tabs"
 import { loadComposer, type ComposerModel } from "@/lib/composer"
 import { modelQuery, ownerParam, versionParam, withQuery } from "@/lib/query"
@@ -153,6 +154,62 @@ function LibraryBoard({ model, query }: { model: ComposerModel; query: string })
   )
 }
 
+/** The tenant's workflows and SYSTEM's (slice 48, as the sample's workflow list): open, start blank, fork, delete. */
+function WorkflowList({ model }: { model: ComposerModel }) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Workflows</CardTitle>
+        <CardDescription>
+          SYSTEM aidlc-v2 is read only; saving it makes this tenant&apos;s own versions of it. Start a workflow blank or fork one
+          to build another. Spaces choose which workflow their new intents run in Space settings.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-4">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Workflow</TableHead>
+              <TableHead>Latest</TableHead>
+              <TableHead>Origin</TableHead>
+              <TableHead className="w-24" />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {model.workflows.map((row) => {
+              const current = row.workflowId === model.workflowId
+              return (
+                <TableRow key={row.workflowId} data-state={current ? "selected" : undefined}>
+                  <TableCell>
+                    <Link
+                      href={withQuery("", { workflow: row.workflowId === "aidlc-v2" ? null : row.workflowId })}
+                      aria-current={current ? "page" : undefined}
+                      className="font-mono text-sm underline-offset-4 hover:underline"
+                    >
+                      {row.workflowId}
+                    </Link>
+                    {row.system ? (
+                      <Badge variant="outline" className="ml-2 gap-1">
+                        <LockIcon /> SYSTEM
+                      </Badge>
+                    ) : null}
+                  </TableCell>
+                  <TableCell className="text-sm">
+                    v{row.latest} · {row.versions} version{row.versions === 1 ? "" : "s"}
+                  </TableCell>
+                  <TableCell className="text-xs text-muted-foreground">{row.origin}</TableCell>
+                  <TableCell className="text-right">{row.system ? null : <DeleteWorkflowButton workflowId={row.workflowId} />}</TableCell>
+                </TableRow>
+              )
+            })}
+          </TableBody>
+        </Table>
+        <NewWorkflowForm sources={model.forkSources} />
+      </CardContent>
+    </Card>
+  )
+}
+
 function Ready({ model }: { model: ComposerModel }) {
   const at = model.editable ? null : versionParam(model.viewing)
   const query = modelQuery({ ...model, at })
@@ -160,6 +217,7 @@ function Ready({ model }: { model: ComposerModel }) {
   const open = model.body !== null || model.bodyMissing
   return (
     <div className="flex flex-col gap-6">
+      <WorkflowList model={model} />
       <Card>
         <CardHeader>
           <CardTitle>{model.workflowId}</CardTitle>

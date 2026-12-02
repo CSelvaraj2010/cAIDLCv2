@@ -305,13 +305,17 @@ export async function saveWorkflowChoiceAction(spaceId: string, _previous: Setti
     await authorize(spaceId, "edit-settings")
     const mode = String(form.get("mode") ?? "baseline")
     let choice: SpaceWorkflow
-    if (mode === "latest") choice = { mode: "latest" }
-    else if (mode === "pinned") {
-      const match = /^(SYSTEM|saved):([1-9]\d*)$/.exec(String(form.get("version") ?? ""))
+    const tenantId = await (await spaceStore()).tenantOf(spaceId)
+    if (!tenantId) return { error: "This space does not exist." }
+    if (mode === "latest") {
+      // Slice 48: the latest version of one of the tenant's workflows.
+      const workflowId = String(form.get("workflowId") ?? SYSTEM_WORKFLOW_ID)
+      if (!(await catalog().editBase(tenantId, workflowId))) return { error: `There is no workflow ${workflowId} to follow.` }
+      choice = workflowId === SYSTEM_WORKFLOW_ID ? { mode: "latest" } : { mode: "latest", workflowId }
+    } else if (mode === "pinned") {
+      const match = /^(SYSTEM|saved):([a-z0-9]+(?:-[a-z0-9]+)*):([1-9]\d*)$/.exec(String(form.get("version") ?? ""))
       if (!match) return { error: "Choose the version to pin." }
-      const tenantId = await (await spaceStore()).tenantOf(spaceId)
-      if (!tenantId) return { error: "This space does not exist." }
-      const pin = { owner: match[1] === "SYSTEM" ? "SYSTEM" : tenantId, workflowId: SYSTEM_WORKFLOW_ID, version: Number(match[2]) }
+      const pin = { owner: match[1] === "SYSTEM" ? "SYSTEM" : tenantId, workflowId: match[2] as string, version: Number(match[3]) }
       if (!(await catalog().getWorkflow(pin))) return { error: `${workflowLabel(pin)} is not in the catalog.` }
       choice = { mode: "pinned", pin }
     } else choice = { mode: "baseline" }

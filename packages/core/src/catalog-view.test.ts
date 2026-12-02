@@ -86,6 +86,13 @@ test("a space's workflow choice resolves to the baseline, its tenant's latest sa
   assert.equal(await chooseWorkflow({ mode: "pinned", pin: { ...saved, version: 9 } }, catalog, tenant), undefined);
   // Another tenant's saved version is never chosen, even when the catalog holds it.
   assert.equal(await chooseWorkflow({ mode: "pinned", pin: { ...saved, owner: other, version: 2 } }, catalog, tenant), undefined);
+  // Slice 48: latest names one of the tenant's workflows; absent, aidlc-v2.
+  const named: string[] = [];
+  const byId = { ...catalog, editBase: async (_tenantId: string, workflowId: string) => (named.push(workflowId), { ...saved, workflowId }) };
+  assert.deepEqual(await chooseWorkflow({ mode: "latest", workflowId: "release-train" }, byId, tenant), { ...saved, workflowId: "release-train" });
+  await chooseWorkflow({ mode: "latest" }, byId, tenant);
+  assert.deepEqual(named, ["release-train", "aidlc-v2"]);
+  assert.deepEqual(parseSpaceWorkflow({ mode: "latest", workflowId: "Not Valid" }), { mode: "baseline" });
   assert.equal(workflowVisibleTo(system, tenant), true);
   assert.equal(workflowVisibleTo({ owner: other }, tenant), false);
 });

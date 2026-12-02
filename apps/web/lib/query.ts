@@ -12,6 +12,8 @@ export function versionParam(version: { owner: string; version: number }): strin
 }
 
 export function modelQuery(model: {
+  /** The workflow open in the Composer (slice 48); aidlc-v2 is left out of the URL. */
+  workflowId?: string
   scopeId: string
   view: "composition" | "library"
   blockType: string
@@ -20,6 +22,7 @@ export function modelQuery(model: {
   at?: string | null
 }): string {
   const next = new URLSearchParams()
+  if (model.workflowId && model.workflowId !== "aidlc-v2") next.set("workflow", model.workflowId)
   if (model.at) next.set("at", model.at)
   next.set("scope", model.scopeId)
   if (model.view === "library") {

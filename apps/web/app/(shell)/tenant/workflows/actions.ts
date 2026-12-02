@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache"
 import { redirect } from "next/navigation"
 import { CatalogConflict, CatalogError, blockTypeSchema, workflowDraftSchema, type WorkflowPin } from "@caidlc/core"
 import { catalog, publicDatabaseError } from "@/lib/catalog"
+import { pool } from "@/lib/db"
 import { WORKFLOWS_PATH } from "@/lib/query"
 import { tenantContext } from "@/lib/tenant"
 
@@ -93,4 +94,54 @@ export async function revertBlockAction(type: string, id: string): Promise<Block
   }
   revalidatePath(WORKFLOWS_PATH)
   redirect(target)
+}
+
+/**
+ * Starts a tenant workflow (slice 48, as the sample): blank, or forked from a workflow version the tenant can see.
+ * Opens it in the Composer.
+ */
+export async function createWorkflowAction(_previous: BlockState, form: FormData): Promise<BlockState> {
+  let target: string
+  try {
+    const { tenantId, by } = await editor()
+    const workflowId = String(form.get("workflowId") ?? "").trim()
+    const start = String(form.get("from") ?? "blank")
+    let from: WorkflowPin | null = null
+    if (start !== "blank") {
+      const match = /^(SYSTEM|saved):([a-z0-9]+(?:-[a-z0-9]+)*):([1-9]\d*)$/.exec(start)
+      if (!match) return { error: "Choose blank or a workflow to fork." }
+      from = { owner: match[1] === "SYSTEM" ? "SYSTEM" : tenantId, workflowId: match[2] as string, version: Number(match[3]) }
+    }
+    const pin = await catalog().createWorkflow!({ tenantId, workflowId, from, by })
+    target = `${WORKFLOWS_PATH}?workflow=${encodeURIComponent(pin.workflowId)}`
+  } catch (error) {
+    return { error: problem(error) }
+  }
+  revalidatePath(WORKFLOWS_PATH)
+  redirect(target)
+}
+
+/**
+ * Deletes a tenant workflow from the list (slice 48). A space whose new intents follow it must choose another
+ * first; runs keep the versions they pinned, and library blocks are never touched.
+ */
+export async function deleteWorkflowAction(workflowId: string): Promise<BlockState> {
+  try {
+    const { tenantId } = await editor()
+    const using = await pool().query<{ name: string }>(
+      `select name from spaces where tenant_id = $1
+         and (workflow ->> 'workflowId' = $2 or workflow -> 'pin' ->> 'workflowId' = $2)
+       order by name`,
+      [tenantId, workflowId]
+    )
+    if (using.rows.length > 0) {
+      const names = using.rows.map((row) => row.name).join(", ")
+      return { error: `${using.rows.length === 1 ? "Space" : "Spaces"} ${names} ${using.rows.length === 1 ? "runs" : "run"} ${workflowId}. Choose another workflow there first.` }
+    }
+    await catalog().deleteWorkflow!({ tenantId, workflowId })
+  } catch (error) {
+    return { error: problem(error) }
+  }
+  revalidatePath(WORKFLOWS_PATH)
+  redirect(WORKFLOWS_PATH)
 }

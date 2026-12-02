@@ -12,6 +12,7 @@ import {
   type CatalogOwner,
   type ResolvedBlock,
   type StageDependencies,
+  type WorkflowHead,
   type WorkflowPin,
   type WorkflowVersion,
 } from "@caidlc/core"
@@ -74,8 +75,21 @@ export type BlockPanelModel = {
   forkVersion: number | null
 }
 
+/** One row of the Composer's workflow list (slice 48). */
+export type WorkflowRow = {
+  workflowId: string
+  system: boolean
+  latest: number
+  versions: number
+  origin: string
+  savedAt: string | null
+}
+
 export type ComposerModel = {
   workflowId: string
+  workflows: WorkflowRow[]
+  /** Versions any workflow may be forked from: each workflow's latest. */
+  forkSources: { value: string; label: string }[]
   viewing: VersionOption
   /** The version a save must start from. */
   base: WorkflowPin
@@ -149,7 +163,11 @@ function versionOption(version: WorkflowVersion): VersionOption {
     label: `saved v${version.version}`,
     detail:
       [
-        `Saved from ${version.parent.owner === "SYSTEM" ? "SYSTEM" : "saved"} v${version.parent.version}`,
+        version.started === "blank"
+          ? "Started blank"
+          : version.started === "fork"
+            ? `Forked from ${version.parent.workflowId} ${version.parent.owner === "SYSTEM" ? "SYSTEM" : "saved"} v${version.parent.version}`
+            : `Saved from ${version.parent.owner === "SYSTEM" ? "SYSTEM" : "saved"} v${version.parent.version}`,
         version.savedBy ? `by ${version.savedBy}` : null,
         when ? `on ${when} UTC` : null,
       ]
@@ -158,16 +176,52 @@ function versionOption(version: WorkflowVersion): VersionOption {
   }
 }
 
+function originOf(head: WorkflowHead): string {
+  if (head.owner === "SYSTEM") return "Imported AI-DLC baseline"
+  if (head.started === "blank") return "Started blank"
+  if (head.origin) return `Forked from ${head.origin.workflowId} ${head.origin.owner === "SYSTEM" ? "SYSTEM" : "saved"} v${head.origin.version}`
+  return "Saves of the SYSTEM workflow"
+}
+
 /** The Composer for one tenant (ADR 0010): SYSTEM, and that tenant's forks and saved versions only. */
 export async function loadComposer(params: Search, tenantId: string): Promise<ComposerResult> {
   try {
     const store = catalog()
-    const workflowId = SYSTEM_WORKFLOW_ID
+    // Slice 48: the tenant's workflows and SYSTEM's; ?workflow= opens one, else aidlc-v2.
+    const heads = (await store.listWorkflowHeads?.(tenantId)) ?? []
+    const workflows: WorkflowRow[] = []
+    for (const head of heads) {
+      const existing = workflows.find((row) => row.workflowId === head.workflowId)
+      // aidlc-v2 lists once: the tenant's saves of it count as its versions.
+      if (existing) {
+        existing.latest = head.owner !== "SYSTEM" ? head.latest : existing.latest
+        existing.versions += head.versions
+        if (head.owner !== "SYSTEM") existing.origin = `Saved v${head.latest} over the SYSTEM baseline`
+        continue
+      }
+      workflows.push({
+        workflowId: head.workflowId,
+        system: head.workflowId === SYSTEM_WORKFLOW_ID,
+        latest: head.latest,
+        versions: head.versions,
+        origin: originOf(head),
+        savedAt: head.savedAt,
+      })
+    }
+    const forkSources = heads.map((head) => ({
+      value: `${head.owner === "SYSTEM" ? "SYSTEM" : "saved"}:${head.workflowId}:${head.latest}`,
+      label: `${head.workflowId} ${head.owner === "SYSTEM" ? "SYSTEM" : "saved"} v${head.latest}`,
+    }))
+    const wantedWorkflow = one(params.workflow) ?? SYSTEM_WORKFLOW_ID
+    const workflowId = workflows.some((row) => row.workflowId === wantedWorkflow) ? wantedWorkflow : SYSTEM_WORKFLOW_ID
     const base = await store.editBase(tenantId, workflowId)
     if (!base) {
       return { status: "empty", title: "No pinned workflow", description: "SYSTEM aidlc-v2 is not in the catalog." }
     }
-    const versions = [...(await store.listWorkflows(tenantId, workflowId)), ...(await store.listWorkflows("SYSTEM", workflowId))]
+    const versions = [
+      ...(await store.listWorkflows(tenantId, workflowId)),
+      ...(workflowId === SYSTEM_WORKFLOW_ID ? await store.listWorkflows("SYSTEM", workflowId) : []),
+    ]
     const options = versions.map(versionOption)
     // ?at=saved:2 or ?at=SYSTEM:1 views another version; editing always starts from the base.
     const at = /^(SYSTEM|saved):([1-9]\d*)$/.exec(one(params.at) ?? "")
@@ -266,6 +320,8 @@ export async function loadComposer(params: Search, tenantId: string): Promise<Co
       status: "ready",
       model: {
         workflowId,
+        workflows,
+        forkSources,
         viewing,
         base,
         editable: viewing.owner === base.owner && viewing.version === base.version,

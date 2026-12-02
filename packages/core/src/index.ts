@@ -64,6 +64,8 @@ export {
   parseSpaceWorkflow,
   chooseWorkflow,
   describeWorkflowChoice,
+  newWorkflowIdSchema,
+  workflowStarts,
 } from "./catalog.js";
 export type {
   BaselineVersion,
@@ -87,7 +89,9 @@ export type {
   ScopeMembership,
   SystemBaseline,
   WorkflowComposition,
+  WorkflowHead,
   WorkflowPin,
+  WorkflowStart,
   WorkflowVersion,
 } from "./catalog.js";
 export {

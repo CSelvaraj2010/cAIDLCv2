@@ -78,6 +78,10 @@ export const baselineVersionSchema = workflowPinSchema.extend({
   sourceDigest: z.string().regex(/^sha256:[0-9a-f]{64}$/),
 });
 
+/** How a tenant's workflow began (slice 48): forked from another workflow's version, or started blank. */
+export const workflowStarts = ["fork", "blank"] as const;
+export type WorkflowStart = (typeof workflowStarts)[number];
+
 /** A tenant's saved version (ADR 0004, ADR 0010): it names the version it was saved from instead of a commit. */
 export const savedVersionSchema = workflowPinSchema.extend({
   owner: z.string().uuid(),
@@ -86,6 +90,8 @@ export const savedVersionSchema = workflowPinSchema.extend({
   savedBy: z.string().nullable(),
   savedAt: z.string(),
   note: z.string().nullable(),
+  /** On a workflow's first version (slice 48): how it began. Null on later saves and on aidlc-v2 saves. */
+  started: z.enum(workflowStarts).nullable().default(null),
 });
 
 export const workflowVersionSchema = z.union([baselineVersionSchema, savedVersionSchema]);
@@ -189,6 +195,31 @@ export function resolvedHead(heads: readonly ResolvedBlock[], type: BlockType, i
 const workflowIdPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 /**
+ * A new workflow's id (slice 48, as the sample): kebab-case, 3 to 60 characters, starting with a letter. A
+ * SYSTEM workflow's id is taken.
+ */
+export const newWorkflowIdSchema = z
+  .string()
+  .trim()
+  .min(3, "Use at least 3 characters for a workflow id")
+  .max(60, "Keep a workflow id to 60 characters")
+  .regex(/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/, "Use lowercase letters, digits and single dashes (kebab-case), starting with a letter")
+  .refine((id) => id !== SYSTEM_WORKFLOW_ID, `${SYSTEM_WORKFLOW_ID} is the SYSTEM workflow's id`);
+
+/** One workflow in a tenant's list (slice 48): its newest version and how it began. */
+export type WorkflowHead = {
+  workflowId: string;
+  owner: CatalogOwner;
+  latest: number;
+  versions: number;
+  started: WorkflowStart | null;
+  /** The version its first version was forked from, when it was forked. */
+  origin: WorkflowPin | null;
+  savedAt: string | null;
+  savedBy: string | null;
+};
+
+/**
  * What a Composer save sends (ADR 0004): the whole composition and the version it started from. Positions
  * are renumbered by the store; a scope a placement leaves out is stored as SKIP.
  */
@@ -197,7 +228,8 @@ export const workflowDraftSchema = z
     workflowId: z.string().regex(workflowIdPattern).max(80).default(SYSTEM_WORKFLOW_ID),
     parent: workflowPinSchema,
     phases: z.array(phaseIdSchema).min(1),
-    placements: z.array(baselinePlacementSchema).min(1).max(200),
+    // A blank workflow has no stages yet (slice 48); it cannot start an intent until it has some.
+    placements: z.array(baselinePlacementSchema).max(200),
     scopeIds: z.array(z.string().min(1)).min(1).max(50),
     ruleRefs: z.array(ruleRefSchema).max(200).default([]),
     note: z.string().trim().max(500).optional(),
@@ -261,7 +293,8 @@ export function normalizeDraft(draft: ParsedWorkflowDraft): {
  */
 export const spaceWorkflowSchema = z.discriminatedUnion("mode", [
   z.object({ mode: z.literal("baseline") }),
-  z.object({ mode: z.literal("latest") }),
+  // Slice 48: the latest version of one of the tenant's workflows; absent, aidlc-v2.
+  z.object({ mode: z.literal("latest"), workflowId: z.string().regex(workflowIdPattern).max(80).optional() }),
   z.object({ mode: z.literal("pinned"), pin: workflowPinSchema }),
 ]);
 
@@ -289,21 +322,26 @@ export async function chooseWorkflow(
   workflowId: string = SYSTEM_WORKFLOW_ID,
 ): Promise<WorkflowPin | undefined> {
   if (choice.mode === "baseline") return catalog.latestPin(SYSTEM_OWNER, workflowId);
-  if (choice.mode === "latest") return catalog.editBase(tenantId, workflowId);
+  if (choice.mode === "latest") return catalog.editBase(tenantId, choice.workflowId ?? workflowId);
   if (!workflowVisibleTo(choice.pin, tenantId)) return undefined;
   return (await catalog.getWorkflow(choice.pin)) ? workflowPinSchema.parse(choice.pin) : undefined;
 }
 
-/** A version's name for people: SYSTEM vN, or the tenant's own (`saved vN`). */
-export function workflowLabel(pin: Pick<WorkflowPin, "owner" | "version">): string {
-  return pin.owner === SYSTEM_OWNER ? `SYSTEM v${pin.version}` : `saved v${pin.version}`;
+/** A version's name for people: SYSTEM vN, or the tenant's own (`saved vN`); another workflow's id leads. */
+export function workflowLabel(pin: Pick<WorkflowPin, "owner" | "version"> & { workflowId?: string }): string {
+  const name = pin.owner === SYSTEM_OWNER ? `SYSTEM v${pin.version}` : `saved v${pin.version}`;
+  return pin.workflowId && pin.workflowId !== SYSTEM_WORKFLOW_ID ? `${pin.workflowId} ${name}` : name;
 }
 
 /** How a choice reads in settings and on Compose. */
 export function describeWorkflowChoice(choice: SpaceWorkflow, pin: WorkflowPin | undefined): string {
   const name = pin ? workflowLabel(pin) : "a version the catalog does not hold";
   if (choice.mode === "baseline") return `the SYSTEM baseline (${name})`;
-  if (choice.mode === "latest") return `the latest saved version (${name})`;
+  if (choice.mode === "latest") {
+    return choice.workflowId && choice.workflowId !== SYSTEM_WORKFLOW_ID
+      ? `the latest version of ${choice.workflowId} (${name})`
+      : `the latest saved version (${name})`;
+  }
   return name;
 }
 
@@ -341,7 +379,7 @@ export const workflowCompositionSchema = z.object({
     phaseId: phaseIdSchema,
     position: z.number().int().nonnegative(),
   })).min(1),
-  placements: z.array(compositionPlacementSchema).min(1),
+  placements: z.array(compositionPlacementSchema),
   scopeIds: z.array(z.string().min(1)).min(1),
   ruleRefs: z.array(ruleRefSchema).default([]),
 });
@@ -427,6 +465,22 @@ export interface Catalog {
    * refused, and so is a parent another tenant owns.
    */
   saveWorkflow(tenantId: string, draft: WorkflowDraft, by?: string | null): Promise<WorkflowPin>;
-  /** The version a tenant's next save must start from: its latest saved version, else the latest SYSTEM version. */
+  /**
+   * The version a tenant's next save must start from: its latest saved version, else (for a SYSTEM workflow's
+   * id) the latest SYSTEM version. A deleted workflow has none.
+   */
   editBase(tenantId: string, workflowId: string): Promise<WorkflowPin | undefined>;
+  /** The tenant's workflows and SYSTEM's, newest first after SYSTEM (slice 48). Deleted ones are left out. */
+  listWorkflowHeads?(tenantId: string): Promise<WorkflowHead[]>;
+  /**
+   * Creates a tenant workflow (slice 48): forked from a version the tenant can see (its phase tree, placements,
+   * scopes and rules), or blank (the default phase skeleton and the SYSTEM scopes, no stages). An id the tenant
+   * has used, or SYSTEM's, is refused.
+   */
+  createWorkflow?(input: { tenantId: string; workflowId: string; from: WorkflowPin | null; by?: string | null; note?: string | null }): Promise<WorkflowPin>;
+  /**
+   * Deletes a tenant workflow from the list (slice 48). Its versions stay for the runs that pinned them, and its
+   * id is not reused; library blocks are never touched.
+   */
+  deleteWorkflow?(input: { tenantId: string; workflowId: string }): Promise<void>;
 }
