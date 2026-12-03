@@ -113,6 +113,8 @@ alter table workflows add column if not exists note text;
 -- Slice 48: how a tenant workflow began, and a deleted workflow (its versions stay for the runs that pinned them).
 alter table workflows add column if not exists started text check (started in ('fork', 'blank'));
 alter table workflows add column if not exists retired_at timestamptz;
+-- Slice 50: a phase's name, given in the Composer.
+alter table workflow_phases add column if not exists name text;
 `;
 
 /**

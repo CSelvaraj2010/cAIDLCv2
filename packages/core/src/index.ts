@@ -42,6 +42,7 @@ export {
   isBaselineVersion,
   phaseIdSchema,
   phaseIds,
+  phaseName,
   ruleLayerSchema,
   ruleLayers,
   ruleRefSchema,

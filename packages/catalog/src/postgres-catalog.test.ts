@@ -265,3 +265,24 @@ test("slice 49: a tenant creates a block from scratch, edits it, and places a ne
   await assert.rejects(catalog.createBlock({ tenantId: A, type: "stage", id: "contract-tests", body: "x" }), /already has a stage contract-tests/);
   await assert.rejects(catalog.createBlock({ tenantId: A, type: "agent", id: "Bad Id", body: "x" }), /kebab-case/);
 });
+
+test("slice 50: a version keeps custom phases, their order and names, and a fork copies them", { skip: !pool }, async () => {
+  const catalog = new PostgresCatalog(pool as Pool);
+  const start = await catalog.createWorkflow({ tenantId: A, workflowId: "phased", from: null });
+  const saved = await catalog.saveWorkflow(A, {
+    workflowId: "phased",
+    parent: start,
+    phases: ["discovery", "construction", "security-review"],
+    phaseNames: { discovery: "Discovery & framing", "security-review": "Security review" },
+    placements: [{ stageId: "build-and-test", phaseId: "security-review", position: 0, scopes: { feature: "EXECUTE" } }],
+    scopeIds: ["bugfix", "feature"],
+  });
+  const phases = (await catalog.getComposition(saved))!.phases;
+  assert.deepEqual(phases.map((phase) => [phase.phaseId, phase.position, phase.name]), [
+    ["discovery", 0, "Discovery & framing"],
+    ["construction", 1, null],
+    ["security-review", 2, "Security review"],
+  ]);
+  const fork = await catalog.createWorkflow({ tenantId: A, workflowId: "phased-copy", from: saved });
+  assert.deepEqual((await catalog.getComposition(fork))!.phases.map((phase) => phase.name), ["Discovery & framing", null, "Security review"]);
+});

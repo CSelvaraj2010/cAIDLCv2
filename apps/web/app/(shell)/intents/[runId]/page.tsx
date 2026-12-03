@@ -1005,12 +1005,15 @@ async function Workspace({
         </article>
       )
     }
+    // The default phases, then any a workflow added (slice 50), so no work product is left out.
+    const defaults = ["initialization", "ideation", "inception", "construction", "operation"]
     const phases = [
-      "initialization",
-      "ideation",
-      "inception",
-      "construction",
-      "operation",
+      ...defaults,
+      ...new Set(
+        artifacts
+          .map((artifact) => artifact.phaseId)
+          .filter((phase): phase is string => !!phase && !defaults.includes(phase))
+      ),
     ]
     return (
       <div className="space-y-4">

@@ -162,3 +162,56 @@ export function workflowInsights(input: InsightInput): Insight[] {
   for (const stageId of [...placed].sort()) visit(stageId, []);
   return insights;
 }
+
+/** What a stage block says about its gates (slice 50): read on the server from each stage's front matter. */
+export type StageGating = {
+  humanValidation: boolean;
+  summaryConfirmation: boolean;
+  reviewer: string | null;
+  sensors: number;
+};
+
+/** A scope's process pauses, from its front matter. */
+export type ScopeGating = { planApproval: boolean; stageApproval: boolean; summaryConfirmation: boolean };
+
+export type AutonomyLevel = "person" | "agent" | "autonomous";
+
+export type AutonomyRow = {
+  stageId: string;
+  phaseId: string;
+  /** The gates a person answers on this stage. */
+  gates: ("stage approval" | "summary confirmation")[];
+  reviewer: string | null;
+  sensors: number;
+  level: AutonomyLevel;
+};
+
+/**
+ * The per-stage autonomy profile of one scope (slice 50, as the sample's Composer insights: a per-stage
+ * human-gating roll-up). A stage is person-gated when a person approves it or confirms its summary, agent-reviewed
+ * when only a reviewer agent judges it, else autonomous (sensors may still check it). The first stage of the
+ * initialization phase runs before the plan, so the plan approval gate is reported for the scope, not a stage.
+ */
+export function autonomyProfile(input: {
+  phases: readonly string[];
+  placements: InsightInput["placements"];
+  scopeId: string;
+  scope: ScopeGating;
+  stages: Readonly<Record<string, StageGating>>;
+}): { planApproval: boolean; rows: AutonomyRow[]; counts: Record<AutonomyLevel, number> } {
+  const order = new Map(input.phases.map((phase, index) => [phase, index]));
+  const rows = input.placements
+    .filter((placement) => placement.scopes[input.scopeId] === "EXECUTE")
+    .sort((left, right) => (order.get(left.phaseId) ?? 0) - (order.get(right.phaseId) ?? 0) || left.position - right.position)
+    .map((placement): AutonomyRow => {
+      const stage = input.stages[placement.stageId] ?? { humanValidation: true, summaryConfirmation: false, reviewer: null, sensors: 0 };
+      const gates: AutonomyRow["gates"] = [];
+      if (input.scope.stageApproval && stage.humanValidation) gates.push("stage approval");
+      if (input.scope.summaryConfirmation && stage.summaryConfirmation) gates.push("summary confirmation");
+      const level: AutonomyLevel = gates.length > 0 ? "person" : stage.reviewer ? "agent" : "autonomous";
+      return { stageId: placement.stageId, phaseId: placement.phaseId, gates, reviewer: stage.reviewer, sensors: stage.sensors, level };
+    });
+  const counts: Record<AutonomyLevel, number> = { person: 0, agent: 0, autonomous: 0 };
+  for (const row of rows) counts[row.level] += 1;
+  return { planApproval: input.scope.planApproval, rows, counts };
+}

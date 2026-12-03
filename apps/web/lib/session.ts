@@ -6,7 +6,7 @@ import { execFile } from "node:child_process"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { promisify } from "node:util"
-import { SYSTEM_WORKFLOW_ID, catalogOwnerSchema, stageCheckbox, upstreamEvent, type StageStatus } from "@caidlc/core"
+import { SYSTEM_WORKFLOW_ID, catalogOwnerSchema, phaseName, stageCheckbox, upstreamEvent, type StageStatus } from "@caidlc/core"
 import { catalog } from "@/lib/catalog"
 import { pool } from "@/lib/db"
 import { gateLabel, titleOf, type IntentStatus } from "@/lib/runs"
@@ -151,6 +151,8 @@ export async function stagesOf(runId: string): Promise<{ stages: StageRow[]; pha
       : await store.latestPin("SYSTEM", SYSTEM_WORKFLOW_ID)
   const composition = pin ? await store.getComposition(pin) : undefined
   const phaseOrder = new Map((composition?.phases ?? []).map((phase) => [phase.phaseId, phase.position]))
+  // Names given in the Composer (slice 50) win over the default labels.
+  const phaseNames = new Map((composition?.phases ?? []).filter((phase) => phase.name).map((phase) => [phase.phaseId, phase.name as string]))
   const placement = new Map((composition?.placements ?? []).map((item) => [item.stageId, item]))
   const result = await pool().query<{ stage_instance_id: string; stage_id: string; status: StageStatus; attempt: number }>(
     "select stage_instance_id, stage_id, status, attempt from execution_stages where execution_id = $1",
@@ -205,7 +207,7 @@ export async function stagesOf(runId: string): Promise<{ stages: StageRow[]; pha
       const busy = inPhase.some((stage) => ["RUNNING", "AWAITING_APPROVAL", "REVISING", "FAILED"].includes(stage.status))
       const state: PhaseChip["state"] =
         inPhase.length === 0 ? "skipped" : done === inPhase.length ? "done" : busy || done > 0 ? "active" : "pending"
-      return { phaseId, label: phaseLabels[phaseId] ?? phaseId, done, total: inPhase.length, state }
+      return { phaseId, label: phaseNames.get(phaseId) ?? phaseLabels[phaseId] ?? phaseName(phaseId), done, total: inPhase.length, state }
     })
   return { stages, phases }
 }

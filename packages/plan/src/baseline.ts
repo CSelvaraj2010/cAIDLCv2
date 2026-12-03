@@ -105,7 +105,7 @@ export function compileBaseline(plan: PlanPin): SystemBaseline {
         throw new Error(`Stage ${stage.id} requires unknown stage ${required}`);
       }
     }
-    if (!phaseIds.includes(stage.phase)) {
+    if (!(phaseIds as readonly string[]).includes(stage.phase)) {
       throw new Error(`Stage ${stage.id} names unknown phase ${stage.phase}`);
     }
   }
@@ -114,7 +114,7 @@ export function compileBaseline(plan: PlanPin): SystemBaseline {
     artifacts.map((block) => block.id),
     "artifact",
   );
-  const phases = phaseIds.filter((phase) => stages.some((stage) => stage.phase === phase));
+  const phases = phaseIds.filter((phase) => stages.some((stage) => stage.phase === phase)) as PhaseId[];
   const placements = phases.flatMap((phase) =>
     orderPhase(stages.filter((stage) => stage.phase === phase)).map((stage, position) => ({
       stageId: stage.id,
@@ -170,7 +170,7 @@ function readStage(
   if (frontmatter.scalars.produces !== undefined || frontmatter.scalars.optional_produces !== undefined) {
     throw new Error(`Stage ${id} produces must be a list`);
   }
-  if (!phaseIds.includes(phase as PhaseId)) {
+  if (!(phaseIds as readonly string[]).includes(phase)) {
     throw new Error(`Stage ${id} names unknown phase ${phase}`);
   }
   if (!path.endsWith(`/${id}.md`)) {

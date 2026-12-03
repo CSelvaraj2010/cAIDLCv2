@@ -319,6 +319,7 @@ function Ready({ model }: { model: ComposerModel }) {
               stages={model.stages}
               artifacts={model.artifacts}
               rules={model.rules}
+              scopeGating={model.scopeGating}
               scopeId={model.scopeId}
               query={query}
             />
