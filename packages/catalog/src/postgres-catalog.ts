@@ -398,6 +398,7 @@ export class PostgresCatalog implements Catalog {
             workflowId,
             parent: from,
             phases: source.phases.slice().sort((left, right) => left.position - right.position).map((phase) => phase.phaseId),
+            phaseNames: Object.fromEntries(source.phases.filter((phase) => phase.name).map((phase) => [phase.phaseId, phase.name as string])),
             placements: source.placements.map(({ stageId, phaseId, position, scopes }) => ({ stageId, phaseId, position, scopes })),
             scopeIds: source.scopeIds,
             ruleRefs: source.ruleRefs,
@@ -409,7 +410,7 @@ export class PostgresCatalog implements Catalog {
         const source = system ? await this.getComposition(system) : undefined;
         if (!system || !source) throw new CatalogError(`SYSTEM ${SYSTEM_WORKFLOW_ID} is not in the catalog`);
         parent = system;
-        stored = { phases: [...phaseIds], placements: [], scopeIds: source.scopeIds, ruleRefs: [] };
+        stored = { phases: [...phaseIds], phaseNames: {}, placements: [], scopeIds: source.scopeIds, ruleRefs: [] };
       }
       await insertVersion(client, owner, workflowId, 1, parent, stored, input.by ?? null, input.note ?? null, input.from ? "fork" : "blank");
       return workflowPinSchema.parse({ owner, workflowId, version: 1 });
@@ -478,8 +479,8 @@ export class PostgresCatalog implements Catalog {
     if (!header) {
       return undefined;
     }
-    const phases = await this.pool.query<{ phase_id: string; position: number | string }>(
-      `select phase_id, position
+    const phases = await this.pool.query<{ phase_id: string; position: number | string; name: string | null }>(
+      `select phase_id, position, name
        from workflow_phases
        where owner = $1 and workflow_id = $2 and version = $3
        order by position`,
@@ -523,6 +524,7 @@ export class PostgresCatalog implements Catalog {
       phases: phases.rows.map((row) => ({
         phaseId: row.phase_id,
         position: Number(row.position),
+        name: row.name,
       })),
       placements: placements.rows.map((row) => ({
         stageId: row.stage_id,
@@ -649,12 +651,13 @@ async function insertVersion(
     [owner, workflowId, version, parent.owner, parent.workflowId, parent.version, by, note, started],
   );
   for (const [position, phaseId] of stored.phases.entries()) {
-    await client.query(`insert into workflow_phases (owner, workflow_id, version, phase_id, position) values ($1, $2, $3, $4, $5)`, [
+    await client.query(`insert into workflow_phases (owner, workflow_id, version, phase_id, position, name) values ($1, $2, $3, $4, $5, $6)`, [
       owner,
       workflowId,
       version,
       phaseId,
       position,
+      stored.phaseNames[phaseId] ?? null,
     ]);
   }
   for (const placement of stored.placements) {

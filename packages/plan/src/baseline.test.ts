@@ -36,7 +36,7 @@ test("the vendored core compiles to one aidlc workflow baseline", () => {
   assert.equal(code?.scopes.bugfix, "EXECUTE");
   const composition: WorkflowComposition = {
     pin: { owner: "SYSTEM", workflowId: "aidlc-v2", version: 1 },
-    phases: baseline.phases.map((phaseId, position) => ({ phaseId, position })),
+    phases: baseline.phases.map((phaseId, position) => ({ phaseId, position, name: null })),
     placements: baseline.placements,
     scopeIds: baseline.scopeIds,
     ruleRefs: [],

@@ -33,12 +33,24 @@ export const blockTypeSchema = z.enum(blockTypes);
 
 export type BlockType = z.infer<typeof blockTypeSchema>;
 
-/** Phase tree order used by aidlc-workflows. Phases are inline on the workflow, not blocks. */
+/**
+ * Phase tree order used by aidlc-workflows: the default phase skeleton. Phases are inline on the workflow, not
+ * blocks. Slice 50 (as the sample's Composer): a workflow may add, rename, reorder and remove phases, so a phase id
+ * is any kebab-case id; the default ones keep their meaning (initialization stages, phase checks).
+ */
 export const phaseIds = ["initialization", "ideation", "inception", "construction", "operation"] as const;
 
-export const phaseIdSchema = z.enum(phaseIds);
+export const phaseIdSchema = z
+  .string()
+  .max(40)
+  .regex(/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/, "Name phases with lowercase letters, digits and single dashes");
 
 export type PhaseId = z.infer<typeof phaseIdSchema>;
+
+/** A phase's name for people: its given name, else its id in title case. */
+export function phaseName(phaseId: string, names: Readonly<Record<string, string>> = {}): string {
+  return names[phaseId] ?? phaseId.split("-").map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(" ");
+}
 
 export const scopeMembershipSchema = z.enum(["EXECUTE", "SKIP"]);
 
@@ -227,7 +239,9 @@ export const workflowDraftSchema = z
   .object({
     workflowId: z.string().regex(workflowIdPattern).max(80).default(SYSTEM_WORKFLOW_ID),
     parent: workflowPinSchema,
-    phases: z.array(phaseIdSchema).min(1),
+    phases: z.array(phaseIdSchema).min(1).max(20),
+    /** Names given to phases (slice 50); a phase without one shows its id. */
+    phaseNames: z.record(z.string(), z.string().trim().min(1).max(60)).default({}),
     // A blank workflow has no stages yet (slice 48); it cannot start an intent until it has some.
     placements: z.array(baselinePlacementSchema).max(200),
     scopeIds: z.array(z.string().min(1)).min(1).max(50),
@@ -237,6 +251,9 @@ export const workflowDraftSchema = z
   .superRefine((draft, context) => {
     const issue = (path: (string | number)[], message: string) => context.addIssue({ code: "custom", path, message });
     if (new Set(draft.phases).size !== draft.phases.length) issue(["phases"], "A phase appears twice");
+    for (const phaseId of Object.keys(draft.phaseNames)) {
+      if (!draft.phases.includes(phaseId)) issue(["phaseNames", phaseId], `Phase ${phaseId} is named but not on the workflow`);
+    }
     if (new Set(draft.scopeIds).size !== draft.scopeIds.length) issue(["scopeIds"], "A scope appears twice");
     const seen = new Set<string>();
     draft.placements.forEach((placement, index) => {
@@ -267,6 +284,7 @@ export type ParsedWorkflowDraft = z.output<typeof workflowDraftSchema>;
  */
 export function normalizeDraft(draft: ParsedWorkflowDraft): {
   phases: PhaseId[];
+  phaseNames: Record<string, string>;
   placements: BaselinePlacement[];
   scopeIds: string[];
   ruleRefs: RuleRef[];
@@ -283,7 +301,8 @@ export function normalizeDraft(draft: ParsedWorkflowDraft): {
       placements.push({ stageId: placement.stageId, phaseId, position, scopes });
     });
   }
-  return { phases: [...draft.phases], placements, scopeIds: [...draft.scopeIds], ruleRefs: [...draft.ruleRefs] };
+  const phaseNames = Object.fromEntries(Object.entries(draft.phaseNames).filter(([phaseId]) => draft.phases.includes(phaseId)));
+  return { phases: [...draft.phases], phaseNames, placements, scopeIds: [...draft.scopeIds], ruleRefs: [...draft.ruleRefs] };
 }
 
 /**
@@ -378,6 +397,8 @@ export const workflowCompositionSchema = z.object({
   phases: z.array(z.object({
     phaseId: phaseIdSchema,
     position: z.number().int().nonnegative(),
+    /** The name given in the Composer (slice 50), or null. */
+    name: z.string().nullable().default(null),
   })).min(1),
   placements: z.array(compositionPlacementSchema),
   scopeIds: z.array(z.string().min(1)).min(1),

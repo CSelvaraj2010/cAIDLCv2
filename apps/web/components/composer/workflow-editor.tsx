@@ -11,12 +11,13 @@ import {
   ChevronUpIcon,
   GitForkIcon,
   LockIcon,
+  PencilIcon,
   PlusIcon,
   SearchIcon,
   XIcon,
 } from "lucide-react"
 import type { WorkflowPin } from "@caidlc/core"
-import { workflowInsights, type Insight } from "@caidlc/core/composer-insights"
+import { autonomyProfile, workflowInsights, type Insight } from "@caidlc/core/composer-insights"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@workspace/ui/components/card"
@@ -35,8 +36,29 @@ type Props = {
   stages: EditorStage[]
   artifacts: string[]
   rules: string[]
+  scopeGating: Record<string, { planApproval: boolean; stageApproval: boolean; summaryConfirmation: boolean }>
   scopeId: string
   query: string
+}
+
+/** The default phase skeleton (aidlc-workflows' order); the core barrel is server-side, so it is repeated here. */
+const SKELETON = ["initialization", "ideation", "inception", "construction", "operation"] as const
+
+const PHASE_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
+
+function phaseLabel(phaseId: string, names: Record<string, string>): string {
+  return names[phaseId] ?? phaseId.split("-").map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(" ")
+}
+
+/** The skeleton's missing phases, each placed after the nearest skeleton phase before it that the workflow has. */
+function withSkeleton(phases: readonly string[]): string[] {
+  const next = [...phases]
+  SKELETON.forEach((phase, index) => {
+    if (next.includes(phase)) return
+    const before = SKELETON.slice(0, index).filter((earlier) => next.includes(earlier)).at(-1)
+    next.splice(before ? next.indexOf(before) + 1 : 0, 0, phase)
+  })
+  return next
 }
 
 type Draft = Omit<EditorDraft, "placements"> & { placements: Omit<EditorPlacement, "blockOwner" | "blockVersion">[] }
@@ -49,6 +71,7 @@ const ruleLayers = ["org", "team", "project", "phase"] as const
 function strip(draft: EditorDraft): Draft {
   return {
     phases: [...draft.phases],
+    phaseNames: { ...(draft.phaseNames ?? {}) },
     scopeIds: [...draft.scopeIds],
     ruleRefs: draft.ruleRefs.map((rule) => ({ ...rule })),
     placements: draft.placements.map(({ stageId, phaseId, position, scopes }) => ({ stageId, phaseId, position, scopes: { ...scopes } })),
@@ -105,13 +128,16 @@ export function WorkflowEditor(props: Props) {
   const [message, setMessage] = useState<{ tone: "error" | "info"; text: string; conflict?: boolean } | null>(null)
   const [dropTarget, setDropTarget] = useState<string | null>(null)
   const [newRule, setNewRule] = useState<{ layer: string; ruleId: string }>({ layer: "org", ruleId: "" })
+  const [renaming, setRenaming] = useState<string | null>(null)
+  const [newPhase, setNewPhase] = useState({ id: "", name: "" })
+  const [phaseProblem, setPhaseProblem] = useState<string | null>(null)
   const [pending, start] = useTransition()
 
   // Unsaved edits survive opening a block or reloading the page; they are keyed to the version they start from.
   useEffect(() => {
     if (!props.editable) return
     const stored = readStored(props.base)
-    if (stored) setDraft(stored)
+    if (stored) setDraft({ ...stored, phaseNames: stored.phaseNames ?? {} })
   }, [props.base, props.editable])
 
   const dirty = JSON.stringify(draft) !== JSON.stringify(initial)
@@ -151,6 +177,57 @@ export function WorkflowEditor(props: Props) {
       const term = search.trim().toLowerCase()
       return !term || stage.id.includes(term) || stage.name.toLowerCase().includes(term)
     })
+
+  // Phase lanes (slice 50, as the sample): add, rename, reorder and remove phases, or apply the default skeleton.
+  const names = draft.phaseNames ?? {}
+  const movePhase = (phaseId: string, by: -1 | 1) =>
+    update((current) => {
+      const phases = [...current.phases]
+      const at = phases.indexOf(phaseId)
+      const to = at + by
+      if (at < 0 || to < 0 || to >= phases.length) return current
+      phases.splice(at, 1)
+      phases.splice(to, 0, phaseId)
+      return { ...current, phases }
+    })
+  const renamePhase = (phaseId: string, name: string) =>
+    update((current) => {
+      const phaseNames = { ...(current.phaseNames ?? {}) }
+      if (name.trim()) phaseNames[phaseId] = name.trim().slice(0, 60)
+      else delete phaseNames[phaseId]
+      return { ...current, phaseNames }
+    })
+  const removePhase = (phaseId: string) =>
+    update((current) => {
+      if (current.placements.some((placement) => placement.phaseId === phaseId) || current.phases.length === 1) return current
+      const phaseNames = { ...(current.phaseNames ?? {}) }
+      delete phaseNames[phaseId]
+      return { ...current, phases: current.phases.filter((phase) => phase !== phaseId), phaseNames }
+    })
+  const addPhase = () => {
+    const id = newPhase.id.trim()
+    if (!PHASE_ID.test(id) || id.length > 40) return setPhaseProblem("Use lowercase letters, digits and single dashes, starting with a letter.")
+    if (draft.phases.includes(id)) return setPhaseProblem(`The workflow already has phase ${id}.`)
+    if (draft.phases.length >= 20) return setPhaseProblem("A workflow has at most 20 phases.")
+    setPhaseProblem(null)
+    update((current) => ({
+      ...current,
+      phases: [...current.phases, id],
+      phaseNames: newPhase.name.trim() ? { ...(current.phaseNames ?? {}), [id]: newPhase.name.trim().slice(0, 60) } : current.phaseNames,
+    }))
+    setNewPhase({ id: "", name: "" })
+  }
+  const profile = useMemo(
+    () =>
+      autonomyProfile({
+        phases: draft.phases,
+        placements: draft.placements,
+        scopeId,
+        scope: props.scopeGating[scopeId] ?? { planApproval: false, stageApproval: true, summaryConfirmation: false },
+        stages: Object.fromEntries(props.stages.map((stage) => [stage.id, stage.gating])),
+      }),
+    [draft, scopeId, props.scopeGating, props.stages],
+  )
 
   const scopesFor = (stageId: string): Record<string, "EXECUTE" | "SKIP"> => {
     const declared = new Set(byStage.get(stageId)?.declaredScopes ?? [])
@@ -203,6 +280,7 @@ export function WorkflowEditor(props: Props) {
         workflowId: props.workflowId,
         parent: props.base,
         phases: draft.phases,
+        phaseNames: draft.phaseNames ?? {},
         placements: draft.placements,
         scopeIds: draft.scopeIds,
         ruleRefs: draft.ruleRefs,
@@ -317,12 +395,60 @@ export function WorkflowEditor(props: Props) {
               onDragLeave={() => setDropTarget(null)}
               onDrop={(event) => onDrop(event, phaseId, items.length)}
             >
-              <header className="flex items-center justify-between px-1">
-                <h3 className={cn("flex items-center gap-2 text-sm font-medium capitalize", tone.text)}>
-                  <span className={cn("size-2 rounded-full", tone.dot)} aria-hidden />
-                  {phaseId}
-                </h3>
-                <span className="text-xs text-muted-foreground">{items.length}</span>
+              <header className="flex flex-col gap-1 px-1">
+                <div className="flex items-center justify-between gap-1">
+                  {renaming === phaseId ? (
+                    <Input
+                      autoFocus
+                      defaultValue={names[phaseId] ?? ""}
+                      placeholder={phaseLabel(phaseId, {})}
+                      maxLength={60}
+                      aria-label={`Name of phase ${phaseId}`}
+                      className="h-7 text-sm"
+                      onBlur={(event) => {
+                        renamePhase(phaseId, event.target.value)
+                        setRenaming(null)
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          renamePhase(phaseId, event.currentTarget.value)
+                          setRenaming(null)
+                        }
+                        if (event.key === "Escape") setRenaming(null)
+                      }}
+                    />
+                  ) : (
+                    <h3 className={cn("flex min-w-0 items-center gap-2 text-sm font-medium", tone.text)} title={phaseId}>
+                      <span className={cn("size-2 shrink-0 rounded-full", tone.dot)} aria-hidden />
+                      <span className="truncate">{phaseLabel(phaseId, names)}</span>
+                    </h3>
+                  )}
+                  <span className="text-xs text-muted-foreground">{items.length}</span>
+                </div>
+                {props.editable ? (
+                  <div className="flex items-center gap-0.5" aria-label={`Phase ${phaseId}`}>
+                    <Button variant="ghost" size="icon-xs" aria-label={`Rename phase ${phaseId}`} onClick={() => setRenaming(phaseId)}>
+                      <PencilIcon />
+                    </Button>
+                    <Button variant="ghost" size="icon-xs" aria-label={`Move phase ${phaseId} earlier`} disabled={draft.phases.indexOf(phaseId) === 0} onClick={() => movePhase(phaseId, -1)}>
+                      <ChevronLeftIcon />
+                    </Button>
+                    <Button variant="ghost" size="icon-xs" aria-label={`Move phase ${phaseId} later`} disabled={draft.phases.indexOf(phaseId) === draft.phases.length - 1} onClick={() => movePhase(phaseId, 1)}>
+                      <ChevronRightIcon />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={`Remove phase ${phaseId}`}
+                      title={items.length > 0 ? "Move or remove its stages first" : draft.phases.length === 1 ? "A workflow keeps at least one phase" : "Remove this phase"}
+                      disabled={items.length > 0 || draft.phases.length === 1}
+                      onClick={() => removePhase(phaseId)}
+                    >
+                      <XIcon />
+                    </Button>
+                    {names[phaseId] ? <span className="ml-auto font-mono text-[10px] text-muted-foreground">{phaseId}</span> : null}
+                  </div>
+                ) : null}
               </header>
               {items.map((placement, index) => {
                 const stage = byStage.get(placement.stageId)
@@ -445,6 +571,43 @@ export function WorkflowEditor(props: Props) {
         })}
       </div>
 
+      {props.editable ? (
+        <form
+          className="flex flex-wrap items-end gap-2 rounded-lg border p-3"
+          aria-label="Phases"
+          onSubmit={(event) => {
+            event.preventDefault()
+            addPhase()
+          }}
+        >
+          <label className="flex flex-col gap-1 text-xs">
+            <span className="font-medium">New phase id</span>
+            <Input value={newPhase.id} onChange={(event) => setNewPhase({ ...newPhase, id: event.target.value })} placeholder="security-review" className="h-8 w-44 font-mono" maxLength={40} />
+          </label>
+          <label className="flex flex-col gap-1 text-xs">
+            <span className="font-medium">Name (optional)</span>
+            <Input value={newPhase.name} onChange={(event) => setNewPhase({ ...newPhase, name: event.target.value })} placeholder="Security review" className="h-8 w-48" maxLength={60} />
+          </label>
+          <Button type="submit" variant="outline" size="sm" disabled={!newPhase.id.trim()}>
+            <PlusIcon /> Add phase
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={SKELETON.every((phase) => draft.phases.includes(phase))}
+            onClick={() => update((current) => ({ ...current, phases: withSkeleton(current.phases) }))}
+          >
+            Apply the default phase skeleton
+          </Button>
+          {phaseProblem ? (
+            <p role="alert" className="text-xs font-medium text-destructive">
+              {phaseProblem}
+            </p>
+          ) : null}
+        </form>
+      ) : null}
+
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
           <CardHeader>
@@ -509,6 +672,61 @@ export function WorkflowEditor(props: Props) {
           </CardContent>
         </Card>
       </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Autonomy profile</CardTitle>
+          <CardDescription>
+            Who checks each stage {scopeId} runs: a person (an approval or a summary to confirm), a reviewer agent, or only
+            sensors. Plan approval is {profile.planApproval ? "on" : "off"} for {scopeId}.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-3">
+          <div className="flex flex-wrap gap-2 text-xs" aria-label="Autonomy roll-up">
+            <Badge variant="outline">{profile.counts.person} person-gated</Badge>
+            <Badge variant="outline">{profile.counts.agent} agent-reviewed</Badge>
+            <Badge variant="outline">{profile.counts.autonomous} autonomous</Badge>
+          </div>
+          {profile.rows.length === 0 ? (
+            <p className="text-sm text-muted-foreground">{scopeId} runs no stage on this workflow.</p>
+          ) : (
+            <table className="w-full border-collapse text-xs">
+              <thead>
+                <tr className="text-left text-muted-foreground">
+                  <th className="p-1 font-medium">Stage</th>
+                  <th className="p-1 font-medium">Checked by</th>
+                  <th className="p-1 font-medium">Person</th>
+                  <th className="p-1 font-medium">Reviewer</th>
+                  <th className="p-1 font-medium">Sensors</th>
+                </tr>
+              </thead>
+              <tbody>
+                {profile.rows.map((row) => (
+                  <tr key={row.stageId} className="border-t">
+                    <td className="p-1 whitespace-nowrap">
+                      <span className={cn("mr-1.5 inline-block size-2 rounded-full", phaseTone(row.phaseId).dot)} aria-hidden />
+                      {row.stageId}
+                    </td>
+                    <td className="p-1">
+                      <span
+                        className={cn(
+                          "rounded px-1.5 py-0.5 font-medium",
+                          row.level === "person" ? "bg-gate/30" : row.level === "agent" ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground",
+                        )}
+                      >
+                        {row.level === "person" ? "Person" : row.level === "agent" ? "Agent" : "Autonomous"}
+                      </span>
+                    </td>
+                    <td className="p-1 text-muted-foreground">{row.gates.join(", ") || "—"}</td>
+                    <td className="p-1 font-mono text-muted-foreground">{row.reviewer ?? "—"}</td>
+                    <td className="p-1 text-muted-foreground">{row.sensors || "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader>

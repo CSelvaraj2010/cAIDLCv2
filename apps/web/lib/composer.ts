@@ -8,6 +8,7 @@ import {
   isBaselineVersion,
   openedBody,
   readStageFields,
+  scopeCeremony,
   stageDependencies,
   stagePrompt,
   type BlockType,
@@ -43,6 +44,8 @@ export type EditorStage = {
   owner: CatalogOwner
   version: number
   deps: StageDependencies
+  /** What the block says about its gates (slice 50), for the autonomy profile. */
+  gating: { humanValidation: boolean; summaryConfirmation: boolean; reviewer: string | null; sensors: number }
 }
 
 export type VersionOption = {
@@ -55,6 +58,8 @@ export type VersionOption = {
 
 export type EditorDraft = {
   phases: string[]
+  /** Names given to phases (slice 50). */
+  phaseNames: Record<string, string>
   placements: EditorPlacement[]
   scopeIds: string[]
   ruleRefs: { layer: string; ruleId: string }[]
@@ -110,6 +115,8 @@ export type ComposerModel = {
   /** For the stage editor's pickers (slice 49). */
   agents: string[]
   sensors: string[]
+  /** Each scope's process pauses (slice 50), for the autonomy profile. */
+  scopeGating: Record<string, { planApproval: boolean; stageApproval: boolean; summaryConfirmation: boolean }>
   scopeId: string
   view: ComposerView
   blockType: BlockType
@@ -250,7 +257,9 @@ export async function loadComposer(params: Search, tenantId: string): Promise<Co
     const stages: EditorStage[] = []
     for (const head of resolved.filter((block) => block.type === "stage")) {
       const text = (await store.getBlock({ owner: head.owner, type: "stage", id: head.id, version: head.version })) ?? ""
+      const fields = readStageFields(text)
       stages.push({
+        gating: { humanValidation: fields.humanValidation, summaryConfirmation: fields.summaryConfirmation, reviewer: fields.reviewer, sensors: fields.sensors.length },
         id: head.id,
         name: frontmatterValue(text, "name") ?? head.id,
         declaredPhase: frontmatterValue(text, "phase"),
@@ -259,6 +268,18 @@ export async function loadComposer(params: Search, tenantId: string): Promise<Co
         version: head.version,
         deps: stageDependencies(text),
       })
+    }
+    // Slice 50: each scope's pauses, for the autonomy profile. A scope missing a flag reads as the engine's default.
+    const scopeGating: ComposerModel["scopeGating"] = {}
+    for (const scope of composition.scopeIds) {
+      const head = resolved.find((block) => block.type === "scope" && block.id === scope)
+      const text = head ? await store.getBlock({ owner: head.owner, type: "scope", id: head.id, version: head.version }) : undefined
+      try {
+        const flags = scopeCeremony(text ?? "")
+        scopeGating[scope] = { planApproval: flags.planApproval, stageApproval: flags.stageApproval, summaryConfirmation: flags.summaryConfirmation }
+      } catch {
+        scopeGating[scope] = { planApproval: false, stageApproval: true, summaryConfirmation: false }
+      }
     }
     const scopeParam = one(params.scope) ?? ""
     const scopeId = composition.scopeIds.includes(scopeParam)
@@ -343,6 +364,7 @@ export async function loadComposer(params: Search, tenantId: string): Promise<Co
         versions: options,
         draft: {
           phases,
+          phaseNames: Object.fromEntries(composition.phases.filter((phase) => phase.name).map((phase) => [phase.phaseId, phase.name as string])),
           placements,
           scopeIds: composition.scopeIds,
           ruleRefs: composition.ruleRefs.map((rule) => ({ layer: rule.layer, ruleId: rule.ruleId })),
@@ -351,6 +373,7 @@ export async function loadComposer(params: Search, tenantId: string): Promise<Co
         artifacts: resolved.filter((block) => block.type === "artifact").map((block) => block.id),
         rules: resolved.filter((block) => block.type === "rule").map((block) => block.id),
         agents: resolved.filter((block) => block.type === "agent").map((block) => block.id),
+        scopeGating,
         sensors: resolved.filter((block) => block.type === "sensor").map((block) => block.id),
         scopeId,
         view,

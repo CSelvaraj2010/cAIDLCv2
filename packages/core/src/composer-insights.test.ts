@@ -79,3 +79,52 @@ test("a clean, ordered composition has no insights", () => {
     [],
   );
 });
+
+test("slice 50: the autonomy profile rolls each executed stage up to person, agent or autonomous", async () => {
+  const { autonomyProfile } = await import("./composer-insights.js");
+  const placements = [
+    { stageId: "requirements", phaseId: "inception", position: 0, scopes: { feature: "EXECUTE" } },
+    { stageId: "code", phaseId: "construction", position: 0, scopes: { feature: "EXECUTE" } },
+    { stageId: "lint", phaseId: "construction", position: 1, scopes: { feature: "EXECUTE" } },
+    { stageId: "skipped", phaseId: "construction", position: 2, scopes: { feature: "SKIP" } },
+  ];
+  const stages = {
+    requirements: { humanValidation: true, summaryConfirmation: true, reviewer: "lead", sensors: 1 },
+    code: { humanValidation: false, summaryConfirmation: false, reviewer: "architect", sensors: 2 },
+    lint: { humanValidation: false, summaryConfirmation: false, reviewer: null, sensors: 1 },
+  };
+  const profile = autonomyProfile({
+    phases: ["inception", "construction"],
+    placements,
+    scopeId: "feature",
+    scope: { planApproval: true, stageApproval: true, summaryConfirmation: true },
+    stages,
+  });
+  assert.equal(profile.planApproval, true);
+  assert.deepEqual(profile.rows.map((row) => [row.stageId, row.level, row.gates]), [
+    ["requirements", "person", ["stage approval", "summary confirmation"]],
+    ["code", "agent", []],
+    ["lint", "autonomous", []],
+  ]);
+  assert.deepEqual(profile.counts, { person: 1, agent: 1, autonomous: 1 });
+  // A scope with stage approval off leaves every stage to agents and sensors.
+  const off = autonomyProfile({ phases: ["inception", "construction"], placements, scopeId: "feature", scope: { planApproval: false, stageApproval: false, summaryConfirmation: false }, stages });
+  assert.deepEqual(off.counts, { person: 0, agent: 2, autonomous: 1 });
+});
+
+test("slice 50: phases are any kebab-case id; names apply to phases on the workflow", async () => {
+  const { workflowDraftSchema, normalizeDraft, phaseName } = await import("./catalog.js");
+  const parent = { owner: "SYSTEM" as const, workflowId: "aidlc-v2", version: 1 };
+  const draft = workflowDraftSchema.parse({
+    parent,
+    phases: ["discovery", "construction"],
+    phaseNames: { discovery: "Discovery & framing" },
+    placements: [{ stageId: "code", phaseId: "discovery", position: 0, scopes: {} }],
+    scopeIds: ["feature"],
+  });
+  assert.deepEqual(normalizeDraft(draft).phaseNames, { discovery: "Discovery & framing" });
+  assert.equal(phaseName("discovery", { discovery: "Discovery & framing" }), "Discovery & framing");
+  assert.equal(phaseName("security-review"), "Security Review");
+  assert.equal(workflowDraftSchema.safeParse({ ...draft, phases: ["Bad Phase"], placements: [] }).success, false);
+  assert.equal(workflowDraftSchema.safeParse({ ...draft, phaseNames: { other: "x" } }).success, false);
+});

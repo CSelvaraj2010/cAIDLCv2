@@ -40,7 +40,7 @@ pnpm --filter @caidlc/sandbox-docker test
 pnpm --filter web build
 ```
 
-Expected: all pass. At slice 49: core 198, worker 66, realtime 12, catalog 4, membership 5, mcp 17, plan 4, graph 8, sandbox-docker 4.
+Expected: all pass. At slice 50: core 200, worker 66, realtime 12, catalog 5, membership 5, mcp 17, plan 4, graph 8, sandbox-docker 4.
 
 ### 2. Scenario checks
 
@@ -269,9 +269,9 @@ Marks: **Aligned** (same behavior and labels), **Partial** (present, narrower or
 | Fork a SYSTEM block; it shadows the id | Same, per tenant | Aligned |
 | Create a block from scratch; full stage editor | Slice 49: the Library creates a block of any type from scratch (kebab-case id, not one SYSTEM or the tenant has) from a starting body valid for its type; it is the tenant's own (no SYSTEM block behind it) and places like any stage. A stage the tenant owns opens in a stage editor: name, phase, execution and condition, lead and support agents, produces, consumes (required or not), required stages, scopes, sensors, reviewer (what it reviews, max iterations), summary confirmation, human validation, and the prompt; other front matter keys are kept, and the raw source stays editable. Human validation off skips the stage's approval gate even when its scope has stage approval on (engine, slice 49) | Aligned |
 | Workflow list: Start blank, Fork an existing workflow, kebab-case ids, delete | Slice 48: the Composer lists the tenant's workflows with SYSTEM `aidlc-v2`, each with its latest version and origin (forked from, started blank). New workflow: a kebab-case id (3 to 60 characters, not SYSTEM's) and Start blank (the default phase skeleton, the SYSTEM scopes, no stages) or Fork any visible workflow's latest version (its phases, placements, scopes and rules). Every save is a new immutable version. Delete hides the workflow and keeps its versions for the runs that pinned them, never touches blocks, refuses while a space follows it, and its id is not reused. A space follows the latest version of any of its tenant's workflows, or pins any version | Aligned |
-| Composer phase lanes: add, rename, reorder, remove phases | Fixed phases; drag stages between and within | Partial |
+| Composer phase lanes: add, rename, reorder, remove phases | Slice 50: lanes add a phase (kebab-case id, optional name), rename, move earlier or later, and remove an empty phase; Apply the default phase skeleton adds the missing default phases in order. Names and order are stored with the version; a fork copies them; run views name phase chips from the run's version, and Outputs lists stages in added phases | Aligned |
 | Palette, scope membership, "No scope — never runs" | Same | Aligned |
-| Scope graph and insights incl. per-stage autonomy profile | Scope map and insights; no autonomy profile | Partial |
+| Scope graph and insights incl. per-stage autonomy profile | Slice 50: an Autonomy profile card for the chosen scope lists each stage it runs as person-gated (stage approval and summary confirmation, from the scope's flags and the stage's human validation and summary confirmation), agent-reviewed (a reviewer) or autonomous, with its sensors, a roll-up count, and whether plan approval is on | Aligned |
 | Immutable versions; intents pin; next intent gets latest | Immutable versions; the space chooses baseline, latest or pinned | Aligned |
 | Re-seed SYSTEM from a new upstream ref | Vendored pin; re-import | Partial |
 
@@ -359,7 +359,7 @@ Ordered by how often a person meets them:
 6. ~~Attachments at the sample's limits and formats.~~ Done in slice 45. Scanned PDFs (no text layer) are refused rather than read by OCR.
 7. ~~HTML artifacts (Rendered / Source).~~ Done in slice 46.
 8. ~~Discussions: resolution summary and accepted message, unread on scroll, `@quorum`.~~ Done in slice 47. Unread between two signed-in members is still checked by unit tests only.
-9. Workflows: create blank or forked workflows, create blocks from scratch, edit phases, autonomy profile.
+9. ~~Workflows: create blank or forked workflows, create blocks from scratch, edit phases, autonomy profile.~~ Done in slices 48 to 50. Skipping a stage's approval with human validation off is built in the engine but not yet proved by a live run.
 10. Observability: Initial prompt, Diagram / Graph / List views, stage drill-down, space-level cost.
 11. PR per unit promotion and Address feedback; branch cleanup.
 12. Platform: deployment strip, default PR strategy, Graph Enrichment, default models read live.
